@@ -1,0 +1,1657 @@
+{
+ "tables": {
+  "photo_type": [
+   [
+    "Documentaire sportif",
+    "Documentary sports photograph.",
+    0
+   ],
+   [
+    "Portrait studio sombre",
+    "Studio portrait photograph on a dark neutral background.",
+    0
+   ],
+   [
+    "Portrait studio clair",
+    "Studio portrait photograph on a clean light neutral background.",
+    0
+   ],
+   [
+    "Documentaire santé / kiné",
+    "Documentary healthcare photograph.",
+    0
+   ],
+   [
+    "Publicité crédible",
+    "Believable advertising photograph.",
+    0,
+    1
+   ],
+   [
+    "Reportage éditorial",
+    "Editorial reportage photograph.",
+    0
+   ],
+   [
+    "Photo prise sur le vif",
+    "Candid unposed photograph.",
+    0
+   ],
+   [
+    "Photo amateur",
+    "Casual amateur snapshot.",
+    0
+   ],
+   [
+    "Image de reportage télévisé",
+    "Frame grab from a television news report.",
+    0
+   ],
+   [
+    "Photogramme de film",
+    "Still frame from a feature film.",
+    0
+   ]
+  ],
+  "morpho": [
+   [
+    "Pilier lourd (recommandé)",
+    "a naturally heavy professional rugby union front-row prop with broad shoulders, a thick neck, a wide chest, a wide waist, a substantial abdomen, powerful arms and large heavy thighs, carrying natural body fat over the muscle and looking powerful and solid",
+    0
+   ],
+   [
+    "Pilier lourd, vétéran",
+    "a heavy veteran rugby union front-row prop with broad shoulders, a thick neck, a wide torso, a substantial abdomen, heavy thighs, natural body fat and a weathered experienced face",
+    0
+   ],
+   [
+    "Talonneur trapu",
+    "a compact rugby union hooker with a thick neck, broad shoulders, a solid barrel chest, a wide waist and strong short legs",
+    0
+   ],
+   [
+    "Deuxième ligne grand",
+    "a tall rugby union lock with long limbs, wide shoulders, a lean powerful build and long strong legs",
+    0
+   ],
+   [
+    "Troisième ligne puissant",
+    "a powerful rugby union back-row forward with broad shoulders, a strong chest, thick arms and solid athletic legs",
+    0
+   ],
+   [
+    "Trois-quarts athlétique",
+    "an athletic rugby union back with a lean muscular build, broad shoulders, a flat stomach and powerful sprinting legs",
+    0
+   ],
+   [
+    "Demi de mêlée léger",
+    "a small light rugby union scrum-half with narrow shoulders, a slim chest, a narrow waist and lean legs",
+    1
+   ],
+   [
+    "Homme mince (non joueur)",
+    "a lightly built adult man with narrow shoulders, a slim chest, a narrow waist, thin forearms and long lean legs",
+    1
+   ],
+   [
+    "Kinésithérapeute (homme)",
+    "an adult male physiotherapist with an ordinary fit build, moderate shoulders and a calm professional appearance",
+    0
+   ]
+  ],
+  "ethnicity": [
+   [
+    "Non spécifié",
+    "",
+    0
+   ],
+   [
+    "Européen, peau claire",
+    "He is a White European man with fair skin.",
+    0
+   ],
+   [
+    "Européen méditerranéen",
+    "He is a Southern European man with olive skin.",
+    0
+   ],
+   [
+    "Afro-descendant",
+    "He is a Black man of West African descent, with deep brown skin.",
+    0
+   ],
+   [
+    "Noir sud-africain",
+    "He is a Black South African man with dark brown skin.",
+    0
+   ],
+   [
+    "Pacifique — samoan",
+    "He is a Pacific Islander man of Samoan heritage, with warm brown skin.",
+    0
+   ],
+   [
+    "Pacifique — fidjien",
+    "He is a Fijian man with dark brown skin.",
+    0
+   ],
+   [
+    "Pacifique — tongien",
+    "He is a Tongan man with warm brown skin.",
+    0
+   ],
+   [
+    "Māori",
+    "He is a Māori man from New Zealand, with warm brown skin.",
+    0
+   ],
+   [
+    "Latino-américain",
+    "He is a Latin American man with tan skin.",
+    0
+   ],
+   [
+    "Moyen-oriental",
+    "He is a Middle Eastern man with olive skin.",
+    0
+   ],
+   [
+    "Asiatique de l'Est",
+    "He is an East Asian man.",
+    0
+   ],
+   [
+    "Sud-asiatique",
+    "He is a South Asian man with brown skin.",
+    0
+   ],
+   [
+    "Métis",
+    "He is a mixed-heritage man with light brown skin.",
+    0
+   ]
+  ],
+  "age": [
+   [
+    "Début vingtaine",
+    "in his early twenties",
+    0
+   ],
+   [
+    "Fin vingtaine",
+    "in his late twenties",
+    0
+   ],
+   [
+    "Début trentaine",
+    "in his early thirties",
+    0
+   ],
+   [
+    "Milieu trentaine",
+    "in his mid thirties",
+    0
+   ],
+   [
+    "Quarantaine",
+    "in his early forties",
+    0
+   ]
+  ],
+  "hair": [
+   [
+    "Cheveux courts foncés",
+    "short dark cropped hair",
+    0
+   ],
+   [
+    "Cheveux courts humides",
+    "short damp dark hair",
+    0
+   ],
+   [
+    "Cheveux épais plaqués en arrière",
+    "thick dark hair swept back",
+    0
+   ],
+   [
+    "Crâne rasé",
+    "a shaved head",
+    0
+   ],
+   [
+    "Cheveux courts blonds",
+    "short blond hair",
+    0
+   ],
+   [
+    "Cheveux courts grisonnants",
+    "short greying hair",
+    0
+   ],
+   [
+    "Cheveux courts en désordre",
+    "slightly messy short hair",
+    0
+   ]
+  ],
+  "beard": [
+   [
+    "Barbe fournie",
+    "a full dark beard",
+    0
+   ],
+   [
+    "Barbe de trois jours",
+    "short stubble",
+    0
+   ],
+   [
+    "Rasé de près",
+    "a clean-shaven face",
+    0
+   ],
+   [
+    "Barbe et moustache épaisses",
+    "a thick beard and moustache",
+    0
+   ],
+   [
+    "Barbe courte taillée",
+    "a short trimmed beard",
+    0
+   ]
+  ],
+  "pose": [
+   [
+    "Debout, détendu",
+    "He is standing upright in a relaxed natural stance, his arms hanging naturally at his sides.",
+    0
+   ],
+   [
+    "Debout, bras croisés",
+    "He is standing upright with his arms folded across his chest.",
+    1
+   ],
+   [
+    "Adossé aux casiers",
+    "He is leaning back against a row of metal lockers, shoulders resting on the closed doors.",
+    0
+   ],
+   [
+    "Assis sur un banc, dos droit",
+    "He is sitting upright on a long wooden bench, his hands resting loosely on the bench beside him.",
+    0
+   ],
+   [
+    "Assis, penché en avant",
+    "He is sitting on a bench leaning forward, his forearms resting on his thighs.",
+    2
+   ],
+   [
+    "Assis, serviette autour du cou",
+    "He is sitting on a bench with a plain towel draped around his neck.",
+    1
+   ],
+   [
+    "Accroupi au bord du terrain",
+    "He is crouching low at the edge of the pitch, one knee close to the ground.",
+    2
+   ],
+   [
+    "Marche",
+    "He is walking slowly forward, his stride relaxed and natural.",
+    1
+   ],
+   [
+    "Allongé sur le dos (table de soin)",
+    "He is lying flat on his back on a padded treatment table, his whole silhouette clearly readable along the length of the table.",
+    1
+   ],
+   [
+    "Allongé sur le ventre (déconseillé)",
+    "He is lying face down on a padded treatment table.",
+    5
+   ],
+   [
+    "Debout, mains sur les hanches",
+    "He is standing with his hands resting on his hips.",
+    2
+   ],
+   [
+    "Assis au sol contre un mur",
+    "He is sitting on the floor with his back against a wall, legs extended in front of him.",
+    2
+   ]
+  ],
+  "orientation": [
+   [
+    "Face caméra",
+    "He faces the camera directly.",
+    0
+   ],
+   [
+    "Trois-quarts",
+    "He is turned three-quarters towards the camera.",
+    0
+   ],
+   [
+    "Profil",
+    "He is seen in profile.",
+    1
+   ],
+   [
+    "De dos",
+    "He is seen from behind.",
+    1
+   ],
+   [
+    "Vue légèrement plongeante",
+    "The camera looks down on him from a slightly elevated angle.",
+    0
+   ],
+   [
+    "Vue du dessus",
+    "The camera looks straight down on him from directly above.",
+    1
+   ]
+  ],
+  "top": [
+   [
+    "Torse nu",
+    "He is bare-chested.",
+    0
+   ],
+   [
+    "T-shirt coton uni",
+    "He wears a plain {c} cotton T-shirt made of a single uninterrupted fabric.",
+    0
+   ],
+   [
+    "Débardeur coton uni",
+    "He wears a plain {c} cotton tank top made of a single uninterrupted fabric, his shoulders and arms bare.",
+    0
+   ],
+   [
+    "Maillot de rugby uni",
+    "He wears a plain {c} rugby shirt in one solid uninterrupted colour with a simple collar.",
+    0
+   ],
+   [
+    "Maillot de rugby à bandes",
+    "He wears a {c} rugby shirt with wide horizontal hoops in one single second colour and a simple collar.",
+    1
+   ],
+   [
+    "Chasuble d'entraînement",
+    "He wears a plain {c} mesh training bib over a plain white cotton T-shirt.",
+    0
+   ],
+   [
+    "Maillot de club typé (logos probables)",
+    "He wears a professional club rugby jersey.",
+    2
+   ],
+   [
+    "Polo uni",
+    "He wears a plain {c} cotton polo shirt with a simple collar.",
+    0
+   ],
+   [
+    "Sweat à capuche uni",
+    "He wears a plain {c} cotton hoodie with uninterrupted fabric.",
+    0
+   ],
+   [
+    "Veste d'entraînement unie",
+    "He wears a plain {c} training jacket in a single solid colour.",
+    0
+   ],
+   [
+    "Serviette sur les épaules",
+    "A plain white towel is draped over his bare shoulders.",
+    1
+   ]
+  ],
+  "top_color": [
+   [
+    "Bleu marine",
+    "dark navy",
+    0
+   ],
+   [
+    "Bleu foncé",
+    "dark blue",
+    0
+   ],
+   [
+    "Bleu roi",
+    "royal blue",
+    0
+   ],
+   [
+    "Bleu ciel",
+    "sky blue",
+    0
+   ],
+   [
+    "Noir",
+    "black",
+    0
+   ],
+   [
+    "Blanc",
+    "white",
+    0
+   ],
+   [
+    "Gris chiné",
+    "heather grey",
+    0
+   ],
+   [
+    "Gris anthracite",
+    "charcoal grey",
+    0
+   ],
+   [
+    "Bordeaux",
+    "deep burgundy",
+    0
+   ],
+   [
+    "Rouge",
+    "deep red",
+    0
+   ],
+   [
+    "Vert bouteille",
+    "bottle green",
+    0
+   ],
+   [
+    "Vert clair",
+    "bright green",
+    0
+   ],
+   [
+    "Jaune",
+    "bright yellow",
+    0
+   ],
+   [
+    "Orange",
+    "bright orange",
+    0
+   ],
+   [
+    "Violet",
+    "deep purple",
+    0
+   ],
+   [
+    "Sable",
+    "sand beige",
+    0
+   ]
+  ],
+  "bottom": [
+   [
+    "Short rugby bleu marine uni",
+    "He wears plain dark navy rugby shorts.",
+    0
+   ],
+   [
+    "Short d'entraînement noir uni",
+    "He wears plain black training shorts.",
+    0
+   ],
+   [
+    "Short blanc boueux + chaussettes hautes",
+    "He wears muddy white rugby shorts and long socks pulled up.",
+    0
+   ],
+   [
+    "Short rugby + short de compression",
+    "He wears plain dark navy rugby shorts over plain black compression shorts that reach mid-thigh.",
+    0
+   ],
+   [
+    "Short de compression noir uni",
+    "He wears plain black compression shorts reaching mid-thigh, with a smooth plain elastic waistband in the same solid colour.",
+    0
+   ],
+   [
+    "Boxer coton uni",
+    "He wears plain dark grey cotton boxer briefs with a smooth plain elastic waistband in the same solid colour.",
+    1
+   ],
+   [
+    "Slip de sport uni",
+    "He wears plain navy sports briefs with a smooth plain waistband in the same solid colour.",
+    1
+   ],
+   [
+    "Short de bain uni",
+    "He wears plain dark swim shorts with a simple flat drawstring.",
+    0
+   ],
+   [
+    "Serviette autour de la taille",
+    "A plain grey towel is wrapped around his waist.",
+    1
+   ],
+   [
+    "Hors cadre",
+    "",
+    0
+   ]
+  ],
+  "state": [
+   [
+    "Propre, avant match",
+    "His skin and clothing are clean and dry.",
+    0,
+    0
+   ],
+   [
+    "Légèrement humide de sueur",
+    "His skin is lightly damp with sweat.",
+    0,
+    0
+   ],
+   [
+    "Transpirant",
+    "He is visibly sweating, with damp hair and subtle redness on his skin.",
+    0,
+    1
+   ],
+   [
+    "Boueux",
+    "Realistic field mud is smeared across his skin and clothing.",
+    0,
+    0
+   ],
+   [
+    "Mouillé (pluie)",
+    "He is soaked with rain, water running down his skin and hair.",
+    0,
+    3
+   ],
+   [
+    "Épuisé après match",
+    "He looks exhausted and is breathing hard, with damp hair, flushed skin and visible sweat.",
+    0,
+    1
+   ],
+   [
+    "Marqué après match",
+    "His face shows minor natural marks, subtle skin redness and small realistic imperfections.",
+    0,
+    1
+   ],
+   [
+    "Concentré",
+    "His expression is focused and serious.",
+    0,
+    0
+   ],
+   [
+    "Détendu, léger sourire",
+    "His expression is relaxed, with a slight natural smile.",
+    0,
+    0
+   ],
+   [
+    "Récupération après effort",
+    "He is recovering after effort, calm but still damp with sweat.",
+    0,
+    1
+   ]
+  ],
+  "secondary": [
+   [
+    "Aucun",
+    "",
+    0
+   ],
+   [
+    "Kinésithérapeute (homme)",
+    "A male physiotherapist in a plain light grey polo shirt is present in the scene.",
+    1
+   ],
+   [
+    "Second joueur, gabarit similaire",
+    "A second rugby player of similar heavy build is present in the scene.",
+    2
+   ],
+   [
+    "Second joueur, gabarit léger",
+    "A second, much lighter and slimmer rugby player is present in the scene.",
+    3
+   ],
+   [
+    "Entraîneur",
+    "A male coach in plain dark training clothes is present in the scene.",
+    1
+   ]
+  ],
+  "interaction": [
+   [
+    "— (aucune)",
+    "",
+    0
+   ],
+   [
+    "En arrière-plan, sans contact",
+    "The second man stands further back in the scene, clearly separated from the main subject, a clear gap of empty space between them.",
+    0
+   ],
+   [
+    "Debout côte à côte",
+    "The two men stand side by side, shoulders apart, both clearly separated.",
+    1
+   ],
+   [
+    "Assis côte à côte sur le même banc",
+    "The two men sit side by side on the same bench, clearly separated.",
+    1
+   ],
+   [
+    "Un assis, un debout",
+    "The main subject is seated while the second man stands beside him.",
+    1
+   ],
+   [
+    "Discussion, ils se regardent",
+    "The two men are talking, looking at each other.",
+    1
+   ],
+   [
+    "Marche côte à côte",
+    "The two men walk side by side.",
+    1
+   ],
+   [
+    "Dos à dos",
+    "The two men stand back to back.",
+    1
+   ],
+   [
+    "Main sur l'épaule",
+    "The second man rests his hand on the outer edge of the main subject's far shoulder, the hand clearly visible on top of the shoulder and away from the neck.",
+    2
+   ],
+   [
+    "Accolade vue de dos (la plus sûre)",
+    "Seen from behind, each man has one arm around the other's shoulders, the two visible hands resting on the outer shoulders at the far left and far right of the pair, well apart from each other.",
+    1
+   ],
+   [
+    "Marche de dos, bras aux épaules",
+    "Seen from behind, the two men walk slowly away from the camera side by side, one arm around the other's shoulders, the hand hanging over the far shoulder.",
+    1
+   ],
+   [
+    "Épaules en contact",
+    "The two men stand close together, their shoulders lightly touching.",
+    3
+   ],
+   [
+    "Accolade latérale (side hug)",
+    "The two men share a simple side-on embrace, shoulder to shoulder.",
+    3
+   ],
+   [
+    "Examen simple de l'épaule",
+    "The physiotherapist examines the player's shoulder with a calm single movement.",
+    3
+   ],
+   [
+    "Massage du quadriceps",
+    "The physiotherapist works on the player's thigh with a single calm massage movement.",
+    5
+   ],
+   [
+    "Hug frontal après match",
+    "The two rugby players share an exhausted post-match embrace. Only one arm is visible between them: the second man's arm goes over the main subject's shoulder, his hand resting flat on the far shoulder blade. The second man's face is turned away from the camera against the main subject's shoulder, while the main subject's head stays upright, chin lifted, looking past the camera.",
+    4
+   ],
+   [
+    "Poignée de main",
+    "The two men shake hands, standing close together and facing each other. Their right hands are clasped low between them, close to their hips, elbows bent and tucked in against their sides.",
+    6
+   ],
+   [
+    "Manipulation d'un membre",
+    "The physiotherapist mobilises the player's limb.",
+    6
+   ],
+   [
+    "Aider à se relever",
+    "One man helps the other back up onto his feet.",
+    7
+   ]
+  ],
+  "location": [
+   [
+    "Vestiaire de rugby",
+    "The scene takes place inside a rugby changing room, with a long row of metal lockers and a continuous wooden bench running along the wall.",
+    0
+   ],
+   [
+    "Vestiaire après match",
+    "The scene takes place inside a rugby changing room after a match, kit bags on the floor and a continuous bench running along a row of lockers.",
+    0
+   ],
+   [
+    "Vestiaire clair (murs blancs)",
+    "The scene takes place inside a bright rugby changing room with white walls, light grey lockers and a long wooden bench running along the row of lockers.",
+    0,
+    -1
+   ],
+   [
+    "Salle de soins claire",
+    "The scene takes place in a bright treatment room with white walls, pale surfaces and a padded treatment table.",
+    0,
+    -1
+   ],
+   [
+    "Terrain de rugby",
+    "The scene takes place on a rugby pitch, with painted white field lines receding into the background.",
+    0
+   ],
+   [
+    "Terrain boueux",
+    "The scene takes place on a heavily churned muddy rugby pitch under a grey sky.",
+    0
+   ],
+   [
+    "Terrain d'entraînement",
+    "The scene takes place on a training pitch with cones and marker lines on the grass.",
+    0
+   ],
+   [
+    "Stade",
+    "The scene takes place in a stadium, empty stands rising behind the pitch.",
+    0
+   ],
+   [
+    "Tunnel des joueurs",
+    "The scene takes place in the players' tunnel, its converging walls leading towards the bright pitch entrance.",
+    0
+   ],
+   [
+    "Banc de touche",
+    "The scene takes place on the substitutes' bench at the side of the pitch.",
+    0
+   ],
+   [
+    "Bord de terrain",
+    "The scene takes place at the edge of the pitch, just outside the touchline.",
+    0
+   ],
+   [
+    "Studio photo sombre",
+    "The scene takes place in a photographic studio against a dark seamless backdrop.",
+    0
+   ],
+   [
+    "Studio photo clair",
+    "The scene takes place in a photographic studio against a clean light seamless backdrop.",
+    0
+   ],
+   [
+    "Salle de kinésithérapie",
+    "The scene takes place inside a clean professional physiotherapy clinic, with a padded treatment table and plain equipment along the wall.",
+    0
+   ],
+   [
+    "Salle de récupération",
+    "The scene takes place in a recovery room with plain walls and simple training equipment.",
+    0
+   ],
+   [
+    "Salle de musculation",
+    "The scene takes place in a gym, racks and weights receding into the background.",
+    0
+   ],
+   [
+    "Couloir du club",
+    "The scene takes place in a club corridor, its converging walls and doors building depth.",
+    0
+   ],
+   [
+    "Club-house",
+    "The scene takes place in a rugby club-house with simple wooden furniture.",
+    0
+   ]
+  ],
+  "framing": [
+   [
+    "Portrait serré (visage / épaules)",
+    "Tight head-and-shoulders framing.",
+    0
+   ],
+   [
+    "Buste",
+    "Head-and-chest framing.",
+    0
+   ],
+   [
+    "Poitrine / taille",
+    "The frame is cropped at the waist.",
+    0
+   ],
+   [
+    "Mi-cuisse",
+    "The frame is cropped at mid-thigh.",
+    1
+   ],
+   [
+    "Jusqu'aux genoux",
+    "The frame is cropped just below the knees.",
+    1
+   ],
+   [
+    "Corps entier",
+    "Full-body framing.",
+    2
+   ],
+   [
+    "Plan large sur l'environnement",
+    "Wide framing showing the whole environment around the subject.",
+    3
+   ]
+  ],
+  "camera": [
+   [
+    "35mm f/2.8",
+    "Shot on a 35 mm lens on a full-frame camera at f/2.8, with natural photographic depth of field.",
+    0,
+    0
+   ],
+   [
+    "50mm f/2",
+    "Shot on a 50 mm lens on a full-frame camera at f/2, with natural photographic depth of field.",
+    0,
+    0
+   ],
+   [
+    "50mm f/4",
+    "Shot on a 50 mm lens on a full-frame camera at f/4, with natural photographic depth of field.",
+    0,
+    0
+   ],
+   [
+    "85mm f/2",
+    "Shot on an 85 mm lens on a full-frame camera at f/2, with a softly blurred background.",
+    0,
+    0
+   ],
+   [
+    "135mm f/2.8",
+    "Shot on a 135 mm lens on a full-frame camera at f/2.8, with strong background compression.",
+    0,
+    0
+   ],
+   [
+    "Smartphone grand-angle",
+    "Shot on a smartphone wide-angle camera, with deep depth of field and everything in the frame sharp.",
+    0,
+    1
+   ],
+   [
+    "Smartphone, mode portrait",
+    "Shot on a smartphone in portrait mode, with a simulated shallow depth of field behind the subject.",
+    0,
+    2
+   ],
+   [
+    "Caméra d'épaule 24mm",
+    "Shot at 24 mm on a shoulder-mounted video camera, with deep depth of field.",
+    0,
+    1
+   ]
+  ],
+  "light": [
+   [
+    "Lumière douce de fenêtre",
+    "Soft natural window light falls across the scene from the side.",
+    0,
+    0
+   ],
+   [
+    "Jour couvert",
+    "Even overcast daylight covers the scene.",
+    0,
+    -1
+   ],
+   [
+    "Jour couvert diffus (calibré)",
+    "Soft overcast daylight, evenly diffused across the whole scene, with gentle open shadows.",
+    0,
+    -2
+   ],
+   [
+    "Frontale plate, ombres à peine visibles",
+    "Flat frontal lighting, even and omnidirectional, the shadows soft and barely visible.",
+    0,
+    -2
+   ],
+   [
+    "Panneaux plafonniers diffus, pièce claire",
+    "Soft diffused light from large overhead panels fills the bright room evenly, with gentle open shadows.",
+    0,
+    -2
+   ],
+   [
+    "Boîte à lumière géante (enveloppante)",
+    "The subject sits inside a huge soft light source that wraps around him evenly from every side.",
+    0,
+    -3
+   ],
+   [
+    "Fin d'après-midi dorée",
+    "Warm late afternoon light rakes across the scene.",
+    0,
+    2
+   ],
+   [
+    "Studio sombre, une softbox",
+    "A single large softbox lights the subject against the darkness.",
+    0,
+    3
+   ],
+   [
+    "Plafonnier de vestiaire",
+    "Diffuse overhead changing-room light falls on the scene.",
+    0,
+    0
+   ],
+   [
+    "Projecteurs de stade, nuit",
+    "Stadium floodlights light the scene against the night sky.",
+    0,
+    3
+   ],
+   [
+    "Lumière neutre de cabinet",
+    "Cool neutral daylight fills the clinic.",
+    0,
+    -1
+   ]
+  ],
+  "render": [
+   [
+    "Documentaire neutre (recommandé)",
+    "The honest look of real reportage photography.",
+    0,
+    0
+   ],
+   [
+    "Désaturé calibré",
+    "Muted colours, low saturation, soft flat tonal range, gentle highlight roll-off and natural film grain.",
+    0,
+    -2
+   ],
+   [
+    "Aucun traitement",
+    "Straight out of camera, ungraded and unretouched, with flat neutral colour and a plain honest rendition.",
+    0,
+    -1
+   ],
+   [
+    "Grain argentique fin",
+    "Shot on 35 mm colour negative film, with fine natural grain and soft highlight roll-off.",
+    0,
+    -1
+   ],
+   [
+    "Grain argentique marqué",
+    "Shot on fast 35 mm colour negative film at high ISO, with heavy visible grain and muted desaturated colour.",
+    0,
+    -1
+   ],
+   [
+    "Scan argentique délavé",
+    "The look of a flatbed scan of colour negative film, with faded muted colour, lifted blacks and fine grain.",
+    0,
+    -3
+   ],
+   [
+    "Photo amateur au smartphone",
+    "A casual snapshot look, with bright even HDR processing, slightly oversharpened detail and ordinary everyday framing.",
+    0,
+    3
+   ],
+   [
+    "Reportage télévisé",
+    "The flat video look of a television news report, lit by an on-camera light, with slightly crushed shadows and broadcast colour.",
+    0,
+    2
+   ],
+   [
+    "Cinématique",
+    "A cinematic still frame, with restrained warm colour grading and a wide gentle tonal range.",
+    0,
+    2
+   ],
+   [
+    "Noir et blanc documentaire",
+    "Black and white documentary photography, with natural mid-tone separation and visible film grain.",
+    0,
+    1
+   ],
+   [
+    "Argentique couleur années 1990",
+    "The look of 1990s colour film press photography, with slightly faded colour, mild grain and direct flash.",
+    0,
+    1
+   ],
+   [
+    "Flash direct sur le vif",
+    "Shot with a direct on-camera flash, with hard shadows falling behind the subject and slightly blown highlights.",
+    0,
+    3
+   ]
+  ],
+  "contrast": [
+   [
+    "Doux, noirs ouverts (recommandé)",
+    "Gentle natural contrast, with open shadows and a full soft tonal range.",
+    0,
+    0
+   ],
+   [
+    "Plat, noirs relevés",
+    "Low contrast with lifted blacks, a soft even tonal range and a gentle highlight roll-off.",
+    0,
+    -2
+   ],
+   [
+    "Très plat, matte",
+    "Very flat tonality, with lifted blacks, compressed highlights and a matte finish, like an unprocessed film scan.",
+    0,
+    -3
+   ],
+   [
+    "Contrasté modéré",
+    "Moderate contrast, with deep but still open shadows.",
+    0,
+    1
+   ],
+   [
+    "Fortement contrasté",
+    "Strong contrast, with deep blacks and bright highlights.",
+    0,
+    3
+   ],
+   [
+    "— (aucune consigne)",
+    "",
+    0,
+    0
+   ]
+  ],
+  "palette": [
+   [
+    "Neutre, carnations naturelles (recommandé)",
+    "Neutral white balance, with natural warm skin tones and an even faithful colour rendition.",
+    0,
+    0
+   ],
+   [
+    "Doux, légèrement désaturé",
+    "Gently muted colours, with a neutral white balance and natural skin tones.",
+    0,
+    -1
+   ],
+   [
+    "Délavé, façon Portra 400",
+    "The faded gently muted colour of a Kodak Portra 400 film scan.",
+    0,
+    -2
+   ],
+   [
+    "Froid, dominante bleutée",
+    "A cool bluish colour cast runs through the whole image.",
+    0,
+    1
+   ],
+   [
+    "Chaud, dominante ambrée",
+    "A warm amber colour cast runs through the whole image.",
+    0,
+    1
+   ],
+   [
+    "Orange et bleu-vert (look ciné)",
+    "A teal and orange colour grade, warm skin against cool blue-green surroundings.",
+    0,
+    2
+   ],
+   [
+    "— (aucune consigne)",
+    "",
+    0,
+    0
+   ]
+  ],
+  "skin": [
+   [
+    "Naturelle (recommandé)",
+    "Natural skin texture.",
+    0,
+    0
+   ],
+   [
+    "Mate, surface diffuse",
+    "Natural matte skin texture with an even diffuse surface.",
+    0,
+    -1
+   ],
+   [
+    "Légèrement luisante",
+    "Natural skin texture with a subtle sheen.",
+    0,
+    1
+   ],
+   [
+    "Pores visibles (micro-contraste fort)",
+    "Realistic skin texture with visible pores and fine detail.",
+    0,
+    2
+   ],
+   [
+    "Peau marquée, texture forte",
+    "Weathered skin texture with visible pores, fine lines and natural blemishes.",
+    0,
+    3
+   ],
+   [
+    "— (aucune consigne)",
+    "",
+    0,
+    0
+   ]
+  ],
+  "medium": [
+   [
+    "Argentique 35 mm (traite aussi le HDR)",
+    "Shot on 35 mm colour negative film.",
+    0
+   ],
+   [
+    "Neutre (n'affecte pas la colorimétrie)",
+    "A real photograph, not an illustration.",
+    0
+   ],
+   [
+    "Aucun ancrage",
+    "",
+    0
+   ]
+  ]
+ },
+ "fields": [
+  {
+   "key": "photo_type",
+   "label": "Type de photographie",
+   "tab": 0
+  },
+  {
+   "key": "morpho",
+   "label": "Morphologie",
+   "tab": 0
+  },
+  {
+   "key": "ethnicity",
+   "label": "Origine",
+   "tab": 0
+  },
+  {
+   "key": "age",
+   "label": "Âge",
+   "tab": 0
+  },
+  {
+   "key": "hair",
+   "label": "Cheveux",
+   "tab": 0
+  },
+  {
+   "key": "beard",
+   "label": "Barbe",
+   "tab": 0
+  },
+  {
+   "key": "pose",
+   "label": "Pose",
+   "tab": 1
+  },
+  {
+   "key": "orientation",
+   "label": "Orientation",
+   "tab": 1
+  },
+  {
+   "key": "top",
+   "label": "Vêtement haut",
+   "tab": 1
+  },
+  {
+   "key": "top_color",
+   "label": "Couleur du haut",
+   "tab": 1
+  },
+  {
+   "key": "bottom",
+   "label": "Vêtement bas",
+   "tab": 1
+  },
+  {
+   "key": "state",
+   "label": "État physique",
+   "tab": 1
+  },
+  {
+   "key": "secondary",
+   "label": "Sujet secondaire",
+   "tab": 2
+  },
+  {
+   "key": "interaction",
+   "label": "Interaction",
+   "tab": 2
+  },
+  {
+   "key": "location",
+   "label": "Lieu",
+   "tab": 2
+  },
+  {
+   "key": "framing",
+   "label": "Cadrage",
+   "tab": 3
+  },
+  {
+   "key": "camera",
+   "label": "Caméra",
+   "tab": 3
+  },
+  {
+   "key": "light",
+   "label": "Lumière",
+   "tab": 3
+  },
+  {
+   "key": "contrast",
+   "label": "Contraste",
+   "tab": 3
+  },
+  {
+   "key": "palette",
+   "label": "Colorimétrie",
+   "tab": 3
+  },
+  {
+   "key": "render",
+   "label": "Rendu / traitement",
+   "tab": 3
+  },
+  {
+   "key": "skin",
+   "label": "Texture de peau",
+   "tab": 3
+  },
+  {
+   "key": "medium",
+   "label": "Ancrage du médium",
+   "tab": 3
+  }
+ ],
+ "tabs": [
+  "Sujet principal",
+  "Pose & tenue",
+  "Scène",
+  "Photographie"
+ ],
+ "profiles": {
+  "Portrait studio — pilier": {
+   "photo_type": "Portrait studio sombre",
+   "morpho": "Pilier lourd (recommandé)",
+   "ethnicity": "Européen, peau claire",
+   "age": "Milieu trentaine",
+   "hair": "Crâne rasé",
+   "beard": "Barbe fournie",
+   "pose": "Debout, détendu",
+   "orientation": "Face caméra",
+   "top": "T-shirt coton uni",
+   "top_color": "Bleu marine",
+   "bottom": "Hors cadre",
+   "state": "Concentré",
+   "secondary": "Aucun",
+   "interaction": "— (aucune)",
+   "location": "Studio photo sombre",
+   "framing": "Buste",
+   "camera": "85mm f/2",
+   "light": "Studio sombre, une softbox",
+   "render": "Documentaire neutre (recommandé)",
+   "arms_on_chest": false,
+   "hands_apart": false,
+   "hands_strapped": false,
+   "hide_feet": false,
+   "simple_bg": true
+  },
+  "Vestiaire après match": {
+   "photo_type": "Documentaire sportif",
+   "morpho": "Pilier lourd, vétéran",
+   "ethnicity": "Non spécifié",
+   "age": "Début trentaine",
+   "hair": "Cheveux courts humides",
+   "beard": "Barbe de trois jours",
+   "pose": "Assis sur un banc, dos droit",
+   "orientation": "Trois-quarts",
+   "top": "Maillot de rugby uni",
+   "top_color": "Bordeaux",
+   "bottom": "Short blanc boueux + chaussettes hautes",
+   "state": "Épuisé après match",
+   "secondary": "Aucun",
+   "interaction": "— (aucune)",
+   "location": "Vestiaire après match",
+   "framing": "Poitrine / taille",
+   "camera": "35mm f/2.8",
+   "light": "Plafonnier de vestiaire",
+   "render": "Grain argentique fin",
+   "arms_on_chest": false,
+   "hands_apart": false,
+   "hands_strapped": false,
+   "hide_feet": false,
+   "simple_bg": true
+  },
+  "Vestiaire clair — rendu plat": {
+   "photo_type": "Documentaire sportif",
+   "morpho": "Pilier lourd (recommandé)",
+   "ethnicity": "Non spécifié",
+   "age": "Début vingtaine",
+   "hair": "Cheveux courts foncés",
+   "beard": "Barbe de trois jours",
+   "pose": "Debout, détendu",
+   "orientation": "Face caméra",
+   "top": "Maillot de rugby uni",
+   "top_color": "Gris chiné",
+   "bottom": "Short d'entraînement noir uni",
+   "state": "Légèrement humide de sueur",
+   "secondary": "Aucun",
+   "interaction": "— (aucune)",
+   "location": "Vestiaire clair (murs blancs)",
+   "framing": "Jusqu'aux genoux",
+   "camera": "50mm f/2",
+   "light": "Panneaux plafonniers diffus, pièce claire",
+   "contrast": "Plat, noirs relevés",
+   "palette": "Doux, légèrement désaturé",
+   "render": "Documentaire neutre (recommandé)",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)",
+   "arms_on_chest": false,
+   "hands_apart": false,
+   "hands_strapped": true,
+   "hide_feet": false,
+   "simple_bg": true,
+   "subject_large": true,
+   "frame_filter": true
+  },
+  "Massage quadriceps — config sûre": {
+   "photo_type": "Documentaire santé / kiné",
+   "morpho": "Pilier lourd (recommandé)",
+   "ethnicity": "Pacifique — samoan",
+   "age": "Début trentaine",
+   "hair": "Cheveux courts foncés",
+   "beard": "Barbe courte taillée",
+   "pose": "Allongé sur le dos (table de soin)",
+   "orientation": "Vue légèrement plongeante",
+   "top": "Torse nu",
+   "top_color": "Noir",
+   "bottom": "Short d'entraînement noir uni",
+   "state": "Transpirant",
+   "secondary": "Kinésithérapeute (homme)",
+   "interaction": "Massage du quadriceps",
+   "location": "Salle de kinésithérapie",
+   "framing": "Jusqu'aux genoux",
+   "camera": "50mm f/2",
+   "light": "Lumière douce de fenêtre",
+   "render": "Documentaire neutre (recommandé)",
+   "arms_on_chest": true,
+   "hands_apart": false,
+   "hands_strapped": false,
+   "hide_feet": true,
+   "simple_bg": true
+  },
+  "Accolade latérale après match": {
+   "photo_type": "Documentaire sportif",
+   "morpho": "Pilier lourd (recommandé)",
+   "ethnicity": "Non spécifié",
+   "age": "Fin vingtaine",
+   "hair": "Cheveux courts humides",
+   "beard": "Barbe fournie",
+   "pose": "Debout, détendu",
+   "orientation": "Trois-quarts",
+   "top": "Maillot de rugby uni",
+   "top_color": "Bleu foncé",
+   "bottom": "Hors cadre",
+   "state": "Boueux",
+   "secondary": "Second joueur, gabarit similaire",
+   "interaction": "Accolade latérale (side hug)",
+   "location": "Terrain boueux",
+   "framing": "Poitrine / taille",
+   "camera": "50mm f/2",
+   "light": "Jour couvert",
+   "render": "Grain argentique marqué",
+   "arms_on_chest": false,
+   "hands_apart": false,
+   "hands_strapped": false,
+   "hide_feet": false,
+   "simple_bg": true
+  }
+ },
+ "morphoTight": {
+  "Pilier lourd (recommandé)": "a heavy rugby union front-row prop with broad shoulders, a thick neck and a full heavy face, carrying natural body fat",
+  "Pilier lourd, vétéran": "a heavy veteran rugby union front-row prop with broad shoulders, a thick neck and a weathered experienced face",
+  "Talonneur trapu": "a compact rugby union hooker with a thick neck and broad shoulders",
+  "Deuxième ligne grand": "a tall rugby union lock with wide shoulders and a lean angular face",
+  "Troisième ligne puissant": "a powerful rugby union back-row forward with broad shoulders and a strong jaw",
+  "Trois-quarts athlétique": "an athletic rugby union back with a lean build and broad shoulders",
+  "Demi de mêlée léger": "a small light rugby union scrum-half with narrow shoulders and a slim face",
+  "Homme mince (non joueur)": "a lightly built adult man with narrow shoulders and a slim face",
+  "Kinésithérapeute (homme)": "an adult male physiotherapist with moderate shoulders and a calm appearance"
+ },
+ "realismCore": "Natural human proportions, physically plausible anatomy, natural relaxed hands and realistic fabric.",
+ "handsApart": "His hands are well apart from each other, on opposite sides of the frame.",
+ "handsStrapped": "White athletic tape is wrapped around his knuckles and between his fingers.",
+ "subjectLarge": "The subject fills roughly two thirds of the frame height.",
+ "minimalNegative": "cartoon, illustration, painting, 3d render, plastic skin, heavy retouching, distorted proportions",
+ "guidance": 1.0,
+ "sets": {
+  "HIGH_RISK_INTERACTIONS": [
+   "Aider à se relever",
+   "Manipulation d'un membre",
+   "Massage du quadriceps",
+   "Poignée de main"
+  ],
+  "MEDIUM_RISK_INTERACTIONS": [
+   "Accolade latérale (side hug)",
+   "Examen simple de l'épaule",
+   "Hug frontal après match",
+   "Épaules en contact"
+  ],
+  "SAFE_CONTACT_INTERACTIONS": [
+   "Accolade vue de dos (la plus sûre)",
+   "Main sur l'épaule",
+   "Marche de dos, bras aux épaules"
+  ],
+  "HANDS_NEAR_THIGHS_POSES": [
+   "Assis, penché en avant",
+   "Debout, mains sur les hanches"
+  ],
+  "SELF_MEDIUM_RENDERS": [
+   "Argentique couleur années 1990",
+   "Grain argentique fin",
+   "Grain argentique marqué",
+   "Noir et blanc documentaire",
+   "Photo amateur au smartphone",
+   "Reportage télévisé"
+  ],
+  "WIDE_FRAMINGS": [
+   "Corps entier",
+   "Plan large sur l'environnement"
+  ],
+  "MORPHO_TIGHT_FRAMINGS": [
+   "Portrait serré (visage / épaules)"
+  ],
+  "NO_HANDS_FRAMINGS": [
+   "Buste",
+   "Portrait serré (visage / épaules)"
+  ],
+  "NO_LEGS_FRAMINGS": [
+   "Buste",
+   "Poitrine / taille",
+   "Portrait serré (visage / épaules)"
+  ],
+  "LIGHT_MORPHOS": [
+   "Demi de mêlée léger",
+   "Homme mince (non joueur)"
+  ],
+  "HEAVY_MORPHOS": [
+   "Pilier lourd (recommandé)",
+   "Pilier lourd, vétéran",
+   "Talonneur trapu"
+  ],
+  "MINIMAL_BOTTOMS": [
+   "Boxer coton uni",
+   "Serviette autour de la taille",
+   "Short de bain uni",
+   "Short de compression noir uni",
+   "Slip de sport uni"
+  ],
+  "LOW_DETAIL_RENDERS": [
+   "Argentique couleur années 1990",
+   "Grain argentique marqué",
+   "Noir et blanc documentaire",
+   "Reportage télévisé"
+  ],
+  "CASUAL_RENDERS": [
+   "Flash direct sur le vif",
+   "Photo amateur au smartphone",
+   "Reportage télévisé"
+  ],
+  "PRO_PHOTO_TYPES": [
+   "Portrait studio clair",
+   "Portrait studio sombre",
+   "Publicité crédible"
+  ],
+  "DARK_COLOURS": [
+   "Bleu marine",
+   "Bleu foncé",
+   "Bordeaux",
+   "Gris anthracite",
+   "Noir",
+   "Rouge",
+   "Vert bouteille",
+   "Violet"
+  ],
+  "DARK_LOCATIONS": [
+   "Club-house",
+   "Couloir du club",
+   "Salle de musculation",
+   "Studio photo sombre",
+   "Tunnel des joueurs",
+   "Vestiaire après match",
+   "Vestiaire de rugby"
+  ],
+  "BRIGHT_LOCATIONS": [
+   "Salle de soins claire",
+   "Studio photo clair",
+   "Vestiaire clair (murs blancs)"
+  ],
+  "HIGH_CONTRAST_LIGHTS": [
+   "Fin d'après-midi dorée",
+   "Projecteurs de stade, nuit",
+   "Studio sombre, une softbox"
+  ],
+  "SOFT_LIGHTS": [
+   "Boîte à lumière géante (enveloppante)",
+   "Frontale plate, ombres à peine visibles",
+   "Jour couvert diffus (calibré)",
+   "Panneaux plafonniers diffus, pièce claire"
+  ],
+  "SMARTPHONE_CAMERAS": [
+   "Smartphone grand-angle",
+   "Smartphone, mode portrait"
+  ],
+  "WET_STATES": [
+   "Mouillé (pluie)"
+  ],
+  "HIGH_CONTRAST_RENDERS": [
+   "Cinématique",
+   "Flash direct sur le vif",
+   "Photo amateur au smartphone",
+   "Reportage télévisé"
+  ],
+  "TEXTURED_SKINS": [
+   "Peau marquée, texture forte",
+   "Pores visibles (micro-contraste fort)"
+  ]
+ },
+ "legacy": [
+  {
+   "key": "top",
+   "old": "T-shirt coton bleu marine uni",
+   "new": "T-shirt coton uni",
+   "extra": {
+    "top_color": "Bleu marine"
+   }
+  },
+  {
+   "key": "top",
+   "old": "T-shirt coton blanc uni",
+   "new": "T-shirt coton uni",
+   "extra": {
+    "top_color": "Blanc"
+   }
+  },
+  {
+   "key": "top",
+   "old": "T-shirt coton noir uni",
+   "new": "T-shirt coton uni",
+   "extra": {
+    "top_color": "Noir"
+   }
+  },
+  {
+   "key": "top",
+   "old": "Maillot rugby uni bordeaux",
+   "new": "Maillot de rugby uni",
+   "extra": {
+    "top_color": "Bordeaux"
+   }
+  },
+  {
+   "key": "top",
+   "old": "Maillot rugby uni bleu foncé",
+   "new": "Maillot de rugby uni",
+   "extra": {
+    "top_color": "Bleu foncé"
+   }
+  },
+  {
+   "key": "top",
+   "old": "Sweat à capuche gris uni",
+   "new": "Sweat à capuche uni",
+   "extra": {
+    "top_color": "Gris chiné"
+   }
+  }
+ ]
+}

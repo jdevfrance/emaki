@@ -1,0 +1,23 @@
+# Environnement Python
+.venv/
+__pycache__/
+*.pyc
+
+# Modèles (configs téléchargées, gros fichiers) et productions
+models/
+outputs/
+inputs/
+
+# Journal et réglages personnels (chemins, prompts)
+gui.log
+gui_settings.json
+gui_settings.json.bak
+
+# Raccourci Windows (chemins propres à la machine)
+Emaki.lnk
+
+# Bibliothèque de prompts personnelle
+prompts/
+
+# Dossier face swap de l'utilisateur (modèles InsightFace / GFPGAN, son propre script)
+face_swap/

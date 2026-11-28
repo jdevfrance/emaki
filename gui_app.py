@@ -1,0 +1,4555 @@
+"""Emaki 絵巻 — interface ttk : texte -> image (Chroma) et image -> vidéo (Wan 2.2 Rapid AIO), sans ComfyUI.
+
+Lancement : Emaki.bat  (gui.py affiche le splash screen puis ouvre cette fenêtre)
+"""
+
+import copy
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
+
+import imageio
+import numpy as np
+from PIL import Image, ImageDraw, ImageOps, ImageTk
+
+from i2v import BASE_DIR, MODELS_DIR, OUTPUTS_DIR, STAGES, VIDEO_QUALITY, Settings, check_models, fit_size
+from wan_aio import KIND_LABELS, Cancelled, free_memory, sage_available
+from prompts_lib import (
+    ACTION_PRESETS,
+    CAMERA_MOVES,
+    CAMERA_SPEEDS,
+    SUBJECTS,
+    action_state,
+    check_template,
+    delete_action,
+    is_turn_away,
+    save_action,
+    PromptLibrary,
+    action_phrase,
+    camera_phrase,
+    suggest_name,
+)
+import image_adjust
+import face_swap_engine
+import mask_editor
+import prompt_builder as pb
+import samplers
+import sdxl_i2i
+from chroma_t2i import (
+    CHROMA_BASE,
+    DEFAULT_NEGATIVE,
+    IMAGES_DIR,
+    NATURAL_PRESET,
+    STAGES_T2I,
+    T2ISettings,
+    check_t2i_models,
+    fit_init_size,
+    is_grayscale,
+    generate_t2i,
+    recommended,
+)
+
+ROOT = Path(__file__).resolve().parent
+CONFIG_FILE = ROOT / "gui_settings.json"  # réglages conservés entre deux sessions
+IMAGE_TYPES = [("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("Tous les fichiers", "*.*")]
+VIDEO_TYPES = [("Vidéos", "*.mp4 *.webm *.mov *.avi *.gif"), ("Tous les fichiers", "*.*")]
+RESOLUTIONS = {
+    "Rapide (~512×512)": 512 * 512,
+    "480p (832×480)": 832 * 480,
+    "576p (1024×576)": 1024 * 576,
+    "640×640": 640 * 640,
+    "720p (1280×720)": 1280 * 720,
+}
+SIDEBAR_WIDTH = 420
+
+# Palettes : "dark" (par défaut) et "light". Chaque couleur a un rôle ; aucune couleur n'est écrite en dur ailleurs
+# dans l'interface, ce qui permet de changer de thème en direct (voir apply_theme).
+THEMES = {
+    "dark": {  # gris anthracite neutre
+        "BG": "#1e1f22", "CARD": "#2b2d31", "BORDER": "#3c3f45", "TEXT": "#e8e8e8", "MUTED": "#9a9ca0",
+        "ACCENT": "#3b82f6", "ACCENT_HOVER": "#2563eb", "ACCENT_SOFT": "#2a3a55", "ACCENT_DISABLED": "#34507f",
+        "PLAYER_BG": "#141517", "PLAYER_FG": "#7a7d82", "HOVER": "#35383d", "DISABLED_BG": "#303237",
+        "DISABLED_FG": "#6b6e73", "TROUGH": "#3a3c41", "SOFT_BG": "#232428", "LOG_FG": "#d4d4d4",
+        "PENDING": "#4d5056", "SUCCESS": "#3fb950", "DANGER": "#f85149", "DANGER_HOVER": "#da3633",
+        "DANGER_DISABLED": "#6b3232", "WARNING": "#d29922", "TOOLTIP_BG": "#3f4247", "TOOLTIP_FG": "#f4f4f4",
+    },
+    "light": {
+        "BG": "#f3f5f9", "CARD": "#ffffff", "BORDER": "#e3e7ee", "TEXT": "#1f2937", "MUTED": "#6b7280",
+        "ACCENT": "#2563eb", "ACCENT_HOVER": "#1d4ed8", "ACCENT_SOFT": "#e8effd", "ACCENT_DISABLED": "#93b4f5",
+        "PLAYER_BG": "#0f172a", "PLAYER_FG": "#94a3b8", "HOVER": "#f1f4f9", "DISABLED_BG": "#f5f6f8",
+        "DISABLED_FG": "#9ca3af", "TROUGH": "#e9edf3", "SOFT_BG": "#f8fafc", "LOG_FG": "#374151",
+        "PENDING": "#c3c9d4", "SUCCESS": "#16a34a", "DANGER": "#dc2626", "DANGER_HOVER": "#b91c1c",
+        "DANGER_DISABLED": "#f3a3a3", "WARNING": "#d97706", "TOOLTIP_BG": "#1f2937", "TOOLTIP_FG": "#f9fafb",
+    },
+}
+DEFAULT_THEME = "dark"
+THEME = DEFAULT_THEME
+
+
+def set_palette(name):
+    """Choisit la palette : met à jour les couleurs globales (BG, CARD, TEXT…) utilisées par l'interface."""
+    global THEME
+    THEME = name if name in THEMES else DEFAULT_THEME
+    globals().update(THEMES[THEME])
+
+
+set_palette(DEFAULT_THEME)
+
+
+def setup_style(root):
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
+        font.nametofont(name).configure(family="Segoe UI", size=10)
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    root.configure(bg=BG)
+
+    style.configure(".", background=BG, foreground=TEXT, font=("Segoe UI", 10), bordercolor=BORDER,
+                    lightcolor=BORDER, darkcolor=BORDER, focuscolor=ACCENT)
+    style.configure("TFrame", background=BG)
+    style.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1)
+    style.configure("Inner.TFrame", background=CARD)
+    style.configure("Header.TFrame", background=CARD)
+    style.configure("TLabel", background=CARD, foreground=TEXT)
+    style.configure("Bg.TLabel", background=BG)
+    style.configure("Title.TLabel", background=CARD, font=("Segoe UI Semibold", 16))
+    style.configure("Subtitle.TLabel", background=CARD, foreground=MUTED)
+    style.configure("CardTitle.TLabel", background=CARD, font=("Segoe UI Semibold", 11))
+    style.configure("Muted.TLabel", background=CARD, foreground=MUTED, font=("Segoe UI", 9))
+    style.configure("Badge.TLabel", background=ACCENT_SOFT, foreground=ACCENT, font=("Segoe UI Semibold", 9),
+                    padding=(8, 2))
+    style.configure("Drop.TLabel", background=SOFT_BG, foreground=MUTED, anchor="center", relief="solid",
+                    borderwidth=1, bordercolor=BORDER)
+    style.configure("Player.TLabel", background=PLAYER_BG, foreground=PLAYER_FG, anchor="center",
+                    font=("Segoe UI", 12))
+
+    style.configure("TButton", background=CARD, foreground=TEXT, padding=(12, 7), relief="flat", borderwidth=1,
+                    bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD, focusthickness=0)
+    style.map("TButton", background=[("active", HOVER), ("disabled", DISABLED_BG)],
+              foreground=[("disabled", DISABLED_FG)])
+    style.configure("Accent.TButton", background=ACCENT, foreground="white", bordercolor=ACCENT,
+                    lightcolor=ACCENT, darkcolor=ACCENT, font=("Segoe UI Semibold", 11), padding=(14, 11))
+    style.map("Accent.TButton",
+              background=[("disabled", ACCENT_DISABLED), ("pressed", ACCENT_HOVER), ("active", ACCENT_HOVER)],
+              foreground=[("disabled", "white")],
+              bordercolor=[("active", ACCENT_HOVER)])
+
+    style.configure("Danger.TButton", background=DANGER, foreground="white", bordercolor=DANGER,
+                    lightcolor=DANGER, darkcolor=DANGER, font=("Segoe UI Semibold", 11), padding=(14, 11))
+    style.map("Danger.TButton", background=[("disabled", DANGER_DISABLED), ("pressed", DANGER_HOVER),
+                                          ("active", DANGER_HOVER)],
+              foreground=[("disabled", "white")], bordercolor=[("active", DANGER_HOVER)])
+
+    field = dict(fieldbackground=CARD, background=CARD, bordercolor=BORDER, lightcolor=BORDER,
+                 darkcolor=BORDER, arrowcolor=MUTED, padding=(6, 4))
+    for w in ("TEntry", "TSpinbox", "TCombobox"):
+        style.configure(w, **field)
+        style.map(w, bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)],
+                  fieldbackground=[("readonly", CARD), ("disabled", DISABLED_BG)],
+                  foreground=[("disabled", DISABLED_FG)])
+    root.option_add("*TCombobox*Listbox.background", CARD)
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+    root.option_add("*TCombobox*Listbox.selectForeground", "white")
+    root.option_add("*TCombobox*Listbox.font", ("Segoe UI", 10))
+
+    style.configure("TCheckbutton", background=CARD, foreground=TEXT, indicatorbackground=CARD,
+                    indicatorforeground=ACCENT, focuscolor=CARD)
+    style.map("TCheckbutton", indicatorbackground=[("selected", CARD)], background=[("active", CARD)])
+    style.configure("Horizontal.TProgressbar", troughcolor=TROUGH, background=ACCENT, bordercolor=TROUGH,
+                    lightcolor=ACCENT, darkcolor=ACCENT, thickness=8)
+    style.configure("Horizontal.TScale", background=CARD, troughcolor=TROUGH, bordercolor=BORDER,
+                    lightcolor=CARD, darkcolor=CARD)
+    style.configure("Vertical.TScrollbar", background=CARD, troughcolor=CARD, bordercolor=CARD, arrowcolor=MUTED,
+                    lightcolor=CARD, darkcolor=CARD)
+    # Poignée entre la colonne de gauche et l'aperçu (redimensionnable à la souris).
+    style.configure("TPanedwindow", background=BG)
+    style.configure("Sash", sashthickness=6, gripcount=0, background=BORDER, lightcolor=BORDER, bordercolor=BORDER)
+    style.map("Sash", background=[("active", ACCENT)])
+    # Onglets façon web : barre blanche, onglet actif en bleu, rattaché au fond gris du contenu.
+    style.configure("TNotebook", background=CARD, borderwidth=0, tabmargins=(20, 4, 0, 0))
+    style.configure("TNotebook.Tab", background=CARD, foreground=MUTED, padding=(22, 10), borderwidth=0,
+                    font=("Segoe UI Semibold", 11), lightcolor=CARD, bordercolor=CARD, focuscolor=CARD)
+    style.map("TNotebook.Tab", background=[("selected", BG), ("active", HOVER)],
+              foreground=[("selected", ACCENT)], lightcolor=[("selected", BG)], bordercolor=[("selected", BG)],
+              expand=[("selected", (0, 0, 0, 0))])
+    # Sous-onglets (catégories du constructeur de prompt) : l'onglet actif prend la couleur de la carte.
+    style.configure("Sub.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
+    style.configure("Sub.TNotebook.Tab", background=BG, foreground=MUTED, padding=(10, 7), borderwidth=0,
+                    font=("Segoe UI Semibold", 9), lightcolor=BG, bordercolor=BG, focuscolor=BG)
+    style.map("Sub.TNotebook.Tab", background=[("selected", CARD), ("active", HOVER)],
+              foreground=[("selected", ACCENT)], lightcolor=[("selected", CARD)], bordercolor=[("selected", CARD)],
+              expand=[("selected", (0, 0, 0, 0))])
+    style.configure("Icon.TButton", padding=(8, 5))
+    style.configure("Toolbutton", background=CARD, foreground=TEXT, padding=(10, 5), relief="flat")
+    style.map("Toolbutton", background=[("selected", ACCENT), ("active", HOVER)],
+              foreground=[("selected", "white")])
+    style.configure("Score.TLabel", background=CARD, font=("Segoe UI Semibold", 26))
+    style.configure("Level.TLabel", background=CARD, font=("Segoe UI Semibold", 12))
+
+
+_COLOR_OPTIONS = ("background", "foreground", "insertbackground", "highlightbackground", "highlightcolor",
+                  "selectbackground", "selectforeground", "troughcolor", "activebackground", "activeforeground")
+
+
+def apply_theme(root, name):
+    """Change de thème en direct : styles ttk régénérés, et chaque widget Tk classique (zones de texte,
+    étiquettes, séparateurs, canevas, listes déroulantes) reçoit la couleur du même rôle dans la nouvelle
+    palette."""
+    old = THEMES[THEME]
+    set_palette(name)
+    new = THEMES[THEME]
+    mapping = {}
+    for key in old:  # si deux rôles partagent une couleur, le premier (le plus général : TEXT…) l'emporte
+        mapping.setdefault(old[key].lower(), new[key])
+    setup_style(root)
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        stack.extend(widget.winfo_children())
+        options = _COLOR_OPTIONS if not isinstance(widget, ttk.Widget) else ("foreground",)
+        for option in options:
+            try:
+                value = str(widget.cget(option)).lower()
+            except (tk.TclError, ValueError):
+                continue
+            if value in mapping:
+                try:
+                    widget.configure(**{option: mapping[value]})
+                except tk.TclError:
+                    pass
+        if isinstance(widget, ttk.Combobox):  # liste déroulante déjà créée
+            try:
+                listbox = widget.tk.eval(f"ttk::combobox::PopdownWindow {widget}") + ".f.l"
+                widget.tk.call(listbox, "configure", "-background", CARD, "-foreground", TEXT,
+                               "-selectbackground", ACCENT, "-selectforeground", "white")
+            except tk.TclError:
+                pass
+
+
+def read_saved_theme(config_file):
+    """Thème enregistré dans les réglages (sombre par défaut) ; lecture rapide, avant la création de l'UI."""
+    try:
+        return json.loads(Path(config_file).read_text(encoding="utf-8")).get("theme", DEFAULT_THEME)
+    except (OSError, ValueError, AttributeError):
+        return DEFAULT_THEME
+
+
+def card(parent, title=None, badge=None):
+    """Carte blanche bordée ; renvoie (cadre extérieur, contenu)."""
+    outer = ttk.Frame(parent, style="Card.TFrame", padding=16)
+    if title:
+        head = ttk.Frame(outer, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text=title, style="CardTitle.TLabel").pack(side="left")
+        if badge:
+            ttk.Label(head, text=badge, style="Badge.TLabel").pack(side="right")
+    body = ttk.Frame(outer, style="Inner.TFrame")
+    body.pack(fill="both", expand=True)
+    return outer, body
+
+
+def scroll_column(parent, button_text, command):
+    """Colonne de gauche défilante + bouton principal fixé en bas. Renvoie (conteneur, contenu, bouton, canvas)."""
+    sidebar = ttk.Frame(parent)
+    sidebar.rowconfigure(0, weight=1)
+    sidebar.columnconfigure(0, weight=1)
+    canvas = tk.Canvas(sidebar, width=SIDEBAR_WIDTH, bg=BG, highlightthickness=0)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    scroll = ttk.Scrollbar(sidebar, orient="vertical", command=canvas.yview)
+    scroll.grid(row=0, column=0, sticky="nse")
+    canvas.configure(yscrollcommand=scroll.set)
+    button = ttk.Button(sidebar, text=button_text, style="Accent.TButton", command=command)
+    button.grid(row=1, column=0, sticky="ew", padx=(0, 14), pady=(14, 0))
+    content = ttk.Frame(canvas)
+    window = canvas.create_window((0, 0), window=content, anchor="nw", width=SIDEBAR_WIDTH - 14)
+    content.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    # Le contenu suit la largeur de la colonne quand on la redimensionne.
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=max(e.width - 14, 100)), add="+")
+    return sidebar, content, button, canvas
+
+
+SIDEBAR_MIN, SIDEBAR_MAX, PREVIEW_MIN = 320, 900, 480
+
+
+def pane_width(paned):
+    """Largeur actuelle de la colonne de gauche (ou celle qui attend d'être appliquée)."""
+    width = paned.wanted_width or (paned.sashpos(0) if paned.winfo_ismapped() else 0) or paned.last_width
+    return width or None
+
+
+def split_panes(parent, button_text, command):
+    """Colonne de gauche + zone de droite séparées par une poignée : la colonne s'élargit ou se rétrécit
+    à la souris (entre SIDEBAR_MIN et SIDEBAR_MAX, en laissant au moins PREVIEW_MIN à droite).
+    Renvoie (panneau, contenu de la colonne, bouton principal, canvas, zone de droite)."""
+    paned = ttk.PanedWindow(parent, orient="horizontal")
+    sidebar, content, button, canvas = scroll_column(paned, button_text, command)
+    right = ttk.Frame(paned, padding=(14, 0, 0, 0))
+    paned.add(sidebar, weight=0)
+    paned.add(right, weight=1)
+    paned.wanted_width = paned.last_width = None
+
+    def clamp(_event=None):
+        high = max(SIDEBAR_MIN, min(SIDEBAR_MAX, paned.winfo_width() - PREVIEW_MIN))
+        position = paned.sashpos(0)
+        if not SIDEBAR_MIN <= position <= high:
+            position = paned.sashpos(0, min(max(position, SIDEBAR_MIN), high))
+        paned.last_width = position
+
+    def apply_wanted(_event=None):
+        if paned.wanted_width:  # largeur mémorisée, appliquée quand l'onglet est affiché
+            paned.sashpos(0, paned.wanted_width)
+            paned.wanted_width = None
+            clamp()
+
+    paned.bind("<ButtonRelease-1>", clamp, add="+")
+    paned.bind("<Map>", lambda e: paned.after(60, apply_wanted), add="+")
+    return paned, content, button, canvas, right
+
+
+def path_row(body, label, var, browse):
+    ttk.Label(body, text=label, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
+    row = ttk.Frame(body, style="Inner.TFrame")
+    row.pack(fill="x", pady=(0, 10))
+    ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
+    ttk.Button(row, text="…", width=3, command=browse).pack(side="left", padx=(6, 0))
+
+
+class Tooltip:
+    """Infobulle au survol d'un widget ; `text_fn()` donne le texte au moment de l'affichage."""
+
+    def __init__(self, widget, text_fn, delay=450):
+        self.widget, self.text_fn, self.delay = widget, text_fn, delay
+        self.tip = self.job = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event=None):
+        self._hide()
+        self.job = self.widget.after(self.delay, self._show)
+
+    def _show(self):
+        self.job = None
+        text = (self.text_fn() or "").strip()
+        if not text or not self.widget.winfo_viewable():
+            return
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        tk.Label(self.tip, text=text, justify="left", wraplength=460, bg=TOOLTIP_BG, fg=TOOLTIP_FG,
+                 font=("Segoe UI", 9), padx=10, pady=6).pack()
+        self.tip.update_idletasks()
+        x = self.widget.winfo_rootx()
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        x = min(x, self.widget.winfo_screenwidth() - self.tip.winfo_width() - 8)  # reste dans l'écran
+        self.tip.geometry(f"+{x}+{y}")
+
+    def _hide(self, _event=None):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
+_combo_styles = 0
+
+
+def _widen_dropdown(combo):
+    """Élargit la liste déroulante à la largeur du plus long choix (la liste reste alignée à gauche)."""
+    global _combo_styles
+    values = combo.cget("values")
+    if not values:
+        return
+    widest = max(font.nametofont("TkDefaultFont").measure(str(v)) for v in values) + 36
+    extra = max(0, widest - combo.winfo_width())
+    style_name = getattr(combo, "_dropdown_style", None)
+    if style_name is None:
+        _combo_styles += 1
+        style_name = combo._dropdown_style = f"Wide{_combo_styles}.TCombobox"
+        combo.configure(style=style_name)
+    ttk.Style(combo).configure(style_name, postoffset=(0, 0, extra, 0))
+
+
+def add_combo_tooltips(root):
+    """Sur toutes les listes déroulantes : infobulle avec la valeur complète (+ détail éventuel fourni par
+    `combo.tooltip_detail()`), et liste déroulante assez large pour les choix longs."""
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        stack.extend(widget.winfo_children())
+        if not isinstance(widget, ttk.Combobox) or getattr(widget, "_has_tooltip", False):
+            continue
+        widget._has_tooltip = True
+
+        def text(c=widget):
+            value = c.get()
+            detail = getattr(c, "tooltip_detail", None)
+            return value + (f"\n\n{detail()}" if detail and value else "")
+
+        Tooltip(widget, text)
+        previous = widget.cget("postcommand")
+
+        def post(c=widget, previous=previous):
+            if previous:
+                c.tk.call(previous)
+            _widen_dropdown(c)
+
+        widget.configure(postcommand=post)
+
+
+def sampler_combo(parent, var):
+    combo = ttk.Combobox(parent, textvariable=var, values=samplers.SAMPLERS, state="readonly")
+    combo.tooltip_detail = lambda: samplers.SAMPLER_NOTES.get(var.get(), "")
+    return combo
+
+
+def scheduler_combo(parent, var):
+    combo = ttk.Combobox(parent, textvariable=var, values=samplers.SCHEDULERS, state="readonly")
+    combo.tooltip_detail = lambda: samplers.SCHEDULER_NOTES.get(var.get(), "")
+    return combo
+
+
+class PromptLibraryBar(ttk.Frame):
+    """Prompts enregistrés : choisir dans la liste pour charger, enregistrer sous un nom, supprimer."""
+
+    PLACEHOLDER = "Prompts enregistrés…"
+    EMPTY = "(aucun prompt enregistré)"
+
+    def __init__(self, master, kind):
+        super().__init__(master, style="Inner.TFrame")
+        self.library = PromptLibrary(kind)
+        self.prompt = self.negative = None
+        self.choice = tk.StringVar(value=self.PLACEHOLDER)
+        self.combo = ttk.Combobox(self, textvariable=self.choice, state="readonly", postcommand=self.refresh)
+        self.combo.pack(side="left", fill="x", expand=True)
+        self.combo.bind("<<ComboboxSelected>>", lambda e: self.load())
+        ttk.Button(self, text="Enregistrer", command=self.save).pack(side="left", padx=(6, 0))
+        ttk.Button(self, text="Supprimer", command=self.delete).pack(side="left", padx=(6, 0))
+        self.refresh()
+
+    def attach(self, prompt, negative):
+        self.prompt, self.negative = prompt, negative
+
+    def refresh(self):
+        self.combo.configure(values=self.library.names() or [self.EMPTY])
+
+    @staticmethod
+    def _set_text(widget, text):
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+
+    def load(self):
+        data = self.library.get(self.choice.get())
+        if not data:
+            self.choice.set(self.PLACEHOLDER)
+            return
+        self._set_text(self.prompt, data.get("prompt", ""))
+        self._set_text(self.negative, data.get("negative", ""))
+
+    def save(self):
+        prompt = self.prompt.get("1.0", "end").strip()
+        if not prompt:
+            messagebox.showinfo("Enregistrer le prompt", "Le prompt est vide.")
+            return
+        current = self.choice.get()
+        default = current if self.library.exists(current) else suggest_name(prompt)
+        name = simpledialog.askstring("Enregistrer le prompt", "Nom du prompt :", initialvalue=default, parent=self)
+        name = (name or "").strip()
+        if not name:
+            return
+        if self.library.exists(name) and not messagebox.askyesno(
+                "Enregistrer le prompt", f"Un prompt « {name} » existe déjà. Le remplacer ?"):
+            return
+        self.library.save(name, prompt, self.negative.get("1.0", "end").strip())
+        self.refresh()
+        self.choice.set(name)
+
+    def delete(self):
+        name = self.choice.get()
+        if not self.library.exists(name):
+            messagebox.showinfo("Supprimer le prompt", "Choisissez d'abord un prompt dans la liste.")
+            return
+        if messagebox.askyesno("Supprimer le prompt", f"Supprimer le prompt « {name} » ?"):
+            self.library.delete(name)
+            self.refresh()
+            self.choice.set(self.PLACEHOLDER)
+
+
+PROMPT_FONT_MIN, PROMPT_FONT_MAX = 8, 24
+
+
+_prompt_fonts = {}  # référence gardée : un objet Font libéré par Python supprime aussi la police dans Tk
+
+
+def prompt_font():
+    """Police partagée par toutes les zones de prompt : changer sa taille les met toutes à jour."""
+    root = tk._default_root
+    if root not in _prompt_fonts:
+        try:
+            _prompt_fonts[root] = font.Font(root=root, name="EmakiPrompt", family="Segoe UI", size=10)
+        except tk.TclError:  # déjà créée dans cette fenêtre
+            _prompt_fonts[root] = font.nametofont("EmakiPrompt", root=root)
+    return _prompt_fonts[root]
+
+
+def change_prompt_font(delta):
+    f = prompt_font()
+    f.configure(size=max(PROMPT_FONT_MIN, min(PROMPT_FONT_MAX, int(f.cget("size")) + delta)))
+
+
+def prompt_font_buttons(head):
+    """Boutons A− / A+ dans l'en-tête d'une carte (taille du texte des prompts, Ctrl+molette aussi)."""
+    for text, delta in (("A+", 1), ("A−", -1)):
+        button = ttk.Button(head, text=text, width=3, style="Icon.TButton", command=lambda d=delta: change_prompt_font(d))
+        button.pack(side="right", padx=(4, 0))
+        Tooltip(button, lambda: "Taille du texte des prompts (aussi Ctrl + molette au-dessus d'un prompt)")
+
+
+MAX_TOKENS = 512  # longueur d'entraînement des encodeurs T5 (Chroma) et UMT5 (Wan) ; au-delà, lu mais moins fiable
+_tokenizers = {}
+
+
+class TokenCounter:
+    """Nombre de tokens d'une zone de prompt, sous la zone : au-delà de 512, la fin pèse moins (avertissement).
+    Le tokenizer (dossier de configs du modèle) est chargé en arrière-plan à la première frappe. `chunked` :
+    fonction renvoyant vrai pour un encodeur CLIP (SDXL), qui lit un prompt long en morceaux de 75 tokens."""
+
+    def __init__(self, text, parent, tokenizer_dir, chunked=lambda: False):
+        self.text, self.tokenizer_dir, self.chunked, self._job = text, tokenizer_dir, chunked, None
+        self.label = ttk.Label(parent, text="", style="Muted.TLabel", justify="left")
+        self.label.pack(anchor="w", pady=(4, 0))
+        parent.bind("<Configure>", lambda e: self.label.configure(wraplength=max(e.width - 10, 150)), add="+")
+        text.bind("<<Modified>>", self._modified, add="+")
+        text.after(500, self.refresh)  # après la construction de l'onglet (dossier du modèle défini)
+
+    def _modified(self, _event=None):
+        self.text.edit_modified(False)
+        if self._job:
+            self.text.after_cancel(self._job)
+        self._job = self.text.after(400, self.refresh)
+
+    def _tokenizer(self):
+        try:
+            folder = str(self.tokenizer_dir() if callable(self.tokenizer_dir) else self.tokenizer_dir)
+        except (AttributeError, tk.TclError):
+            return None
+        if folder not in _tokenizers:
+            _tokenizers[folder] = None  # chargement en cours
+
+            def load():  # fil secondaire : ne touche pas à l'interface (refresh réessaie depuis le fil principal)
+                try:
+                    from transformers import AutoTokenizer
+
+                    _tokenizers[folder] = AutoTokenizer.from_pretrained(folder)
+                except Exception:
+                    _tokenizers[folder] = False
+
+            threading.Thread(target=load, daemon=True).start()
+        return _tokenizers[folder]
+
+    def refresh(self):
+        self._job = None
+        prompt = self.text.get("1.0", "end").strip()
+        if not prompt:
+            self.label.configure(text="")
+            return
+        tokenizer = self._tokenizer()
+        if tokenizer is None:  # en cours de chargement : nouvel essai un peu plus tard
+            self._job = self.text.after(300, self.refresh)
+            return
+        if not tokenizer:
+            return
+        if self.chunked():
+            ids = tokenizer(prompt, add_special_tokens=False).input_ids
+            chunks = len(sdxl_i2i.split_chunks(ids, tokenizer))
+            if chunks == 1:
+                self.label.configure(text=f"{len(ids)} / {sdxl_i2i.CHUNK} tokens", foreground=MUTED)
+            else:
+                self.label.configure(text=f"{len(ids)} tokens, lus en {chunks} morceaux de {sdxl_i2i.CHUNK} (comme "
+                                          "ComfyUI). Plus le prompt est long, moins chaque détail pèse ; un prompt "
+                                          "court en mots-clés reste le plus précis pour SDXL.", foreground=MUTED)
+            return
+        ids = tokenizer(prompt).input_ids
+        if len(ids) <= MAX_TOKENS:
+            self.label.configure(text=f"{len(ids)} / {MAX_TOKENS} tokens", foreground=MUTED)
+            return
+        # Plus de coupure (comme ComfyUI) : tout est lu, mais les modèles ont été entraînés jusqu'à 512 tokens.
+        self.label.configure(text=f"{len(ids)} tokens : tout est lu, mais au-delà de {MAX_TOKENS} (longueur "
+                                  "d'entraînement des modèles) les détails de la fin pèsent moins. L'essentiel "
+                                  "(action, sujet) en premier.", foreground=WARNING)
+
+
+def text_area(parent, height):
+    text = tk.Text(parent, height=height, wrap="word", font=prompt_font(), undo=True, relief="flat",
+                   bg=CARD, fg=TEXT, insertbackground=TEXT, padx=10, pady=8, highlightthickness=1,
+                   highlightbackground=BORDER, highlightcolor=ACCENT, selectbackground=ACCENT_SOFT,
+                   selectforeground=TEXT)
+    text.bind("<Control-MouseWheel>", lambda e: (change_prompt_font(1 if e.delta > 0 else -1), "break")[1])
+    return text
+
+
+class VideoPlayer(ttk.Frame):
+    """Lecteur de frames PIL : lecture/pause, curseur, boucle, ping-pong (aller puis retour), ralenti, boucle
+    entre deux points A et B ; l'image s'adapte à la taille du cadre. Double-clic : plein écran, synchronisé
+    avec le lecteur (même frame, mêmes modes)."""
+
+    SPEEDS = {"×1": 1.0, "×0,5": 0.5, "×0,25": 0.25, "×0,1": 0.1}
+
+    def __init__(self, master):
+        super().__init__(master, style="Inner.TFrame")
+        self.frames, self.photos = [], []
+        self.fps, self.index = 16, 0
+        self.mark_a = self.mark_b = None  # boucle A-B : indices des frames de début et de fin (None : bout)
+        self.direction = 1  # 1 : vers l'avant, -1 : retour (ping-pong)
+        self.playing = self.finished = False
+        self._job = self._resize_job = None
+        self._size = (0, 0)
+        self._full = None  # plein écran ouvert : {"label", "size", "photo"}
+
+        self.screen = ttk.Label(self, style="Player.TLabel",
+                                text="La vidéo générée s'affichera ici\n\nou « Ouvrir une vidéo » pour revoir un résultat"
+                                     "\n\n(double-clic sur la vidéo : plein écran)")
+        self.screen.pack(fill="both", expand=True)
+        self.screen.bind("<Configure>", self._on_resize)
+        self.screen.bind("<Double-Button-1>", lambda e: self.open_fullscreen())
+
+        bar = ttk.Frame(self, style="Inner.TFrame")
+        bar.pack(fill="x", pady=(12, 0))
+        self.play_btn = ttk.Button(bar, text="▶  Lecture", width=11, command=self.toggle, state="disabled")
+        self.play_btn.pack(side="left")
+        self.loop = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text="Boucle", variable=self.loop).pack(side="left", padx=(12, 0))
+        self.pingpong = tk.BooleanVar(value=False)
+        pingpong = ttk.Checkbutton(bar, text="Ping-pong", variable=self.pingpong, command=self._on_pingpong)
+        pingpong.pack(side="left", padx=12)
+        Tooltip(pingpong, lambda: "Lecture à l'endroit puis à l'envers, sans saut à la fin de la vidéo\n"
+                                  "(avec « Boucle » : aller-retour sans fin ; sans : un seul aller-retour)")
+        self.position = tk.DoubleVar()
+        self.slider = ttk.Scale(bar, from_=0, to=0, variable=self.position, command=self._on_seek)
+        self.slider.pack(side="left", fill="x", expand=True, padx=6)
+        self.counter = ttk.Label(bar, text="0 / 0", width=10, anchor="e", style="Muted.TLabel")
+        self.counter.pack(side="left")
+
+        # Ralenti et boucle entre deux points
+        bar2 = ttk.Frame(self, style="Inner.TFrame")
+        bar2.pack(fill="x", pady=(8, 0))
+        ttk.Label(bar2, text="Vitesse", style="Muted.TLabel").pack(side="left")
+        self.speed = tk.StringVar(value="×1")
+        speed = ttk.Combobox(bar2, textvariable=self.speed, values=list(self.SPEEDS), state="readonly", width=6)
+        speed.pack(side="left", padx=(6, 18))
+        Tooltip(speed, lambda: "Ralenti de la lecture (la vidéo enregistrée ne change pas).")
+        ttk.Label(bar2, text="Boucle A-B", style="Muted.TLabel").pack(side="left")
+        for text, command, tip in (
+                ("A", self.set_mark_a, "Début de la boucle : l'image affichée (curseur ou ← →)."),
+                ("B", self.set_mark_b, "Fin de la boucle : l'image affichée."),
+                ("✕", self.clear_marks, "Retirer A et B : lecture de toute la vidéo.")):
+            button = ttk.Button(bar2, text=text, width=3, command=command)
+            button.pack(side="left", padx=(6, 0))
+            Tooltip(button, lambda tip=tip: tip)
+        self.marks_label = ttk.Label(bar2, text="", style="Muted.TLabel")
+        self.marks_label.pack(side="left", padx=(10, 0))
+
+    # -- boucle A-B
+    def _range(self):
+        """(première, dernière) frame jouées : A et B s'ils sont posés, sinon le début et la fin."""
+        last = max(0, len(self.photos) - 1)
+        lo = self.mark_a if self.mark_a is not None else 0
+        hi = self.mark_b if self.mark_b is not None else last
+        return min(lo, last), min(hi, last)
+
+    def set_mark_a(self):
+        if self.photos:
+            self.mark_a = self.index
+            if self.mark_b is not None and self.mark_b <= self.mark_a:
+                self.mark_b = None  # B avant A : retiré
+            self._update_marks()
+
+    def set_mark_b(self):
+        if self.photos:
+            self.mark_b = self.index
+            if self.mark_a is not None and self.mark_a >= self.mark_b:
+                self.mark_a = None
+            self._update_marks()
+
+    def clear_marks(self):
+        self.mark_a = self.mark_b = None
+        self._update_marks()
+
+    def _update_marks(self):
+        self.direction = 1
+        if self.mark_a is None and self.mark_b is None:
+            self.marks_label.configure(text="")
+            return
+        lo, hi = self._range()
+        self.marks_label.configure(text=f"frames {lo + 1} → {hi + 1} ({(hi - lo + 1) / self.fps:.1f} s)")
+
+    def load(self, frames, fps):
+        self.stop()
+        self.frames, self.fps, self.index = frames, max(1, int(round(fps))), 0
+        self.mark_a = self.mark_b = None  # autre vidéo : autres repères
+        self._update_marks()
+        self.direction = 1
+        self.slider.configure(to=max(0, len(frames) - 1))
+        self.play_btn.configure(state="normal" if frames else "disabled")
+        self._rebuild()
+        self.play()
+
+    def _rebuild(self):
+        """Recalcule les vignettes à la taille actuelle du lecteur."""
+        w, h = max(self.screen.winfo_width(), 64), max(self.screen.winfo_height(), 64)
+        self._size = (w, h)
+        self.photos = []
+        for f in self.frames:
+            f = f.copy()
+            scale = min(w / f.width, h / f.height)
+            f = f.resize((max(1, int(f.width * scale)), max(1, int(f.height * scale))), Image.Resampling.LANCZOS)
+            self.photos.append(ImageTk.PhotoImage(f))
+        if self.photos:
+            self._show(min(self.index, len(self.photos) - 1))
+
+    def _on_resize(self, event):
+        if not self.frames or (abs(event.width - self._size[0]) < 8 and abs(event.height - self._size[1]) < 8):
+            return
+        if self._resize_job:
+            self.after_cancel(self._resize_job)
+        self._resize_job = self.after(250, self._rebuild)
+
+    def _show(self, i):
+        self.index = i
+        self.screen.configure(image=self.photos[i], text="")
+        self.position.set(i)
+        self.counter.configure(text=f"{i + 1} / {len(self.photos)}")
+        if self._full:
+            self._render_full(i)
+
+    # -- plein écran : un thread agrandit les frames d'avance (à partir de la frame affichée) ; libéré à la fermeture
+    def open_fullscreen(self):
+        if not self.photos or self._full:
+            return
+        first = self.frames[0]
+        win, label, size = fullscreen_window(self, f"{first.width}×{first.height} · {len(self.frames)} frames",
+                                             self._close_fullscreen, keys="Espace : lecture/pause  ·  ← → : image "
+                                                                           "par image  ·  A / B : boucle A-B")
+        frames = self.frames
+        full = self._full = {"label": label, "size": size, "photo": None, "frames": frames,
+                             "cache": [None] * len(frames), "stop": threading.Event()}
+
+        def prepare(start=self.index):
+            for k in range(len(frames)):
+                if full["stop"].is_set():
+                    return
+                i = (start + k) % len(frames)
+                if full["cache"][i] is None:
+                    full["cache"][i] = fit_image(frames[i], size, Image.Resampling.BICUBIC)
+
+        threading.Thread(target=prepare, daemon=True).start()
+        win.bind("<space>", lambda e: self.toggle())
+        win.bind("<Left>", lambda e: self._step(-1))
+        win.bind("<Right>", lambda e: self._step(1))
+        for key, command in (("a", self.set_mark_a), ("b", self.set_mark_b)):
+            win.bind(f"<KeyPress-{key}>", lambda e, c=command: c())
+            win.bind(f"<KeyPress-{key.upper()}>", lambda e, c=command: c())
+        self._render_full(self.index)
+        if not self.playing:
+            self.play()
+
+    def _close_fullscreen(self):
+        if self._full:
+            self._full["stop"].set()
+        self._full = None
+
+    def _render_full(self, i):
+        full = self._full
+        if not full["label"].winfo_exists():
+            self._close_fullscreen()
+            return
+        if full["frames"] is not self.frames:  # une autre vidéo a été chargée entre-temps
+            full["stop"].set()
+            full.update(frames=self.frames, cache=[None] * len(self.frames))
+        frame = full["cache"][i]
+        if frame is None:  # pas encore prête : agrandie tout de suite
+            frame = full["cache"][i] = fit_image(self.frames[i], full["size"], Image.Resampling.BICUBIC)
+        full["photo"] = ImageTk.PhotoImage(frame)
+        full["label"].configure(image=full["photo"])
+
+    def _step(self, delta):
+        """Image par image (met la lecture en pause)."""
+        if self.photos:
+            self.stop()
+            self._show(max(0, min(len(self.photos) - 1, self.index + delta)))
+
+    def _on_seek(self, value):
+        if self.photos:
+            self._show(int(float(value)))
+
+    def _on_pingpong(self):
+        if not self.pingpong.get():
+            self.direction = 1
+
+    def _next_index(self):
+        """Frame suivante, ou None quand la lecture est terminée (boucle décochée). Entre A et B si posés."""
+        lo, hi = self._range()
+        if not lo <= self.index <= hi:  # curseur déplacé hors de la boucle A-B : retour au début de la boucle
+            self.direction = 1
+            return lo
+        if self.pingpong.get() and hi > lo:
+            nxt = self.index + self.direction
+            if nxt > hi:  # bout : demi-tour (sans répéter la dernière frame)
+                self.direction = -1
+                return hi - 1
+            if nxt < lo:  # retour au début : l'aller-retour est fini
+                if not self.loop.get():
+                    return None
+                self.direction = 1
+                return min(lo + 1, hi)
+            return nxt
+        nxt = self.index + 1
+        if nxt > hi:
+            return lo if self.loop.get() else None
+        return nxt
+
+    def _interval(self):
+        """Durée d'affichage d'une frame (ms), ralenti compris."""
+        return 1000 / (self.fps * self.SPEEDS.get(self.speed.get(), 1.0))
+
+    def _tick(self):
+        start = time.perf_counter()
+        nxt = self._next_index()
+        if nxt is None:
+            self.stop()
+            self.finished = True
+            return
+        self._show(nxt)
+        # Cadence tenue : le temps d'affichage (plein écran surtout) est déduit de l'attente suivante.
+        spent = int((time.perf_counter() - start) * 1000)
+        self._job = self.after(max(1, int(self._interval()) - spent), self._tick)
+
+    def play(self):
+        if self.photos and not self.playing:
+            if self.finished:  # relancer une lecture terminée : on repart du début (de la boucle A-B)
+                self.index, self.direction = self._range()[0], 1
+            self.finished = False
+            self.playing = True
+            self.play_btn.configure(text="⏸  Pause")
+            self._job = self.after(int(self._interval()), self._tick)
+
+    def stop(self):
+        self.playing = False
+        self.play_btn.configure(text="▶  Lecture")
+        for job in (self._job, self._resize_job):
+            if job:
+                self.after_cancel(job)
+        self._job = self._resize_job = None
+
+    def toggle(self):
+        self.stop() if self.playing else self.play()
+
+
+def fmt_duration(seconds):
+    if seconds is None:
+        return "—"
+    seconds = max(0, int(round(seconds)))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h} h {m:02d} min" if h else (f"{m} min {s:02d} s" if m else f"{s} s")
+
+
+def process_private_gb():
+    """Mémoire privée du processus (Windows), en Go ; None si indisponible."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wt.DWORD), ("PageFaultCount", wt.DWORD)] + [
+                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
+                                               "PrivateUsage")]
+
+        k32, psapi = ctypes.WinDLL("kernel32"), ctypes.WinDLL("psapi")
+        k32.GetCurrentProcess.restype = wt.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(PMC), wt.DWORD]
+        c = PMC()
+        c.cb = ctypes.sizeof(PMC)
+        if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+            return c.PrivateUsage / 2**30
+    except Exception:
+        pass
+    return None
+
+
+def gpu_used_gb():
+    """(VRAM utilisée sur la carte, VRAM totale) en Go ; None si indisponible."""
+    try:
+        import torch
+
+        if torch.cuda.is_available() and torch.cuda.is_initialized():
+            free, total = torch.cuda.mem_get_info()
+            return (total - free) / 2**30, total / 2**30
+    except Exception:
+        pass
+    return None
+
+
+class ProgressPanel(ttk.Frame):
+    """Suivi détaillé : étapes du pipeline, KSampler (step, sigma, blocs), temps, VRAM/RAM, journal."""
+
+
+    def __init__(self, master, stages=STAGES):
+        super().__init__(master, style="Inner.TFrame")
+        self.stages = stages
+        self.running = False
+        self._blink = False
+        self._build()
+        self.reset()
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        # Vue compacte (toujours visible) : titre, résumé, état, barre globale. Le détail (étapes, KSampler,
+        # compteurs, journal) se déplie à la demande : replié, l'aperçu au-dessus gagne ~300 px de hauteur.
+        top = ttk.Frame(self, style="Inner.TFrame")
+        top.pack(fill="x")
+        ttk.Label(top, text="Progression", style="CardTitle.TLabel").pack(side="left")
+        self.summary = ttk.Label(top, text="", style="Muted.TLabel")
+        self.summary.pack(side="left", padx=(14, 0))
+        self.details_btn = ttk.Button(top, text="Détails ▾", style="Icon.TButton", command=self.toggle_details)
+        self.details_btn.pack(side="right", padx=(12, 0))
+        self.status = ttk.Label(top, text="Prêt", style="Muted.TLabel")
+        self.status.pack(side="right")
+
+        # Avancement global
+        glob = ttk.Frame(self, style="Inner.TFrame")
+        glob.pack(fill="x", pady=(10, 0))
+        self.global_bar = ttk.Progressbar(glob, maximum=1.0, style="Horizontal.TProgressbar")
+        self.global_bar.pack(side="left", fill="x", expand=True)
+        self.percent = ttk.Label(glob, text="0 %", style="Muted.TLabel", width=6, anchor="e")
+        self.percent.pack(side="left")
+
+        self.details = details = ttk.Frame(self, style="Inner.TFrame")
+        self.details_shown = False
+
+        # Frise des étapes
+        stepper = ttk.Frame(details, style="Inner.TFrame")
+        stepper.pack(fill="x", pady=(12, 4))
+        self.stage_widgets = {}
+        for i, (key, label) in enumerate(self.stages):
+            stepper.columnconfigure(i * 2, weight=1)
+            cell = ttk.Frame(stepper, style="Inner.TFrame")
+            cell.grid(row=0, column=i * 2, sticky="ew")
+            icon = tk.Label(cell, text="○", bg=CARD, fg=PENDING, font=("Segoe UI Symbol", 15))
+            icon.pack()
+            name = ttk.Label(cell, text=label, style="TLabel", anchor="center")
+            name.pack()
+            dur = ttk.Label(cell, text="", style="Muted.TLabel", anchor="center")
+            dur.pack()
+            self.stage_widgets[key] = (icon, name, dur)
+            if i < len(self.stages) - 1:
+                line = tk.Frame(stepper, height=2, bg=BORDER)
+                line.grid(row=0, column=i * 2 + 1, sticky="ew", padx=4, pady=(0, 30))
+                stepper.columnconfigure(i * 2 + 1, weight=2)
+
+        tk.Frame(details, height=1, bg=BORDER).pack(fill="x", pady=(8, 12))
+
+        mid = ttk.Frame(details, style="Inner.TFrame")
+        mid.pack(fill="x")
+        mid.columnconfigure(0, weight=1, uniform="mid")
+        mid.columnconfigure(1, weight=1, uniform="mid")
+
+        # KSampler
+        ks = ttk.Frame(mid, style="Inner.TFrame")
+        ks.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
+        head = ttk.Frame(ks, style="Inner.TFrame")
+        head.pack(fill="x")
+        ttk.Label(head, text="KSampler", style="Muted.TLabel").pack(side="left")
+        self.sampler_info = ttk.Label(head, text="", style="Muted.TLabel")
+        self.sampler_info.pack(side="right")
+        line = ttk.Frame(ks, style="Inner.TFrame")
+        line.pack(fill="x", pady=(2, 6))
+        self.step_label = ttk.Label(line, text="Step — / —", style="TLabel", font=("Segoe UI Semibold", 20))
+        self.step_label.pack(side="left")
+        self.sigma_label = ttk.Label(line, text="", style="Muted.TLabel", font=("Segoe UI", 10))
+        self.sigma_label.pack(side="left", padx=(12, 0), pady=(8, 0))
+        self.step_bar = ttk.Progressbar(ks, maximum=1.0, style="Horizontal.TProgressbar")
+        self.step_bar.pack(fill="x")
+        self.block_label = ttk.Label(ks, text="", style="Muted.TLabel")
+        self.block_label.pack(anchor="w", pady=(4, 0))
+
+        # Compteurs
+        stats = ttk.Frame(mid, style="Inner.TFrame")
+        stats.grid(row=0, column=1, sticky="nsew")
+        self.stat_values = {}
+        items = [("elapsed", "Écoulé"), ("eta", "Restant (estim.)"), ("last_step", "Dernier step"),
+                 ("vram", "VRAM GPU"), ("ram", "RAM du programme"), ("job", "Sortie")]
+        for i, (key, label) in enumerate(items):
+            r, c = divmod(i, 3)
+            stats.columnconfigure(c, weight=1, uniform="stats")
+            cell = ttk.Frame(stats, style="Inner.TFrame")
+            cell.grid(row=r, column=c, sticky="w", pady=(0, 8))
+            ttk.Label(cell, text=label, style="Muted.TLabel").pack(anchor="w")
+            value = ttk.Label(cell, text="—", style="TLabel", font=("Segoe UI Semibold", 11))
+            value.pack(anchor="w")
+            self.stat_values[key] = value
+
+        logbox = ttk.Frame(details, style="Inner.TFrame")
+        logbox.pack(fill="x", pady=(4, 0))
+        self.log = tk.Text(logbox, height=5, state="disabled", font=("Consolas", 9), wrap="word", relief="flat",
+                           bg=SOFT_BG, fg=LOG_FG, padx=10, pady=8, highlightthickness=1,
+                           highlightbackground=BORDER)
+        scroll = ttk.Scrollbar(logbox, command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        self.log.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="left", fill="y")
+
+    def toggle_details(self, show=None):
+        self.details_shown = (not self.details_shown) if show is None else bool(show)
+        if self.details_shown:
+            self.details.pack(fill="x")
+        else:
+            self.details.pack_forget()
+        self.details_btn.configure(text="Détails ▴" if self.details_shown else "Détails ▾")
+
+    def _update_summary(self):
+        """Résumé de la vue compacte : step en cours et temps restant."""
+        if not self.running:
+            return
+        parts = [f"step {self.step} / {self.steps}"] if self.steps and self.step else []
+        eta = self._eta()
+        if eta is not None:
+            parts.append(f"reste ≈ {fmt_duration(eta)}")
+        parts.append(f"écoulé {fmt_duration(time.time() - self.t0)}")
+        self.summary.configure(text="  ·  ".join(parts))
+
+    # -------------------------------------------------------------- état
+    def reset(self, settings=None):
+        self.t0 = None
+        self.stage_state = {key: "pending" for key, _ in self.stages}
+        self.active_stage = None
+        self.steps = settings.steps if settings else None
+        self.step = 0
+        self.step_t0 = None
+        self.step_durations = []
+        self.block_fraction = 0.0
+        for key, (icon, name, dur) in self.stage_widgets.items():
+            icon.configure(text="○", fg=PENDING)
+            name.configure(foreground=MUTED)
+            dur.configure(text="")
+        self.step_label.configure(text=f"Step 0 / {self.steps}" if self.steps else "Step — / —")
+        self.sigma_label.configure(text="")
+        self.sampler_info.configure(
+            text=f"{getattr(settings, 'sampler', 'euler')} · {getattr(settings, 'scheduler', 'beta')} · "
+                 f"CFG {settings.guidance_scale:g} · shift {settings.shift:g}" if settings else "")
+        self.step_bar["value"] = 0
+        self.block_label.configure(text="")
+        self.global_bar["value"] = 0
+        self.percent.configure(text="0 %")
+        self.summary.configure(text="")
+        for key in self.stat_values:
+            self.stat_values[key].configure(text="—")
+
+    def start(self, settings):
+        self.reset(settings)
+        self.running = True
+        self.t0 = time.time()
+        self.status.configure(text="Démarrage…", foreground=MUTED)
+        self._tick()
+
+    def finish(self, ok, text):
+        """ok : True (terminé), False (erreur) ou None (annulé par l'utilisateur)."""
+        self.running = False
+        if ok is False:  # erreur : le journal explique pourquoi
+            self.toggle_details(True)
+        color = SUCCESS if ok else (WARNING if ok is None else DANGER)
+        if self.active_stage and ok is not True:
+            icon, name, dur = self.stage_widgets[self.active_stage]
+            icon.configure(text="⊘" if ok is None else "✕", fg=color)
+            name.configure(foreground=color)
+            dur.configure(text="annulé" if ok is None else "erreur")
+        self.status.configure(text=text, foreground=color)
+        if ok:
+            self.stat_values["eta"].configure(text="0 s")
+        if self.t0:
+            self.summary.configure(text=f"{text.lower()} en {fmt_duration(time.time() - self.t0)}")
+        self._update_resources()
+
+    def show_cancelling(self):
+        self.status.configure(text="Annulation demandée : arrêt au prochain bloc…", foreground=WARNING)
+
+    def set_progress(self, fraction, text):
+        self.global_bar["value"] = fraction
+        self.percent.configure(text=f"{fraction * 100:.0f} %")
+        self.status.configure(text=text, foreground=MUTED)
+
+    def on_event(self, e):
+        kind = e["type"]
+        if kind == "job":
+            self.steps = e["steps"]
+            frames = f"{e['frames']} f" if e['frames'] > 1 else "image"
+            self.stat_values["job"].configure(text=f"{e['width']}×{e['height']} · {frames}")
+            self.step_label.configure(text=f"Step 0 / {self.steps}")
+        elif kind == "stage":
+            icon, name, dur = self.stage_widgets[e["stage"]]
+            self.stage_state[e["stage"]] = e["state"]
+            if e["state"] == "active":
+                self.active_stage = e["stage"]
+                icon.configure(text="●", fg=ACCENT)
+                name.configure(foreground=TEXT)
+                dur.configure(text="en cours")
+            else:
+                icon.configure(text="✓", fg=SUCCESS)
+                name.configure(foreground=TEXT)
+                dur.configure(text=fmt_duration(e["duration"]))
+                if self.active_stage == e["stage"]:
+                    self.active_stage = None
+        elif kind == "step_start":
+            self.step, self.steps, self.step_t0 = e["step"], e["steps"], time.time()
+            self.step_label.configure(text=f"Step {self.step} / {self.steps}")
+            self.sigma_label.configure(text=f"σ = {e['sigma']:.3f}")
+            self.status.configure(text=f"Sampling : step {self.step}/{self.steps} en cours", foreground=MUTED)
+            self.block_fraction = 0.0
+        elif kind == "block":
+            self.block_fraction = e["done"] / e["total"] if e["total"] else 0.0
+            self.step_bar["value"] = self.block_fraction
+            self.block_label.configure(text=f"Bloc {e['done']} / {e['total']} du transformer")
+        elif kind == "step_end":
+            self.step_durations.append(e["duration"])
+            self.stat_values["last_step"].configure(text=fmt_duration(e["duration"]))
+            self.step_bar["value"] = 1.0
+            if e["step"] == e["steps"]:
+                self.sigma_label.configure(text="σ = 0 · terminé")
+
+    # ------------------------------------------------------------ minuterie
+    def _eta(self):
+        if not self.steps or self.stage_state.get("sample") == "pending":
+            return None
+        if self.stage_state.get("sample") == "done":
+            return None if self.stage_state.get("save") != "done" else 0
+        now = time.time()
+        # Durée d'un step : le dernier step terminé (le 1er inclut la lecture du disque, il est plus lent),
+        # sinon extrapolation du step en cours à partir des blocs déjà calculés.
+        current_elapsed = now - self.step_t0 if self.step_t0 else 0.0
+        if self.step_durations:
+            per_step = self.step_durations[-1]
+        elif self.block_fraction > 0.05:
+            per_step = current_elapsed / self.block_fraction
+        else:
+            return None
+        current_remaining = max(0.0, per_step - current_elapsed) if self.step_t0 else per_step
+        remaining_steps = max(0, self.steps - self.step)
+        decode = 0.25 * per_step  # décodage VAE + export, ordre de grandeur
+        return current_remaining + remaining_steps * per_step + decode
+
+    def _update_resources(self):
+        gpu = gpu_used_gb()
+        if gpu:
+            self.stat_values["vram"].configure(text=f"{gpu[0]:.1f} / {gpu[1]:.0f} Go")
+        ram = process_private_gb()
+        if ram is not None:
+            self.stat_values["ram"].configure(text=f"{ram:.1f} Go")
+
+    def _tick(self):
+        if not self.running:
+            return
+        self.stat_values["elapsed"].configure(text=fmt_duration(time.time() - self.t0))
+        eta = self._eta()
+        self.stat_values["eta"].configure(text=("≈ " + fmt_duration(eta)) if eta is not None else "calcul…")
+        # L'étape en cours clignote doucement.
+        self._blink = not self._blink
+        if self.active_stage:
+            icon = self.stage_widgets[self.active_stage][0]
+            icon.configure(fg=ACCENT if self._blink else ACCENT_DISABLED)
+        self._update_resources()
+        self._update_summary()
+        self.after(500, self._tick)
+
+    def write(self, msg):
+        self.log.configure(state="normal")
+        self.log.insert("end", msg.rstrip() + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+
+PREVIEW_MODES = ["Aucun", "Rapide (approché, flou)", "Net (comme l'image finale, plus lent)"]
+
+T2I_FORMATS = {
+    "Carré 1024×1024": (1024, 1024),
+    "Carré 1152×1152 (officiel)": (1152, 1152),
+    "Portrait 3:4 · 896×1152": (896, 1152),
+    "Paysage 4:3 · 1152×896": (1152, 896),
+    "Paysage 16:9 · 1344×768": (1344, 768),
+    "Portrait 9:16 · 768×1344": (768, 1344),
+    "Rapide 512×512": (512, 512),
+    "Personnalisé": None,
+}
+
+# Recherche automatique des modèles Chroma dans un dossier "models" (ComfyUI ou celui du projet), par préférence.
+T2I_SEARCH = {
+    # Q8 GGUF en premier : qualité quasi identique au bf16, moitié moins de données à transférer par step.
+    "transformer": ["unet/Chroma1-HD-Q8_0.gguf", "diffusion_models/Chroma1-HD.safetensors",
+                    "unet/Chroma1-HD-Flash-Q8_0.gguf",
+                    "unet/Chroma1-HD-Flash-*.gguf", "unet/Chroma1-HD*.gguf", "diffusion_models/*[Cc]hroma*.safetensors",
+                    "unet/*[Cc]hroma*.gguf"],
+    "text_encoder": ["text_encoders/t5xxl_fp8_e4m3fn_scaled.safetensors", "text_encoders/t5xxl*.safetensors",
+                     "clip/t5xxl*.safetensors"],
+    "vae": ["vae/ae.safetensors", "vae/flux_vae.safetensors", "vae/*flux*.safetensors"],
+}
+
+
+def find_models_dirs(hint):
+    """Dossiers de modèles candidats : l'ancêtre du chemin `hint` (ex. checkpoint vidéo) organisé comme ComfyUI
+    (nommé "models" ou contenant unet / text_encoders / vae, ex. C:\\ai_models) + le dossier models du projet."""
+    dirs = []
+    for parent in Path(hint).parents if hint else []:
+        if parent.name.lower() == "models" or any((parent / d).is_dir() for d in ("unet", "text_encoders", "vae")):
+            dirs.append(parent)
+            break
+    dirs.append(MODELS_DIR)
+    return dirs
+
+
+def auto_detect_t2i(hint):
+    found = {}
+    for key, patterns in T2I_SEARCH.items():
+        for root in find_models_dirs(hint):
+            matches = [m for p in patterns for m in sorted(root.glob(p))]
+            if matches:
+                found[key] = str(matches[0])
+                break
+    return found
+
+
+def fit_image(image, size, resample):
+    """Image redimensionnée pour tenir dans `size` (largeur, hauteur) sans déformation."""
+    scale = min(size[0] / image.width, size[1] / image.height)
+    return image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), resample)
+
+
+def fullscreen_window(owner, info, on_close, keys=""):
+    """Fenêtre plein écran au fond sombre, sur l'écran de la fenêtre d'Emaki ; double-clic, Échap ou clic droit
+    la ferment (puis `on_close()`). `info` et `keys` (raccourcis en plus) s'affichent brièvement en bas.
+    Renvoie (fenêtre, étiquette qui accueille l'image, taille disponible)."""
+    win = tk.Toplevel(owner)
+    win.configure(bg=PLAYER_BG)
+    top = owner.winfo_toplevel()
+    win.geometry(f"+{top.winfo_rootx() + 20}+{top.winfo_rooty() + 20}")
+    win.attributes("-fullscreen", True)
+    win.update_idletasks()
+    size = (win.winfo_width(), win.winfo_height())
+    if min(size) < 200:
+        size = (win.winfo_screenwidth(), win.winfo_screenheight())
+    label = tk.Label(win, bg=PLAYER_BG, cursor="hand2")
+    label.pack(fill="both", expand=True)
+    hint = tk.Label(win, text=f"{info}  ·  {keys + '  ·  ' if keys else ''}double-clic, Échap ou clic droit pour "
+                              "fermer", bg=PLAYER_BG, fg=PLAYER_FG, font=("Segoe UI", 10))
+    hint.place(relx=0.5, rely=1.0, y=-14, anchor="s")
+    win.after(3000, lambda: hint.winfo_exists() and hint.place_forget())
+
+    def close(_event=None):
+        win.destroy()
+        on_close()
+
+    for widget in (win, label):
+        widget.bind("<Double-Button-1>", close)
+        widget.bind("<Button-3>", close)
+    win.bind("<Escape>", close)
+    win.focus_force()
+    return win, label, size
+
+
+class ImageViewer(ttk.Frame):
+    """Aperçu d'image qui s'adapte à la taille disponible ; double-clic : plein écran.
+    `full_image` (facultatif) renvoie l'image à montrer en plein écran (pleine résolution, retouches comprises) ;
+    par défaut, l'image affichée."""
+
+    def __init__(self, master, placeholder):
+        super().__init__(master, style="Inner.TFrame")
+        self.image = None
+        self.full_image = None
+        self._photo = self._full_photo = None
+        self._job = None
+        self.screen = ttk.Label(self, style="Player.TLabel", text=placeholder)
+        self.screen.pack(fill="both", expand=True)
+        self.screen.bind("<Configure>", lambda e: self._schedule())
+        self.bind("<Destroy>", lambda e: self._job and self.after_cancel(self._job), add="+")
+        self.screen.bind("<Double-Button-1>", lambda e: self.open_fullscreen())
+
+    def open_fullscreen(self):
+        image = (self.full_image() if self.full_image else None) or self.image
+        if image is None:
+            return
+
+        def close():
+            self._full_photo = None
+
+        win, label, size = fullscreen_window(self, f"{image.width}×{image.height}", close)
+        self._full_photo = ImageTk.PhotoImage(fit_image(image, size, Image.Resampling.LANCZOS))
+        label.configure(image=self._full_photo)
+
+    def show(self, image):
+        self.image = image
+        self._render()
+
+    def _schedule(self):
+        if self.image is None:
+            return
+        if self._job:
+            self.after_cancel(self._job)
+        self._job = self.after(150, self._render)
+
+    def _render(self):
+        self._job = None
+        w, h = max(self.screen.winfo_width(), 64), max(self.screen.winfo_height(), 64)
+        img = self.image
+        scale = min(w / img.width, h / img.height)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), Image.Resampling.LANCZOS)
+        self._photo = ImageTk.PhotoImage(img)
+        self.screen.configure(image=self._photo, text="")
+
+
+def modal(parent, title):
+    """Fenêtre de dialogue aux couleurs du thème ; renvoie (fenêtre, contenu). Échap la ferme."""
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.configure(bg=BORDER)
+    win.transient(parent.winfo_toplevel())
+    win.bind("<Escape>", lambda e: win.destroy())
+    body = ttk.Frame(win, style="Card.TFrame", padding=18)
+    body.pack(fill="both", expand=True, padx=1, pady=1)
+    return win, body
+
+
+def show_modal(win, parent, focus=None):
+    """Centre la fenêtre sur l'application et la rend modale."""
+    win.update_idletasks()
+    top = parent.winfo_toplevel()
+    x = top.winfo_rootx() + (top.winfo_width() - win.winfo_reqwidth()) // 2
+    y = top.winfo_rooty() + (top.winfo_height() - win.winfo_reqheight()) // 3
+    win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+    win.grab_set()
+    (focus or win).focus_set()
+
+
+def _sort_key(name):
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFD", name) if not unicodedata.combining(c)).casefold()
+
+
+class BuilderTab(ttk.Frame):
+    """Onglet Constructeur de prompt (portage de chroma-prompt-builder.html) : la photo se compose par listes
+    de choix, le prompt est construit et analysé en direct (risque anatomique, contraste, remarques), puis
+    envoyé vers l'onglet ② Texte → Image. Profils et entrées personnalisées : prompts/builder.json."""
+
+    NO_PROFILE = "— aucun profil —"
+    FONT_MIN, FONT_MAX = 8, 20
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=20)
+        self.app = app
+        self.store = pb.BuilderStore()
+        self.builder = pb.Builder(self.store.options)
+        self._merge_option_profiles()
+        self.scene = self.builder.default_state()  # choix courants (clé de liste -> libellé, options -> bool)
+        self.current_profile = None
+        self.use_negative = tk.BooleanVar(value=bool(self.store.ui.get("negative")))
+        self.font_size = int(self.store.ui.get("prompt_font", 11))
+        self._status_job = None
+        self.paned, left, _button, canvas, right = split_panes(self, "Envoyer vers ② Texte → Image  →",
+                                                               self._send_to_t2i)
+        self.paned.pack(fill="both", expand=True)
+        app._scroll_canvases.append(canvas)
+        self._build_sidebar(left)
+        self._build_right(right)
+        self._fill_selects()
+        self._refresh_profiles()
+        self._show_options_status()
+        self.refresh()
+
+    # ------------------------------------------------------------------ UI
+    def _build_sidebar(self, left):
+        wizard = ttk.Button(left, text="🪄  Assistant pas à pas…", style="Accent.TButton",
+                            command=lambda: PromptWizard(self))
+        wizard.pack(fill="x", pady=(0, 10))
+        Tooltip(wizard, lambda: "Les choix principaux étape par étape (style, personnage, physique, tenue, action, "
+                                "lieu), puis le prompt obtenu ; remplit les listes du constructeur.")
+        tabs = ttk.Notebook(left, style="Sub.TNotebook")
+        tabs.pack(fill="x")
+        pages = []
+        for name in pb.TABS:
+            outer = ttk.Frame(tabs, style="Card.TFrame", padding=16)
+            body = ttk.Frame(outer, style="Inner.TFrame")
+            body.pack(fill="both", expand=True)
+            body.columnconfigure(0, weight=1)
+            tabs.add(outer, text=name)
+            pages.append(body)
+
+        self.vars, self.combos = {}, {}
+        rows = [0] * len(pages)
+        # Préréglages en un clic, en tête de leur sous-onglet : tenue (personnage + équipement) et rendu photo.
+        self.preset_vars = {}
+        for tab, title, presets, help_text in (
+                ("Équipement", "Préréglage de tenue", pb.OUTFIT_PRESETS,
+                 "Remplit le personnage et chaque pièce de la tenue ; on peut ensuite tout modifier pièce par "
+                 "pièce. Le physique réglé à part est conservé."),
+                ("Photographie", "Préréglage de rendu", pb.RENDER_PRESETS,
+                 "Règle le type de photo, l'appareil, la lumière, la colorimétrie, le cadrage et la pose ; "
+                 "le personnage, la tenue et le physique ne changent pas.")):
+            if tab not in pb.TABS or not presets:
+                continue
+            page = pb.TABS.index(tab)
+            body = pages[page]
+            ttk.Label(body, text=title, style="CardTitle.TLabel").grid(row=0, column=0, columnspan=4, sticky="w",
+                                                                        pady=(0, 6))
+            line = ttk.Frame(body, style="Inner.TFrame")
+            line.grid(row=1, column=0, columnspan=4, sticky="ew")
+            var = self.preset_vars[tab] = tk.StringVar(value=next(iter(presets)))
+            ttk.Combobox(line, textvariable=var, values=list(presets), state="readonly").pack(
+                side="left", fill="x", expand=True)
+            apply_btn = ttk.Button(line, text="Appliquer",
+                                   command=lambda v=var, p=presets: self._apply_preset(v.get(), p))
+            apply_btn.pack(side="left", padx=(6, 0))
+            Tooltip(apply_btn, lambda v=var, p=presets, h=help_text: h + "\n\n" + "\n".join(
+                f"{pb.FIELD_LABELS.get(k, dict(pb.BOOLS).get(k, k))} : "
+                f"{('oui' if x else 'non') if isinstance(x, bool) else x}" for k, x in p.get(v.get(), {}).items()))
+            ttk.Separator(body).grid(row=2, column=0, columnspan=4, sticky="ew", pady=12)
+            rows[page] = 3
+        for f in pb.FIELDS:
+            key, body, r = f["key"], pages[f["tab"]], rows[f["tab"]]
+            rows[f["tab"]] += 2
+            ttk.Label(body, text=f["label"], style="Muted.TLabel").grid(row=r, column=0, columnspan=4, sticky="w",
+                                                                       pady=(0, 3))
+            var = tk.StringVar()
+            combo = ttk.Combobox(body, textvariable=var, state="readonly")
+            combo.grid(row=r + 1, column=0, sticky="ew", pady=(0, 10))
+            combo.bind("<<ComboboxSelected>>", lambda e, k=key: self._on_select(k))
+            combo.tooltip_detail = lambda k=key: self._entry_detail(k)
+            self.vars[key], self.combos[key] = var, combo
+            for i, (glyph, tip, command) in enumerate((
+                    ("+", "Ajouter une entrée", lambda k=key: self._entry_dialog(k, False)),
+                    ("✎", "Modifier l'entrée choisie", lambda k=key: self._entry_dialog(k, True)),
+                    ("−", "Retirer l'entrée choisie", lambda k=key: self._remove_entry(k)))):
+                button = ttk.Button(body, text=glyph, width=2, style="Icon.TButton", command=command)
+                button.grid(row=r + 1, column=1 + i, padx=(6 if i == 0 else 3, 0), pady=(0, 10))
+                Tooltip(button, lambda t=tip: t)
+
+        self.bool_vars = {}
+        index = pb.TABS.index("Scène")
+        scene = pages[index]
+        ttk.Label(scene, text="Sécurité anatomique", style="CardTitle.TLabel").grid(
+            row=rows[index], column=0, columnspan=4, sticky="w", pady=(8, 6))
+        for i, (key, text) in enumerate(pb.BOOLS):
+            var = tk.BooleanVar()
+            ttk.Checkbutton(scene, text=text, variable=var, command=lambda k=key: self._on_toggle(k)).grid(
+                row=rows[index] + 1 + i, column=0, columnspan=4, sticky="w", pady=2)
+            self.bool_vars[key] = var
+
+        index = pb.TABS.index("Photographie")
+        photo = pages[index]
+        ttk.Label(photo, text="Prompt négatif", style="CardTitle.TLabel").grid(
+            row=rows[index], column=0, columnspan=4, sticky="w", pady=(8, 6))
+        ttk.Checkbutton(photo, text="Ajouter un prompt négatif minimal", variable=self.use_negative,
+                        command=self._on_negative).grid(row=rows[index] + 1, column=0, columnspan=4, sticky="w")
+        hint = ttk.Label(photo, style="Muted.TLabel", justify="left", wraplength=SIDEBAR_WIDTH - 60, text=(
+            "Le modèle est distillé : sans CFG à deux passes, un prompt négatif n'a mathématiquement aucun effet. "
+            "On ne retire rien, on remplit : décrire ce qui occupe l'espace plutôt que ce qui doit en être absent. "
+            "Envoyé vers ②, il remplace le prompt négatif de l'onglet (utilisé seulement si CFG > 1)."))
+        hint.grid(row=rows[index] + 2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        photo.bind("<Configure>", lambda e: hint.configure(wraplength=max(e.width - 10, 150)), add="+")
+
+    def _build_right(self, right):
+        right.columnconfigure(0, weight=1)
+        right.columnconfigure(1, weight=1)
+        right.rowconfigure(1, weight=3)
+        right.rowconfigure(2, weight=1)
+        guidance = f"{pb.DATA['guidance']:g}".replace(".", ",")
+        self.risk = self._meter(right, f"risque anatomique  ·  CFG {guidance}  ·  8 pas · heun / beta",
+                                pb.RISK_TICKS)
+        self.risk["frame"].grid(row=0, column=0, sticky="ew", padx=(0, 10), pady=(0, 14))
+        self.contrast = self._meter(right, "contraste estimé  ·  somme des poids de la photographie",
+                                    pb.CONTRAST_TICKS)
+        self.contrast["frame"].grid(row=0, column=1, sticky="ew", padx=(10, 0), pady=(0, 14))
+
+        outer, body = card(right)
+        outer.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="Prompt", style="CardTitle.TLabel").pack(side="left")
+        ttk.Button(head, text="Envoyer vers ② Texte → Image  →", style="Accent.TButton",
+                   command=self._send_to_t2i).pack(side="right")
+        ttk.Button(head, text="A+", width=3, style="Icon.TButton", command=lambda: self._set_font(1)).pack(
+            side="right", padx=(0, 12))
+        ttk.Button(head, text="A−", width=3, style="Icon.TButton", command=lambda: self._set_font(-1)).pack(
+            side="right", padx=(0, 4))
+        actions = ttk.Frame(body, style="Inner.TFrame")
+        actions.pack(side="bottom", fill="x", pady=(10, 0))
+        for text, command, tip in (
+                ("Copier", self._copy, "Copie le prompt (et le prompt négatif s'il est activé)"),
+                ("Simplifier", self._simplify, "Remplace les configurations les moins fiables pour ce modèle"),
+                ("Aplatir", self._flatten, "Ramène lumière, tonalité et colorimétrie à une base neutre"),
+                ("Aléatoire", self._randomize, "Tire une scène au hasard (l'équipement choisi est conservé)")):
+            button = ttk.Button(actions, text=text, command=command)
+            button.pack(side="left", padx=(0, 8))
+            Tooltip(button, lambda t=tip: t)
+        self.status = ttk.Label(actions, text="", style="Muted.TLabel", justify="left")
+        self.status.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        actions.bind("<Configure>", lambda e: self.status.configure(wraplength=max(e.width - 480, 200)), add="+")
+        self.prompt_text = self._readonly_text(body, self.font_size)
+        self.prompt_text.pack(fill="both", expand=True)
+
+        outer, body = card(right, "Remarques")
+        outer.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
+        self.notes_text = self._readonly_text(body, 10)
+        self.notes_text.tag_configure("item", lmargin1=4, lmargin2=22, spacing3=6)
+        self.notes_text.pack(fill="both", expand=True)
+
+        outer, body = card(right, "Profils et options")
+        outer.grid(row=3, column=0, columnspan=2, sticky="ew")
+        line = ttk.Frame(body, style="Inner.TFrame")
+        line.pack(fill="x")
+        self.profile_var = tk.StringVar(value=self.NO_PROFILE)
+        self.profile_combo = ttk.Combobox(line, textvariable=self.profile_var, state="readonly", width=34)
+        self.profile_combo.pack(side="left")
+        self.profile_combo.bind("<<ComboboxSelected>>", lambda e: self._load_profile(self.profile_var.get()))
+        self.dirty = ttk.Label(line, text="", style="Muted.TLabel")
+        self.dirty.pack(side="left", padx=10)
+        for text, command in (("Supprimer", self._delete_profile), ("Renommer", self._rename_profile),
+                              ("Enregistrer sous…", self._save_profile_as), ("Enregistrer", self._save_profile)):
+            ttk.Button(line, text=text, command=command).pack(side="right", padx=(8, 0))
+        line = ttk.Frame(body, style="Inner.TFrame")
+        line.pack(fill="x", pady=(10, 0))
+        for text, command in (("Exporter…", self._export), ("Importer…", self._import),
+                              ("Modifier le JSON", self._edit_json), ("Listes d'origine", self._reset_options)):
+            ttk.Button(line, text=text, command=command).pack(side="left", padx=(0, 8))
+        self.options_status = ttk.Label(line, text="", style="Muted.TLabel")
+        self.options_status.pack(side="left", padx=(4, 0))
+        Tooltip(self.options_status, lambda: "\n".join(self.builder.report.get("errors", [])))
+
+    def _meter(self, parent, caption, ticks):
+        frame = ttk.Frame(parent, style="Card.TFrame", padding=(0, 0, 16, 0))
+        bar = tk.Frame(frame, width=5, bg=BORDER)
+        bar.pack(side="left", fill="y", padx=(0, 16))
+        score = ttk.Label(frame, text="0", style="Score.TLabel", width=3, anchor="center")
+        score.pack(side="left", pady=10)
+        column = ttk.Frame(frame, style="Inner.TFrame")
+        column.pack(side="left", fill="x", expand=True, padx=(12, 0), pady=14)
+        head = ttk.Frame(column, style="Inner.TFrame")
+        head.pack(fill="x")
+        level = ttk.Label(head, text="", style="Level.TLabel")
+        level.pack(side="left")
+        ttk.Label(head, text="  " + caption, style="Muted.TLabel").pack(side="left")
+        canvas = tk.Canvas(column, height=8, bg=CARD, highlightthickness=0)
+        canvas.pack(fill="x", pady=(10, 0))
+        meter = dict(frame=frame, bar=bar, score=score, level=level, canvas=canvas, ticks=ticks, filled=0,
+                     color=BORDER)
+        canvas.bind("<Configure>", lambda e: self._draw_ticks(meter))
+        return meter
+
+    @staticmethod
+    def _draw_ticks(meter):
+        canvas, n = meter["canvas"], meter["ticks"]
+        canvas.delete("all")
+        canvas.configure(bg=CARD)
+        width, gap = canvas.winfo_width(), 4
+        if width < n * 2:
+            return
+        step = (width - gap * (n - 1)) / n
+        for i in range(n):
+            x = i * (step + gap)
+            canvas.create_rectangle(x, 0, x + step, 8, width=0,
+                                    fill=meter["color"] if i < meter["filled"] else TROUGH)
+
+    def _set_meter(self, meter, score_text, level, color, filled):
+        meter.update(color=color, filled=filled)
+        meter["bar"].configure(bg=color)
+        meter["score"].configure(text=score_text, foreground=color)
+        meter["level"].configure(text=level, foreground=color)
+        self._draw_ticks(meter)
+
+    @staticmethod
+    def _readonly_text(parent, size):
+        text = text_area(parent, 6)
+        text.configure(font=("Segoe UI", size), state="disabled", cursor="arrow")
+        return text
+
+    @staticmethod
+    def _write(widget, text, tag=None):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text, tag or ())
+        widget.configure(state="disabled")
+
+    # ------------------------------------------------------------- rendu
+    def _fill_selects(self):
+        for f in pb.FIELDS:
+            key = f["key"]
+            labels = self.builder.labels(key)
+            if self.scene.get(key) not in labels:
+                self.scene[key] = labels[0]
+            self.combos[key].configure(values=labels)
+            self.vars[key].set(self.scene[key])
+        for key, var in self.bool_vars.items():
+            var.set(bool(self.scene.get(key)))
+
+    def refresh(self):
+        pb.prune_overrides(self.scene)  # texte propre à l'image oublié si son choix a changé
+        r = self.builder.build(self.scene)
+        text = r["prompt"]
+        if self.use_negative.get():
+            text += "\n\n--- Prompt négatif ---\n" + self.builder.negative(self.scene)
+        self._write(self.prompt_text, text)
+
+        color = {"FAIBLE": SUCCESS, "MOYEN": WARNING}.get(r["level"], DANGER)
+        self._set_meter(self.risk, str(r["score"]), r["level"], color, min(r["score"], pb.RISK_TICKS))
+        color = {"PLAT": ACCENT, "ÉQUILIBRÉ": SUCCESS, "CONTRASTÉ": WARNING}.get(r["contrast_level"], DANGER)
+        self._set_meter(self.contrast, f"{r['contrast']:+d}" if r["contrast"] else "0", r["contrast_level"], color,
+                        max(0, min(pb.CONTRAST_TICKS, r["contrast"] + 4)))
+
+        notes = list(r["notes"])
+        if self.use_negative.get():
+            notes.insert(0, "Prompt négatif actif : à CFG 1.0 le sampler ne fait qu'une évaluation par pas, le "
+                            "conditionnement négatif n'est jamais calculé. Monter le CFG à 1,5 le réactive, au prix "
+                            "du double de temps de calcul.")
+        self._write(self.notes_text, "\n".join("•  " + n for n in notes), "item")
+        self._mark_dirty()
+
+    def _entry_detail(self, key):
+        row = self.builder.lookup(key, self.vars[key].get())
+        detail = row[1] or "(n'ajoute rien au prompt)"
+        detail += f"\n\nRisque anatomique {row[2]}  ·  contraste {pb.cw(row):+d}"
+        note = self.builder.note_for(key, row[0])
+        return detail + (f"\nRemarque : {note}" if note else "")
+
+    def _status(self, message, warning=False):
+        self.status.configure(text=message, foreground=WARNING if warning else SUCCESS)
+        if self._status_job:
+            self.after_cancel(self._status_job)
+        self._status_job = self.after(8000, lambda: self.status.configure(text=""))
+
+    # ------------------------------------------------------------ actions
+    def _on_select(self, key):
+        self.scene[key] = self.vars[key].get()
+        self.refresh()
+
+    def _on_toggle(self, key):
+        self.scene[key] = bool(self.bool_vars[key].get())
+        self.refresh()
+
+    def _on_negative(self):
+        self.store.ui["negative"] = bool(self.use_negative.get())
+        self._save_store()
+        self.refresh()
+
+    def _set_font(self, delta):
+        self.font_size = max(self.FONT_MIN, min(self.FONT_MAX, self.font_size + delta))
+        self.prompt_text.configure(font=("Segoe UI", self.font_size))
+        self.store.ui["prompt_font"] = self.font_size
+        self._save_store()
+
+    def _apply_changes(self, scene, changes):
+        self.scene = scene
+        self._fill_selects()
+        self.refresh()
+        self._status(" · ".join(changes))
+
+    def _simplify(self):
+        self._apply_changes(*self.builder.simplify(self.scene))
+
+    def _flatten(self):
+        self._apply_changes(*self.builder.flatten(self.scene))
+
+    def _apply_preset(self, name, presets):
+        self.scene, missing, extra = self.builder.apply_preset(self.scene, name, presets)
+        self._fill_selects()
+        self.refresh()
+        done = f"Préréglage « {name} » appliqué" + (f" ({', '.join(extra)})" if extra else "")
+        if missing:
+            self._status(done + " ; entrées absentes des listes laissées de côté : " + " · ".join(missing),
+                         warning=True)
+        else:
+            self._status(done + " : chaque pièce reste modifiable.")
+
+    def _randomize(self):
+        self.scene = self.builder.randomize(self.scene)
+        self._fill_selects()
+        self.refresh()
+
+    def _copy(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.prompt_text.get("1.0", "end-1c"))
+        self._status("Prompt copié.")
+
+    def _send_to_t2i(self):
+        """Place le prompt (et le négatif s'il est activé) dans ② ; renvoie True s'il a été placé."""
+        prompt = self.builder.build(self.scene)["prompt"]
+        negative = self.builder.negative(self.scene) if self.use_negative.get() else None
+        if self.app.t2i.receive_prompt(prompt, negative):
+            self.app.notebook.select(self.app.t2i)
+            self._status("Prompt envoyé vers ② Texte → Image" + (" (avec le négatif)." if negative else "."))
+            return True
+        self._status("Prompt non envoyé : ② Texte → Image garde son prompt (remplacement refusé).", warning=True)
+        return False
+
+    # ------------------------------------------------------------ profils
+    def _merge_option_profiles(self):
+        for name, profile in self.builder.report.get("profiles", {}).items():
+            self.store.profiles.setdefault(name, profile)
+
+    def _save_store(self):
+        try:
+            self.store.save()
+        except OSError as e:
+            self._status(f"Enregistrement impossible : {e}", warning=True)
+
+    def _refresh_profiles(self, select=None):
+        names = sorted(self.store.profiles, key=_sort_key)
+        self.profile_combo.configure(values=[self.NO_PROFILE] + names)
+        if select in self.store.profiles:
+            self.current_profile = select
+        if self.current_profile not in self.store.profiles:
+            self.current_profile = None
+        self.profile_var.set(self.current_profile or self.NO_PROFILE)
+        self._mark_dirty()
+
+    def _is_modified(self):
+        profile = self.store.profiles.get(self.current_profile)
+        return self.builder.normalize(profile) != self.builder.normalize(self.scene)
+
+    def _mark_dirty(self):
+        if not self.current_profile:
+            self.dirty.configure(text="aucun profil chargé", foreground=MUTED)
+        elif self._is_modified():
+            self.dirty.configure(text="modifié", foreground=WARNING)
+        else:
+            self.dirty.configure(text="à jour", foreground=SUCCESS)
+
+    def _apply_profile_state(self, profile):
+        self.scene, unknown = self.builder.state_from(profile)
+        self._fill_selects()
+        self.refresh()
+        if unknown:
+            self._status("Valeurs inconnues laissées de côté — " + " · ".join(unknown), warning=True)
+
+    def _load_profile(self, name):
+        if name not in self.store.profiles:
+            self.current_profile = None
+            self._mark_dirty()
+            return
+        if self.current_profile and self._is_modified() and not messagebox.askyesno(
+                "Profil modifié", f"Le profil « {self.current_profile} » a été modifié.\nCharger un autre profil "
+                                  "abandonnera ces changements.\n\nContinuer ?"):
+            self.profile_var.set(self.current_profile)
+            return
+        self.current_profile = name
+        self.profile_var.set(name)
+        self._apply_profile_state(self.store.profiles[name])
+
+    def _ask_name(self, title, prompt, initial=""):
+        name = simpledialog.askstring(title, prompt, initialvalue=initial, parent=self)
+        return (name or "").strip()
+
+    def _save_profile(self):
+        if not self.current_profile:
+            self._save_profile_as()
+            return
+        self.store.profiles[self.current_profile] = copy.deepcopy(self.scene)
+        self._save_store()
+        self._mark_dirty()
+        self._status(f"Profil « {self.current_profile} » enregistré.")
+
+    def _save_profile_as(self):
+        name = self._ask_name("Enregistrer sous", "Nom du nouveau profil :", self.current_profile or "")
+        if not name:
+            return
+        if name in self.store.profiles and not messagebox.askyesno(
+                "Enregistrer sous", f"Le profil « {name} » existe déjà. Le remplacer ?"):
+            return
+        self.store.profiles[name] = copy.deepcopy(self.scene)
+        self._save_store()
+        self._refresh_profiles(name)
+        self._status(f"Profil « {name} » enregistré.")
+
+    def _rename_profile(self):
+        old = self.current_profile
+        if not old:
+            self._status("Aucun profil chargé.", warning=True)
+            return
+        name = self._ask_name("Renommer le profil", "Nouveau nom :", old)
+        if not name or name == old:
+            return
+        if name in self.store.profiles and not messagebox.askyesno(
+                "Renommer le profil", f"Le profil « {name} » existe déjà. Le remplacer ?"):
+            return
+        self.store.profiles[name] = self.store.profiles.pop(old)
+        self._save_store()
+        self._refresh_profiles(name)
+        self._status(f"Profil renommé en « {name} ».")
+
+    def _delete_profile(self):
+        name = self.current_profile
+        if not name:
+            self._status("Aucun profil chargé.", warning=True)
+            return
+        if not messagebox.askyesno("Supprimer le profil", f"Supprimer définitivement « {name} » ?"):
+            return
+        del self.store.profiles[name]
+        self.current_profile = None
+        self._save_store()
+        self._refresh_profiles()
+        self._status(f"Profil « {name} » supprimé.")
+
+    # ------------------------------------------------ entrées des listes
+    def _reapply_options(self):
+        self.builder.apply_options(self.store.options)
+        self._merge_option_profiles()
+        self._fill_selects()
+        self._refresh_profiles()
+        self._show_options_status()
+        self.refresh()
+
+    def _show_options_status(self):
+        r = self.builder.report
+        bits = [f"{r[k]} {word}" for k, word in (("added", "ajoutée(s)"), ("replaced", "remplacée(s)"),
+                                                  ("removed", "masquée(s)")) if r.get(k)]
+        if not bits:
+            self.options_status.configure(text="Listes d'origine, aucune personnalisation.", foreground=MUTED)
+            return
+        errors = r.get("errors", [])
+        text = "Entrées personnalisées : " + ", ".join(bits)
+        if errors:
+            text += f" — {len(errors)} avertissement(s) (survoler)"
+        self.options_status.configure(text=text, foreground=WARNING if errors else SUCCESS)
+
+    def _entry_dialog(self, key, editing):
+        label_name = pb.FIELD_LABELS[key]
+        current = self.builder.lookup(key, self.scene.get(key))
+
+        def selection():
+            return dict(label=current[0], en=current[1], risk=current[2], contrast=pb.cw(current),
+                        note=self.builder.note_for(key, current[0]))
+
+        init = selection() if editing else dict(label="", en="", risk=0, contrast=0, note="")
+        win, body = modal(self, ("Modifier l'entrée — " if editing else "Nouvelle entrée — ") + label_name)
+        body.columnconfigure(0, weight=1)
+
+        def title(text):
+            ttk.Label(body, text=text, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
+
+        label_var, risk_var, contrast_var, note_var = tk.StringVar(), tk.StringVar(), tk.StringVar(), tk.StringVar()
+        title("Libellé affiché dans la liste")
+        label_entry = ttk.Entry(body, textvariable=label_var, width=60)
+        label_entry.pack(fill="x", pady=(0, 10))
+        title("Fragment anglais inséré tel quel dans le prompt")
+        en_text = text_area(body, 5)
+        en_text.pack(fill="both", expand=True, pady=(0, 10))
+        numbers = ttk.Frame(body, style="Inner.TFrame")
+        numbers.pack(fill="x", pady=(0, 10))
+        ttk.Label(numbers, text="Poids de risque anatomique", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Spinbox(numbers, from_=0, to=10, textvariable=risk_var, width=8).grid(row=1, column=0, sticky="w")
+        ttk.Label(numbers, text="Poids de contraste (−5 à +5)", style="Muted.TLabel").grid(row=0, column=1,
+                                                                                         sticky="w", padx=(24, 0))
+        ttk.Spinbox(numbers, from_=-5, to=5, textvariable=contrast_var, width=8).grid(row=1, column=1, sticky="w",
+                                                                                     padx=(24, 0))
+        title("Remarque affichée quand l'entrée est choisie (facultatif)")
+        ttk.Entry(body, textvariable=note_var).pack(fill="x", pady=(0, 10))
+        if key in ("top", "bottom"):
+            ttk.Label(body, text="Écrire {c} dans le fragment anglais pour que la couleur choisie y soit substituée.",
+                      style="Muted.TLabel").pack(anchor="w", pady=(0, 10))
+
+        def fill(d):
+            label_var.set(d["label"])
+            en_text.delete("1.0", "end")
+            en_text.insert("1.0", d["en"])
+            risk_var.set(d["risk"])
+            contrast_var.set(d["contrast"] or 0)
+            note_var.set(d["note"] or "")
+
+        def number(var, low, high):
+            try:
+                return max(low, min(high, int(float(var.get()))))
+            except ValueError:
+                return 0
+
+        def validate():
+            data = dict(label=label_var.get().strip(), en=en_text.get("1.0", "end").strip(),
+                        risk=number(risk_var, 0, 10 ** 6), contrast=number(contrast_var, -5, 5),
+                        note=note_var.get().strip())
+            if not data["label"]:
+                messagebox.showwarning("Entrée", "Un libellé est nécessaire.", parent=win)
+                return
+            if (data["label"] in self.builder.labels(key) and data["label"] != (current[0] if editing else None)
+                    and not messagebox.askyesno("Entrée", f"« {data['label']} » existe déjà dans « {label_name} ».\n\n"
+                                                          "Remplacer cette entrée ?", parent=win)):
+                return
+            if editing and data["label"] != current[0]:
+                pb.options_remove_entry(self.store.options, key, current[0])
+            pb.options_add_entry(self.store.options, key, data["label"], data["en"], data["risk"],
+                                 data["contrast"], data["note"])
+            self._save_store()
+            self.scene[key] = data["label"]
+            self._reapply_options()
+            self._status(f"Entrée « {data['label']} » enregistrée dans {label_name}.")
+            win.destroy()
+
+        fill(init)
+        bar = ttk.Frame(body, style="Inner.TFrame")
+        bar.pack(fill="x", pady=(6, 0))
+        if not editing:
+            ttk.Button(bar, text="Reprendre la sélection", command=lambda: fill(selection())).pack(side="left")
+        ttk.Button(bar, text="Valider", style="Accent.TButton", command=validate).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right", padx=(0, 8))
+        show_modal(win, self, label_entry)
+
+    def _remove_entry(self, key):
+        label_name, label = pb.FIELD_LABELS[key], self.scene.get(key)
+        if len(self.builder.labels(key)) <= 1:
+            self._status(f"« {label_name} » ne contient plus qu'une entrée.", warning=True)
+            return
+        if not messagebox.askyesno("Retirer l'entrée", f"Retirer « {label} » de la liste « {label_name} » ?\n\n"
+                                                       "La suppression est enregistrée avec les options et reste "
+                                                       "annulable (« Listes d'origine » ou « Modifier le JSON »)."):
+            return
+        masked = pb.options_remove_entry(self.store.options, key, label)
+        self._save_store()
+        self._reapply_options()
+        self._status(f"« {label} » retiré" + (" (entrée d'origine masquée)." if masked else "."))
+
+    def _edit_json(self):
+        win, body = modal(self, "Options — JSON")
+        ttk.Label(body, style="Muted.TLabel", justify="left", text=(
+            "Structure : options → clé de liste → entries [ {label, en, risk, contrast, note} ] et remove "
+            "[ libellés ].\nmode « replace » remplace la liste entière.")).pack(anchor="w", pady=(0, 8))
+        editor = text_area(body, 24)
+        editor.configure(width=90, font=("Consolas", 10), wrap="none")
+        editor.pack(fill="both", expand=True)
+        editor.insert("1.0", json.dumps(self.store.options, indent=2, ensure_ascii=False))
+
+        def apply():
+            try:
+                parsed = json.loads(editor.get("1.0", "end"))
+            except ValueError as e:
+                messagebox.showerror("JSON invalide", str(e), parent=win)
+                return
+            if not isinstance(parsed, dict):
+                messagebox.showerror("JSON invalide", "Un objet JSON { … } est attendu.", parent=win)
+                return
+            self.store.options = parsed
+            self._save_store()
+            self._reapply_options()
+            errors = self.builder.report["errors"]
+            self._status(f"Options appliquées avec {len(errors)} avertissement(s) : {errors[0]}" if errors
+                         else "Options appliquées.", warning=bool(errors))
+            win.destroy()
+
+        bar = ttk.Frame(body, style="Inner.TFrame")
+        bar.pack(fill="x", pady=(12, 0))
+        ttk.Button(bar, text="Appliquer", style="Accent.TButton", command=apply).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right", padx=(0, 8))
+        show_modal(win, self, editor)
+
+    def _reset_options(self):
+        if not messagebox.askyesno("Listes d'origine", "Rétablir toutes les listes d'origine ?\n\nLes entrées "
+                                                       "ajoutées et les masquages seront perdus."):
+            return
+        self.store.options = {}
+        self._save_store()
+        self._reapply_options()
+        self._status("Listes d'origine rétablies.")
+
+    def _export(self):
+        path = filedialog.asksaveasfilename(title="Exporter profils et options", defaultextension=".json",
+                                            initialfile="prompt-builder-sauvegarde.json",
+                                            filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            self.store.export(path)
+        except OSError as e:
+            self._status(f"Export impossible : {e}", warning=True)
+            return
+        self._status(f"Exporté : {Path(path).name}")
+
+    def _import(self):
+        path = filedialog.askopenfilename(title="Importer profils et options", filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            count = self.store.import_file(path)
+        except (OSError, ValueError) as e:
+            self._status(f"Fichier illisible : {e}", warning=True)
+            return
+        self._reapply_options()
+        self._status(f"{count} profil(s) importé(s).")
+
+    # --------------------------------------------------------- persistance
+    def get_state(self):
+        return {"scene": copy.deepcopy(self.scene), "profile": self.current_profile}
+
+    def set_state(self, state):
+        if state.get("scene"):
+            self.scene, _unknown = self.builder.state_from(state["scene"])
+        if state.get("profile") in self.store.profiles:
+            self.current_profile = state["profile"]
+        self._fill_selects()
+        self._refresh_profiles()
+        self.refresh()
+
+    def close(self):
+        if self._status_job:
+            self.after_cancel(self._status_job)
+
+
+class PromptWizard:
+    """Assistant pas à pas du constructeur : les choix principaux (style, personnage, physique, tenue, action, lieu)
+    sur une copie de la scène, préréglages en point de départ, prompt relu au récapitulatif. Rien n'est appliqué
+    avant « Appliquer » ; ce que l'assistant ne demande pas (équipement, détails du physique, réglages photo fins)
+    garde les valeurs du constructeur. « … » : texte propre à cette image (pb.OVERRIDES), sans toucher aux listes
+    ni aux préréglages ; gardé avec la scène, signalé « texte modifié », « ↺ » revient au texte initial."""
+
+    KEEP = "— garder les réglages actuels —"
+    STEPS = (
+        ("Style de l'image", "Photo réaliste, anime ou 3D d'animation : un préréglage de rendu règle d'un coup le type "
+         "d'image, l'appareil, la lumière, la colorimétrie et le cadrage. Le type d'image se change aussi seul.",
+         "render", ("photo_type",)),
+        ("Personnage", "Partez d'un préréglage de personnage / tenue (guerrier, militaire, douche…) ou décrivez-le "
+         "directement. Chaque choix reste modifiable ensuite.", "outfit",
+         ("age", "ethnicity", "morpho", "hair", "beard")),
+        ("Physique (facultatif)", "Silhouette réglée à part. Pour que ces réglages décrivent le corps sans contredire "
+         "la morphologie, choisir « Homme (physique réglé à part) » en morphologie.", None,
+         ("height", "frame", "muscle", "fat", "belly", "body_hair")),
+        ("Tenue", "Haut, bas et couleurs. Armes, casque et autres pièces d'équipement : sous-onglet « Équipement » "
+         "du constructeur.", None, ("top", "top_color", "bottom", "bottom_color", "feet")),
+        ("Action et pose", "Ce que fait le personnage, ses mains, son orientation face à l'objectif et son état.",
+         None, ("pose", "hands", "orientation", "state")),
+        ("Lieu et cadrage", "Où se passe la scène, ce que le cadre montre et la lumière.", None,
+         ("location", "framing", "light", "secondary")),
+        ("Récapitulatif", "Vérifiez les choix et le prompt obtenu, puis appliquez-les au constructeur (ou envoyez "
+         "directement le prompt vers ② Texte → Image).", "summary", ()),
+    )
+
+    def __init__(self, tab, send=False):
+        self.tab, self.builder, self.send_default = tab, tab.builder, send
+        self.state = copy.deepcopy(tab.scene)  # textes propres compris : rien ne change avant « Appliquer »
+        self.chosen = {}  # préréglage choisi par étape (affiché à nouveau en revenant sur l'étape)
+        self.step = 0
+        self.win, body = modal(tab, "Assistant de description")
+        body.columnconfigure(0, weight=1)
+        self.title = ttk.Label(body, text="", style="CardTitle.TLabel")
+        self.title.pack(anchor="w")
+        self.help = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=620)
+        self.help.pack(anchor="w", fill="x", pady=(4, 12))
+        self.page = ttk.Frame(body, style="Inner.TFrame")
+        self.page.pack(fill="both", expand=True)
+        self.page.columnconfigure(1, weight=1)
+        self.status = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=620)
+        self.status.pack(anchor="w", fill="x", pady=(12, 8))
+        buttons = ttk.Frame(body, style="Inner.TFrame")
+        buttons.pack(fill="x")
+        self.prev_btn = ttk.Button(buttons, text="← Précédent", command=lambda: self.go(-1))
+        self.prev_btn.pack(side="left")
+        ttk.Button(buttons, text="Annuler", command=self.win.destroy).pack(side="left", padx=8)
+        self.next_btn = ttk.Button(buttons, text="Suivant →", style="Accent.TButton", command=lambda: self.go(1))
+        self.generate_btn = ttk.Button(buttons, text="Envoyer et générer l'image  ▶", style="Accent.TButton",
+                                       command=lambda: self.apply(True, generate=True))
+        Tooltip(self.generate_btn, lambda: "Place le prompt dans ② Texte → Image et lance la génération avec les "
+                                           "réglages de ② (modèle, taille, steps).")
+        self.send_btn = ttk.Button(buttons, text="Envoyer dans le prompt de ②", command=lambda: self.apply(True))
+        self.apply_btn = ttk.Button(buttons, text="Appliquer au constructeur", command=lambda: self.apply(False))
+        self.render()
+        show_modal(self.win, tab)
+
+    # ------------------------------------------------------------ pages
+    def keys(self, step):
+        return [k for k in self.STEPS[step][3] if k in self.builder.tables]
+
+    def render(self):
+        for widget in self.page.winfo_children():
+            widget.destroy()
+        title, help_text, special, _ = self.STEPS[self.step]
+        self.title.configure(text=f"Étape {self.step + 1} / {len(self.STEPS)} — {title}")
+        self.help.configure(text=help_text)
+        row = 0
+        if special in ("render", "outfit"):
+            presets = pb.RENDER_PRESETS if special == "render" else pb.OUTFIT_PRESETS
+            label = "Préréglage de rendu" if special == "render" else "Partir d'un préréglage de personnage / tenue"
+            ttk.Label(self.page, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=4)
+            var = tk.StringVar(value=self.chosen.get(special, self.KEEP))
+            combo = ttk.Combobox(self.page, textvariable=var, values=[self.KEEP] + list(presets), state="readonly",
+                                 width=52)
+            combo.grid(row=row, column=1, sticky="ew", pady=4, padx=(12, 0))
+            combo.bind("<<ComboboxSelected>>", lambda e, v=var, s=special, p=presets: self.pick_preset(s, v.get(), p))
+            ttk.Separator(self.page).grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=10)
+            row += 2
+        modified = pb.active_overrides(self.state)
+        for key in self.keys(self.step):
+            name = pb.FIELD_LABELS.get(key, key)
+            label = ttk.Label(self.page, text=name + ("\ntexte modifié" if key in modified else ""),
+                              style="Muted.TLabel", justify="left")
+            label.grid(row=row, column=0, sticky="w", pady=4)
+            if key in modified:
+                label.configure(foreground=ACCENT)
+            var = tk.StringVar(value=self.state.get(key, ""))
+            combo = ttk.Combobox(self.page, textvariable=var, values=self.builder.labels(key), state="readonly",
+                                 width=52)
+            combo.grid(row=row, column=1, sticky="ew", pady=4, padx=(12, 0))
+            combo.bind("<<ComboboxSelected>>", lambda e, k=key, v=var: self.set(k, v.get()))
+            combo.tooltip_detail = lambda k=key: self.text_for(k) or "(n'ajoute rien)"
+            edit = ttk.Button(self.page, text="…", width=3, command=lambda k=key: self.edit_entry(k))
+            edit.grid(row=row, column=2, padx=(6, 0), pady=4)
+            Tooltip(edit, lambda k=key: "Changer le texte anglais de ce choix pour cette image seulement (les listes "
+                                        "et les préréglages ne changent pas) :\n« " + (self.text_for(k) or "(rien)")
+                                        + " »")
+            reset = ttk.Button(self.page, text="↺", width=3, command=lambda k=key: self.reset(k),
+                               state="normal" if key in modified else "disabled")
+            reset.grid(row=row, column=3, padx=(4, 0), pady=4)
+            Tooltip(reset, lambda k=key: "Revenir au texte initial :\n« " + (self.original(k) or "(rien)") + " »")
+            row += 1
+        if special == "summary":
+            self.render_summary(row)
+        last = self.step == len(self.STEPS) - 1
+        self.prev_btn.configure(state="normal" if self.step else "disabled")
+        for button in (self.next_btn, self.generate_btn, self.send_btn, self.apply_btn):
+            button.pack_forget()
+        if last:
+            self.generate_btn.pack(side="right")
+            self.send_btn.pack(side="right", padx=(0, 8))
+            self.apply_btn.pack(side="right", padx=(0, 8))
+        else:
+            self.next_btn.pack(side="right")
+        self.update_status()
+
+    def render_summary(self, row):
+        lines, modified = [], pb.active_overrides(self.state)
+        for step in range(len(self.STEPS) - 1):
+            for key in self.keys(step):
+                lines.append(f"{pb.FIELD_LABELS.get(key, key)} : {self.state.get(key)}"
+                             + ("   (texte modifié pour cette image)" if key in modified else ""))
+        ttk.Label(self.page, text="\n".join(lines), style="Muted.TLabel", justify="left").grid(
+            row=row, column=0, columnspan=4, sticky="w")
+        if modified:
+            ttk.Button(self.page, text=f"↺  Rétablir les textes initiaux ({len(modified)})",
+                       command=self.reset_all).grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ttk.Label(self.page, text="Prompt obtenu", style="Muted.TLabel").grid(row=row + 2, column=0, sticky="w",
+                                                                             pady=(12, 3))
+        text = text_area(self.page, 9)
+        text.configure(width=80)
+        text.grid(row=row + 3, column=0, columnspan=4, sticky="nsew")
+        text.insert("1.0", self.builder.build(self.state)["prompt"])
+        text.configure(state="disabled")
+
+    def update_status(self):
+        r = self.builder.build(self.state)
+        notes = len(r["notes"])
+        self.status.configure(text=f"Risque anatomique : {r['level'].lower()} ({r['score']}) · {notes} remarque"
+                                   f"{'s' if notes > 1 else ''} (à lire dans le constructeur après application)")
+
+    # ------------------------------------------------------------ actions
+    def set(self, key, value):
+        had = key in pb.active_overrides(self.state)
+        self.state[key] = value
+        pb.prune_overrides(self.state)  # autre choix : il repart de son propre texte
+        if had:
+            self.render()
+        self.update_status()
+
+    def original(self, key):
+        """Texte initial du choix (listes du constructeur)."""
+        return self.builder.lookup(key, self.state.get(key))[1]
+
+    def text_for(self, key):
+        """Texte que le choix met dans le prompt de cette image."""
+        return pb.active_overrides(self.state).get(key, self.original(key))
+
+    def reset(self, key):
+        self.state.get(pb.OVERRIDES, {}).pop(key, None)
+        pb.prune_overrides(self.state)
+        self.render()
+
+    def reset_all(self):
+        self.state.pop(pb.OVERRIDES, None)
+        self.render()
+
+    def pick_preset(self, special, name, presets):
+        if name == self.KEEP:
+            return
+        self.state, missing, extra = self.builder.apply_preset(self.state, name, presets)
+        pb.prune_overrides(self.state)  # choix changés par le préréglage : leurs textes propres sont oubliés
+        self.chosen[special] = name
+        self.render()
+        done = f"Préréglage « {name} » appliqué" + (f" ({', '.join(extra)})" if extra else "")
+        if missing:
+            done += " ; absents des listes : " + " · ".join(missing)
+        self.status.configure(text=done)
+
+    def edit_entry(self, key):
+        """Texte anglais du choix courant pour cette image seulement : les listes et les préréglages ne changent
+        pas. Un texte vide ou identique à l'initial retire la modification."""
+        label, original = self.state.get(key), self.original(key)
+        win, body = modal(self.win, "Texte pour cette image — " + pb.FIELD_LABELS.get(key, key))
+        ttk.Label(body, text=f"Choix : {label}", style="CardTitle.TLabel").pack(anchor="w", pady=(0, 8))
+        ttk.Label(body, text="Texte initial (listes du constructeur, inchangé)", style="Muted.TLabel").pack(
+            anchor="w", pady=(0, 3))
+        initial = text_area(body, 3)
+        initial.configure(width=80)
+        initial.insert("1.0", original)
+        initial.configure(state="disabled")
+        initial.pack(fill="x", pady=(0, 10))
+        ttk.Label(body, text="Texte utilisé dans le prompt de cette image", style="Muted.TLabel").pack(
+            anchor="w", pady=(0, 3))
+        edit = text_area(body, 5)
+        edit.configure(width=80)
+        edit.insert("1.0", self.text_for(key))
+        edit.pack(fill="both", expand=True, pady=(0, 6))
+        ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=620, text=(
+            "Pour cette image seulement : gardé avec la scène (en rouvrant l'assistant, le choix est signalé "
+            "« texte modifié » et ↺ revient au texte initial). Choisir une autre entrée dans la liste repart de son "
+            "propre texte.")).pack(anchor="w", pady=(0, 10))
+
+        def restore():
+            edit.delete("1.0", "end")
+            edit.insert("1.0", original)
+
+        def ok():
+            text = edit.get("1.0", "end").strip()
+            overrides = self.state.setdefault(pb.OVERRIDES, {})
+            if text and text != original:
+                overrides[key] = {"label": label, "text": text}
+            else:
+                overrides.pop(key, None)
+            pb.prune_overrides(self.state)
+            win.destroy()
+            self.render()
+
+        bar = ttk.Frame(body, style="Inner.TFrame")
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Reprendre le texte initial", command=restore).pack(side="left")
+        ttk.Button(bar, text="Valider", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=win.destroy).pack(side="right", padx=(0, 8))
+        win.bind("<Destroy>", lambda e: self.win.grab_set() if e.widget is win and self.win.winfo_exists() else None,
+                 add="+")
+        show_modal(win, self.win, edit)
+        win._ok = ok  # pour les tests (fenêtre masquée)
+        return win
+
+    def go(self, delta):
+        self.step = max(0, min(len(self.STEPS) - 1, self.step + delta))
+        self.render()
+
+    def apply(self, send, generate=False):
+        tab = self.tab
+        tab.scene = copy.deepcopy(self.state)
+        tab._fill_selects()
+        tab.refresh()
+        self.win.destroy()
+        tab._status("Assistant : scène appliquée, chaque choix reste modifiable.")
+        if not send:
+            tab.app.notebook.select(tab)
+        elif tab._send_to_t2i() and generate:  # prompt placé (pas de refus au remplacement) : génération
+            t2i = tab.app.t2i
+            if t2i.worker and t2i.worker.is_alive():  # le bouton Générer de ② annulerait le rendu en cours
+                messagebox.showinfo("Génération en cours", "Le prompt est placé dans ② Texte → Image ; une "
+                                                           "génération est déjà en cours : relancez quand elle est "
+                                                           "terminée.")
+            else:
+                t2i._generate()
+
+
+class T2ITab(ttk.Frame):
+    """Onglet Texte → Image (Chroma)."""
+
+    GENERATE_TEXT = "Générer l'image"
+    LIBRARY_KIND = "t2i"
+    PROMPT_HINT = "Décrivez l'image : sujet, style, lumière, cadrage…"
+    PLACEHOLDER = ("L'image générée s'affichera ici\n\npuis « Envoyer vers Image → Vidéo » pour l'animer\n\n"
+                   "(double-clic sur l'image : plein écran)")
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=20)
+        self.app = app
+        self.events = queue.Queue()
+        self.worker = None
+        self.cancel_event = threading.Event()
+        self.last_image = None
+        self.paned, left, self.generate_btn, canvas, right = split_panes(self, self.GENERATE_TEXT, self._generate)
+        self.paned.pack(fill="both", expand=True)
+        app._scroll_canvases.append(canvas)
+        self._build_sidebar(left)
+        self._build_preview(right)
+        self._poll_job = self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ UI
+    def _build_sidebar(self, left):
+        gap = dict(fill="x", pady=(0, 14))
+
+        outer, body = card(left, "Prompt")
+        prompt_font_buttons(outer.winfo_children()[0])
+        outer.pack(**gap)
+        library = PromptLibraryBar(body, self.LIBRARY_KIND)
+        library.pack(fill="x", pady=(0, 10))
+        ttk.Label(body, text=self.PROMPT_HINT, style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
+                  justify="left").pack(anchor="w", pady=(0, 6))
+        self.prompt = text_area(body, 8)
+        self.prompt.pack(fill="x")
+        self.token_counter = TokenCounter(self.prompt, body,
+                                          lambda: Path(self.base_dir.get().strip() or CHROMA_BASE) / "tokenizer")
+        self._build_prompt_tools(body)
+        ttk.Button(body, text="Envoyer ce prompt vers ⑤ Image → Vidéo  →",
+                   command=self._send_prompt_only).pack(fill="x", pady=(8, 0))
+        ttk.Label(body, text="Prompt négatif · utilisé seulement si CFG > 1", style="Muted.TLabel").pack(
+            anchor="w", pady=(12, 6))
+        self.negative = text_area(body, 3)
+        self.negative.pack(fill="x")
+        library.attach(self.prompt, self.negative)
+
+        outer, body = card(left, "Paramètres")
+        outer.pack(**gap)
+        self.badge = ttk.Label(outer.winfo_children()[0], text="", style="Badge.TLabel")
+        self.badge.pack(side="right")
+        self.format_var = tk.StringVar(value="Carré 1024×1024")
+        self.width_var, self.height_var = tk.IntVar(value=1024), tk.IntVar(value=1024)
+        self.steps_var, self.cfg_var = tk.IntVar(value=12), tk.DoubleVar(value=1.0)
+        self.shift_var, self.scheduler_var = tk.DoubleVar(value=1.0), tk.StringVar(value="beta")
+        self.sampler_var = tk.StringVar(value="euler")
+        self.sage_var = tk.BooleanVar(value=True)
+        self.apg_var = tk.BooleanVar(value=False)
+        self.seed_var, self.random_seed = tk.StringVar(value=""), tk.BooleanVar(value=True)
+        body.columnconfigure(1, weight=1)
+        body.columnconfigure(3, weight=1)
+
+        def field(r, c, label, widget, span=2):
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=r, column=c, sticky="w", pady=(0, 3),
+                                                                   padx=(0 if c == 0 else 12, 0))
+            widget.grid(row=r + 1, column=c, columnspan=span, sticky="ew", pady=(0, 10),
+                        padx=(0 if c == 0 else 12, 0))
+
+        self._build_size_fields(body, field)  # lignes 0 à 3
+        field(4, 0, "Steps", ttk.Spinbox(body, from_=1, to=80, textvariable=self.steps_var))
+        field(4, 2, "CFG", ttk.Spinbox(body, from_=1.0, to=15.0, increment=0.1, textvariable=self.cfg_var))
+        self.chroma_widgets = [sampler_combo(body, self.sampler_var), scheduler_combo(body, self.scheduler_var),
+                               ttk.Spinbox(body, from_=0.5, to=10.0, increment=0.1, textvariable=self.shift_var)]
+        field(6, 0, "Sampler", self.chroma_widgets[0])
+        field(6, 2, "Scheduler", self.chroma_widgets[1])
+        field(8, 0, "Shift", self.chroma_widgets[2])
+        ttk.Label(body, text="Seed", style="Muted.TLabel").grid(row=10, column=0, sticky="w", pady=(0, 3))
+        seed = ttk.Frame(body, style="Inner.TFrame")
+        seed.grid(row=11, column=0, columnspan=4, sticky="ew")
+        self.seed_entry = ttk.Entry(seed, textvariable=self.seed_var, state="disabled")
+        self.seed_entry.pack(side="left", fill="x", expand=True)
+        ttk.Checkbutton(seed, text="Aléatoire", variable=self.random_seed, command=self._toggle_seed).pack(
+            side="left", padx=(12, 0))
+        sage_ok = sage_available()
+        sage = ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
+                               text="SageAttention : attention plus rapide" if sage_ok
+                               else "SageAttention : paquet non installé")
+        sage.grid(row=12, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        apg = ttk.Checkbutton(body, variable=self.apg_var,
+                              text="Anti-saturation (APG) : couleurs et contraste naturels avec CFG > 1")
+        apg.grid(row=13, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.chroma_widgets += [apg] + ([sage] if sage_ok else [])
+        ttk.Button(body, text="Réglages recommandés pour ce modèle", command=self._apply_recommended).grid(
+            row=14, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        ttk.Button(body, text="✨ Rendu naturel", command=self._apply_natural).grid(
+            row=14, column=2, columnspan=2, sticky="ew", pady=(12, 0), padx=(12, 0))
+        self.preview_var = tk.StringVar(value=PREVIEW_MODES[2])
+        ttk.Label(body, text="Aperçu à chaque step", style="Muted.TLabel").grid(row=15, column=0, sticky="w",
+                                                                              pady=(12, 3))
+        preview = ttk.Combobox(body, textvariable=self.preview_var, values=PREVIEW_MODES, state="readonly")
+        preview.grid(row=16, column=0, columnspan=4, sticky="ew")
+        self.chroma_widgets.append(preview)
+        preview.tooltip_detail = lambda: (
+            "Rapide : image approchée, floue, sans coût notable.\nNet : chaque step décodé par le VAE comme "
+            "l'image finale (en demi-taille au-delà de 900 px : ≈ 0,1 à 0,3 s de plus par step).")
+        self._build_models(left, gap)
+
+    def _build_prompt_tools(self, body):
+        """Boutons en plus sous le prompt : assistant de description (l'onglet Image → Image a les siens)."""
+        wizard = ttk.Button(body, text="🪄  Décrire la scène avec l'assistant…",
+                            command=lambda: PromptWizard(self.app.builder_tab, send=True))
+        wizard.pack(fill="x", pady=(8, 0))
+        Tooltip(wizard, lambda: "Style, personnage, physique, tenue, action, lieu : étape par étape. Le prompt est "
+                                "construit par ① Constructeur de prompt puis placé ici.")
+
+    def _build_size_fields(self, body, field):
+        fmt = ttk.Combobox(body, textvariable=self.format_var, values=list(T2I_FORMATS), state="readonly")
+        fmt.bind("<<ComboboxSelected>>", lambda e: self._apply_format())
+        field(0, 0, "Format", fmt, span=4)
+        field(2, 0, "Largeur", ttk.Spinbox(body, from_=256, to=2048, increment=16, textvariable=self.width_var))
+        field(2, 2, "Hauteur", ttk.Spinbox(body, from_=256, to=2048, increment=16, textvariable=self.height_var))
+
+    def _build_models(self, left, gap):
+        outer, body = card(left, "Chemins des modèles")
+        outer.pack(**gap)
+        self.transformer = tk.StringVar()
+        self.text_encoder = tk.StringVar()
+        self.vae = tk.StringVar()
+        self.base_dir = tk.StringVar(value=str(CHROMA_BASE))
+        self.output_dir = tk.StringVar(value=str(IMAGES_DIR))
+        path_row(body, "Transformer Chroma (.gguf ou .safetensors)", self.transformer, self._browse_transformer)
+        path_row(body, "Encodeur de texte T5-XXL (.safetensors)", self.text_encoder,
+                 lambda: self._browse_file(self.text_encoder, "Encodeur T5-XXL", [("safetensors", "*.safetensors")]))
+        path_row(body, "VAE Flux (ae.safetensors)", self.vae,
+                 lambda: self._browse_file(self.vae, "VAE Flux", [("safetensors", "*.safetensors")]))
+        path_row(body, "Configs + tokenizer Chroma (dossier)", self.base_dir,
+                 lambda: self._browse_dir(self.base_dir, "Dossier des configs Chroma"))
+        path_row(body, "Dossier de sortie des images", self.output_dir,
+                 lambda: self._browse_dir(self.output_dir, "Dossier de sortie"))
+        self.models_status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
+                                       justify="left")
+        self.models_status.pack(anchor="w")
+        body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        for var in (self.transformer, self.text_encoder, self.vae, self.base_dir):
+            var.trace_add("write", lambda *a: self._check_models())
+
+    def _build_preview(self, right):
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+        outer, body = card(right)
+        outer.grid(row=0, column=0, sticky="nsew")
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="Aperçu", style="CardTitle.TLabel").pack(side="left")
+        self.send_btn = ttk.Button(head, text="Envoyer vers Image → Vidéo  →", style="Accent.TButton",
+                                   command=self._send_to_i2v, state="disabled")
+        self.send_btn.pack(side="right")
+        self.send_prompt_var = tk.BooleanVar(value=True)
+        with_prompt = ttk.Checkbutton(head, text="avec le prompt", variable=self.send_prompt_var)
+        with_prompt.pack(side="right", padx=(0, 10))
+        Tooltip(with_prompt, lambda: "L'envoi vers la vidéo transmet aussi le prompt de l'image." if self.LIBRARY_KIND
+                == "i2i" else "Les boutons d'envoi (vers la vidéo et vers ④ Image → Image) transmettent aussi le "
+                              "prompt de l'image.")
+        self.to_i2i_btn = ttk.Button(head, text="Vers ④ Image → Image", command=self._send_to_i2i, state="disabled")
+        self.to_i2i_btn.pack(side="right", padx=(8, 4))
+        Tooltip(self.to_i2i_btn, lambda: "Reprendre l'image (retouches comprises) comme image de départ de l'onglet "
+                                         "④ : affinage par un autre modèle, retouche par zone… Avec « avec le "
+                                         "prompt » coché, le prompt de l'image part aussi.")
+        ttk.Button(head, text="Dossier des images", command=self._open_folder).pack(side="right", padx=8)
+        ttk.Button(head, text="Ouvrir une image…", command=self._open_image).pack(side="right")
+        self.image_name = ttk.Label(head, text="", style="Muted.TLabel")
+        self.image_name.pack(side="right", padx=8)
+        self._build_retouch(body)
+        # Revoir les steps de la dernière génération (aperçus gardés en mémoire), visible après la génération.
+        self.step_images = []
+        self.steps_box = ttk.Frame(body, style="Inner.TFrame")
+        ttk.Label(self.steps_box, text="Revoir les steps", style="Muted.TLabel").pack(side="left")
+        self.step_pos = tk.IntVar(value=0)
+        self.step_scale = ttk.Scale(self.steps_box, from_=0, to=1, variable=self.step_pos,
+                                    command=lambda v: self._scrub_steps())
+        self.step_scale.pack(side="left", fill="x", expand=True, padx=10)
+        self.step_label = ttk.Label(self.steps_box, text="", style="Muted.TLabel", width=24)
+        self.step_label.pack(side="left")
+        self.viewer = ImageViewer(body, self.PLACEHOLDER)
+        self.viewer.full_image = self._full_resolution
+        self.viewer.pack(fill="both", expand=True)
+
+        outer, body = card(right)
+        outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
+        self.panel = ProgressPanel(body, stages=STAGES_T2I)
+        self.panel.pack(fill="x")
+
+    def _build_retouch(self, body):
+        """Retouche de l'image avant envoi vers la vidéo (aperçu en direct, original jamais modifié)."""
+        self.base_image = self.preview_base = None
+        self._retouch_job = None
+        box = ttk.Frame(body, style="Inner.TFrame")
+        box.pack(side="bottom", fill="x", pady=(12, 0))
+        head = ttk.Frame(box, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 6))
+        ttk.Label(head, text="Retouche avant envoi", style="CardTitle.TLabel").pack(side="left")
+        self.retouch_info = ttk.Label(head, text="", style="Muted.TLabel")
+        self.retouch_info.pack(side="left", padx=10)
+        ttk.Button(head, text="Enregistrer la retouche", command=self._save_retouch).pack(side="right")
+        ttk.Button(head, text="Réinitialiser", command=self._reset_retouch).pack(side="right", padx=8)
+        auto = ttk.Button(head, text="Blancs neutres auto", command=self._auto_white_balance)
+        auto.pack(side="right")
+        Tooltip(auto, lambda: "Corrige une dominante de couleur (jaune, orangée, verte…) : mesure la couleur des zones "
+                              "claires et peu saturées (murs, plafond, blancs) et règle Température et Teinte pour "
+                              "les ramener au gris. Les deux curseurs restent ajustables ensuite.")
+        grid = ttk.Frame(box, style="Inner.TFrame")
+        grid.pack(fill="x")
+        self.retouch_vars, self.retouch_labels = {}, {}
+        for i, (key, (label, low, high, _step)) in enumerate(image_adjust.CONTROLS.items()):
+            row, col = divmod(i, 2)
+            grid.columnconfigure(col * 3 + 1, weight=1)
+            ttk.Label(grid, text=label, style="Muted.TLabel", width=12).grid(row=row, column=col * 3, sticky="w",
+                                                                              padx=(0 if col == 0 else 24, 6))
+            var = tk.DoubleVar(value=image_adjust.NEUTRAL[key])
+            ttk.Scale(grid, from_=low, to=high, variable=var,
+                      command=lambda _v, k=key: self._on_retouch(k)).grid(row=row, column=col * 3 + 1, sticky="ew",
+                                                                          pady=3)
+            value = ttk.Label(grid, text="", style="Muted.TLabel", width=6, anchor="e")
+            value.grid(row=row, column=col * 3 + 2, sticky="e")
+            self.retouch_vars[key], self.retouch_labels[key] = var, value
+        self._refresh_retouch_labels()
+
+    # ------------------------------------------------------------- actions
+    def _toggle_seed(self):
+        self.seed_entry.configure(state="disabled" if self.random_seed.get() else "normal")
+
+    def _apply_format(self):
+        size = T2I_FORMATS.get(self.format_var.get())
+        if size:
+            self.width_var.set(size[0])
+            self.height_var.set(size[1])
+
+    def _apply_recommended(self):
+        rec = recommended(self.transformer.get())
+        self.steps_var.set(rec["steps"])
+        self.cfg_var.set(rec["guidance_scale"])
+        self.shift_var.set(1.0)
+        self.scheduler_var.set("beta")
+        self.sampler_var.set("euler")
+
+    def _apply_natural(self):
+        """Préréglage « Rendu naturel » : CFG plus bas, négatif anti-sursaturation, APG."""
+        if "flash" in Path(self.transformer.get()).name.lower():
+            messagebox.showinfo("Rendu naturel", "Les modèles Flash fonctionnent sans CFG (CFG 1) : ils ne sont pas "
+                                                 "concernés par la sursaturation due au CFG.")
+            return
+        self.cfg_var.set(NATURAL_PRESET["guidance_scale"])
+        self.apg_var.set(True)
+        self.negative.delete("1.0", "end")
+        self.negative.insert("1.0", NATURAL_PRESET["negative_prompt"])
+
+    def _update_badge(self):
+        name = Path(self.transformer.get()).name.lower()
+        kind = "Flash" if "flash" in name else ("Chroma HD" if name else "")
+        fmt = "GGUF" if name.endswith(".gguf") else ("safetensors" if name else "")
+        self.badge.configure(text=" · ".join(x for x in (kind, fmt) if x))
+
+    def _settings_for_check(self):
+        return T2ISettings(prompt="", transformer=self.transformer.get().strip(),
+                           text_encoder=self.text_encoder.get().strip(), vae=self.vae.get().strip(),
+                           base_dir=self.base_dir.get().strip() or None)
+
+    def _check_models(self):
+        self._update_badge()
+        missing = self._missing_models()
+        if missing:
+            self.models_status.configure(text="✗ " + "\n".join(missing), foreground=DANGER)
+        else:
+            self.models_status.configure(text="✓ Tous les modèles sont présents", foreground=SUCCESS)
+
+    def _browse_file(self, var, title, types):
+        current = Path(var.get())
+        path = filedialog.askopenfilename(title=title, filetypes=types,
+                                          initialdir=current.parent if current.parent.is_dir() else ROOT)
+        if path:
+            var.set(str(Path(path)))
+        return bool(path)
+
+    def _browse_transformer(self):
+        if self._browse_file(self.transformer, "Transformer Chroma",
+                             [("Chroma", "*.gguf *.safetensors"), ("Tous les fichiers", "*.*")]):
+            self._apply_recommended()
+
+    def _browse_dir(self, var, title):
+        path = filedialog.askdirectory(title=title, initialdir=var.get() if Path(var.get()).is_dir() else ROOT)
+        if path:
+            var.set(str(Path(path)))
+
+    def _open_folder(self):
+        folder = Path(self.output_dir.get().strip() or IMAGES_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
+
+    def _open_image(self):
+        path = filedialog.askopenfilename(title="Ouvrir une image", filetypes=IMAGE_TYPES,
+                                          initialdir=self.output_dir.get() or IMAGES_DIR)
+        if path:
+            self.step_images = []  # les steps revus étaient ceux de la génération précédente
+            self.steps_box.pack_forget()
+            self._show_image(path)
+
+    def _show_image(self, path, quiet=False):
+        try:
+            image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{e}")
+            return
+        self.last_image = str(path)
+        self.base_image = image
+        self.preview_base = image.copy()
+        self.preview_base.thumbnail((1280, 1280), Image.Resampling.LANCZOS)  # aperçu des retouches rapide
+        self._reset_retouch(update=False)
+        self.viewer.show(image)
+        self.image_name.configure(text=f"{Path(path).name} · {image.width}×{image.height}")
+        for button in (self.send_btn, self.to_i2i_btn):
+            button.configure(state="normal")
+
+    # --- retouche ---
+    def _retouch_params(self):
+        params = {k: float(v.get()) for k, v in self.retouch_vars.items()}
+        params["gamma"] = round(params["gamma"], 2)
+        for k in ("temperature", "tint", "brightness", "contrast", "saturation"):
+            params[k] = round(params[k])
+        return params
+
+    def _refresh_retouch_labels(self):
+        params = self._retouch_params()
+        for key, label in self.retouch_labels.items():
+            label.configure(text=f"{params[key]:.2f}" if key == "gamma" else f"{params[key]:+.0f}")
+        neutral = image_adjust.is_neutral(params)
+        self.retouch_info.configure(text="" if neutral else "retouchée : " + image_adjust.describe(params))
+
+    def _on_retouch(self, _key):
+        self._refresh_retouch_labels()
+        if self._retouch_job:
+            self.after_cancel(self._retouch_job)
+        self._retouch_job = self.after(60, self._update_retouch_preview)
+
+    def _update_retouch_preview(self):
+        self._retouch_job = None
+        if self.preview_base is not None:
+            self.viewer.show(image_adjust.apply(self.preview_base, **self._retouch_params()))
+
+    def _auto_white_balance(self):
+        """Règle Température et Teinte pour neutraliser la dominante de couleur de l'image affichée."""
+        if self.base_image is None:
+            messagebox.showinfo("Blancs neutres", "Générez ou ouvrez d'abord une image.")
+            return
+        params = image_adjust.auto_white_balance(self.base_image)
+        if params is None:
+            messagebox.showinfo("Blancs neutres", "L'image ne contient pas assez de zones claires et neutres (murs, "
+                                                  "blancs, gris) pour mesurer une dominante : réglez Température et "
+                                                  "Teinte à la main.")
+            return
+        for key in ("temperature", "tint"):
+            self.retouch_vars[key].set(params[key])
+        self._on_retouch("temperature")
+        if params["temperature"] == params["tint"] == 0:
+            self.retouch_info.configure(text="blancs déjà neutres")
+
+    def _full_resolution(self):
+        """Image pour le plein écran : pleine résolution, retouches en cours appliquées."""
+        if self.base_image is None:
+            return None
+        params = self._retouch_params()
+        return self.base_image if image_adjust.is_neutral(params) else image_adjust.apply(self.base_image, **params)
+
+    def _reset_retouch(self, update=True):
+        for key, var in self.retouch_vars.items():
+            var.set(image_adjust.NEUTRAL[key])
+        self._refresh_retouch_labels()
+        if update and self.base_image is not None:
+            self.viewer.show(self.base_image)
+
+    def _save_retouch(self, quiet=False):
+        """Enregistre la version retouchée (pleine résolution, métadonnées conservées) ; renvoie son chemin,
+        ou celui de l'original s'il n'y a aucune retouche."""
+        if not self.last_image or not Path(self.last_image).is_file():
+            return None
+        params = self._retouch_params()
+        if image_adjust.is_neutral(params):
+            if not quiet:
+                messagebox.showinfo("Retouche", "Aucune retouche à enregistrer.")
+            return self.last_image
+        source = Path(self.last_image)
+        stem = source.stem[:-len("_retouche")] if source.stem.endswith("_retouche") else source.stem
+        target = source.with_name(f"{stem}_retouche.png")
+        path = image_adjust.save_adjusted(source, params, target)
+        self.retouch_info.configure(text=f"enregistrée : {target.name}")
+        return path
+
+    def _send_to_i2v(self):
+        if not self.last_image or not Path(self.last_image).is_file():
+            return
+        path = self._save_retouch(quiet=True)  # la version retouchée si des curseurs ont bougé
+        if self.send_prompt_var.get():
+            self.app.receive_prompt(self.prompt.get("1.0", "end").strip())
+        self.app.use_as_start_image(path)
+
+    def _send_to_i2i(self):
+        if not self.last_image or not Path(self.last_image).is_file():
+            return
+        i2i = self.app.i2i
+        if i2i.load_source(self._save_retouch(quiet=True)):
+            if self.send_prompt_var.get() and i2i is not self:  # dans ④ (« Reprendre comme départ ») : déjà là
+                i2i.receive_t2i_prompt(self.prompt.get("1.0", "end").strip())
+            self.app.notebook.select(i2i)
+
+    def _send_prompt_only(self):
+        prompt = self.prompt.get("1.0", "end").strip()
+        if not prompt:
+            messagebox.showinfo("Envoyer le prompt", "Le prompt est vide.")
+            return
+        if self.app.receive_prompt(prompt):
+            self.app.notebook.select(self.app.i2v_tab)
+
+    def receive_prompt(self, prompt, negative=None):
+        """Place un prompt venant du constructeur (onglet ①) ; demande confirmation s'il remplace un prompt
+        différent. `negative` remplace aussi le prompt négatif. Renvoie True si le prompt a été placé."""
+        if not prompt:
+            return False
+        current = self.prompt.get("1.0", "end").strip()
+        if current and current != prompt and not messagebox.askyesno(
+                "Prompt de l'image", "Remplacer le prompt de l'onglet « ② Texte → Image » par celui du "
+                                     "constructeur ?\n(Ctrl+Z dans la zone de texte pour annuler)",
+                parent=self.winfo_toplevel()):  # au-dessus d'Emaki, pas derrière
+            return False
+        for widget, text in ((self.prompt, prompt), (self.negative, negative)):
+            if text is not None:
+                widget.edit_separator()
+                widget.delete("1.0", "end")
+                widget.insert("1.0", text)
+                widget.edit_separator()
+                widget.see("1.0")  # début du nouveau texte visible (l'ancien pouvait être défilé)
+        return True
+
+    def _missing_models(self):
+        return check_t2i_models(self._settings_for_check())
+
+    def _generator(self, settings):
+        """Fonction de génération pour ces réglages (Chroma ici ; l'onglet ④ peut choisir SDXL)."""
+        return generate_t2i
+
+    def _collect(self):
+        missing = self._missing_models()
+        if missing:
+            raise ValueError("Modèle indisponible :\n" + "\n".join(missing))
+        prompt = self.prompt.get("1.0", "end").strip()
+        if not prompt:
+            raise ValueError("Écrivez un prompt.")
+        seed = None
+        if not self.random_seed.get():
+            try:
+                seed = int(self.seed_var.get())
+            except ValueError:
+                raise ValueError("Seed invalide : entrez un nombre entier ou cochez « Aléatoire ».")
+        extra = self._extra_settings()  # image de départ, force et taille (onglet Image → Image)
+        return T2ISettings(
+            prompt=prompt,
+            negative_prompt=self.negative.get("1.0", "end").strip(),
+            transformer=self.transformer.get().strip(),
+            text_encoder=self.text_encoder.get().strip(),
+            vae=self.vae.get().strip(),
+            base_dir=self.base_dir.get().strip() or None,
+            output_dir=self.output_dir.get().strip() or None,
+            width=extra.pop("width", int(self.width_var.get())),
+            height=extra.pop("height", int(self.height_var.get())),
+            **extra,
+            steps=int(self.steps_var.get()),
+            guidance_scale=float(self.cfg_var.get()),
+            shift=float(self.shift_var.get()),
+            scheduler=self.scheduler_var.get(),
+            sampler=self.sampler_var.get(),
+            sage_attention=bool(self.sage_var.get()),
+            apg=bool(self.apg_var.get()),
+            preview=self.preview_var.get() != PREVIEW_MODES[0],
+            preview_full=self.preview_var.get() == PREVIEW_MODES[2],
+            seed=seed,
+        )
+
+    def _extra_settings(self):
+        return {}
+
+    def _generate(self):
+        if self.worker and self.worker.is_alive():  # le bouton sert alors à annuler
+            self._request_cancel()
+            return
+        if self.app.is_busy():
+            return
+        try:
+            settings = self._collect()
+        except (ValueError, tk.TclError) as e:
+            messagebox.showwarning("Paramètres", str(e))
+            return
+        self.app._save_state()
+        self.cancel_event.clear()
+        self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
+        self.panel.start(settings)
+        self.step_images = []
+        self.steps_box.pack_forget()
+        self.worker = threading.Thread(target=self._run, args=(settings,), daemon=True)
+        self.worker.start()
+
+    def _run(self, settings):
+        face_swap_engine.release()  # VRAM des modèles de face swap rendue avant Chroma
+        try:
+            image, output = self._generator(settings)(
+                settings,
+                log=lambda msg: self.events.put(("log", msg)),
+                progress=lambda frac, text: self.events.put(("progress", (frac, text))),
+                status=lambda **event: self.events.put(("status", event)),
+                cancel=self.cancel_event,
+            )
+            self.events.put(("done", output))
+        except Cancelled:
+            self.events.put(("log", "Génération annulée."))
+            self.events.put(("cancelled", None))
+        except Exception as e:
+            self.events.put(("log", traceback.format_exc()))
+            self.events.put(("error", str(e)))
+        finally:
+            free_memory()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "log":
+                    self.panel.write(payload)
+                elif kind == "progress":
+                    self.panel.set_progress(*payload)
+                elif kind == "status" and payload.get("type") == "preview":
+                    self._show_step_preview(payload)
+                elif kind == "status":
+                    self.panel.on_event(payload)
+                elif kind == "done":
+                    self._show_image(payload)
+                    self._finish(True, "Terminé")
+                    self._offer_step_review()
+                elif kind == "cancelled":
+                    self._finish(None, "Annulé")
+                elif kind == "error":
+                    self._finish(False, "Erreur")
+                    messagebox.showerror("Erreur de génération", payload)
+        except queue.Empty:
+            pass
+        self._poll_job = self.after(100, self._poll)
+
+    def _request_cancel(self):
+        if not self.cancel_event.is_set():
+            self.cancel_event.set()
+            self.generate_btn.configure(state="disabled", text="Annulation…")
+            self.panel.show_cancelling()
+
+    def _show_step_preview(self, event):
+        """Image en cours de formation ; l'image finale la remplace à la fin. Gardée pour « Revoir les steps »."""
+        self.step_images.append((event["step"], event["steps"], event["image"]))
+        self.viewer.show(event["image"])
+        self.image_name.configure(text=f"aperçu en cours · step {event['step']} / {event['steps']}")
+
+    def _offer_step_review(self):
+        """Après la génération : réglette pour comparer chaque step à l'image finale (dernière position)."""
+        if not self.step_images:
+            self.steps_box.pack_forget()
+            return
+        self.step_scale.configure(to=len(self.step_images))
+        self.step_pos.set(len(self.step_images))
+        self.steps_box.pack(side="bottom", fill="x", pady=(10, 0), before=self.viewer)
+        self._scrub_steps()
+
+    def _scrub_steps(self):
+        if not self.step_images:
+            return
+        pos = int(round(self.step_pos.get()))
+        if pos >= len(self.step_images):  # dernière position : l'image finale (retouche comprise)
+            total = self.step_images[-1][1]
+            self.step_label.configure(text=f"step {total} / {total} · image finale")
+            if self.preview_base is not None:
+                self._update_retouch_preview()
+            return
+        step, total, image = self.step_images[pos]
+        self.step_label.configure(text=f"step {step} / {total}")
+        self.viewer.show(image)
+
+    def _finish(self, ok, status):
+        self.panel.finish(ok, status)
+        self.generate_btn.configure(state="normal", text=self.GENERATE_TEXT, style="Accent.TButton")
+        if ok is not True and self.last_image and Path(self.last_image).is_file():
+            self._show_image(self.last_image, quiet=True)  # annulé / erreur : l'aperçu inachevé disparaît
+
+    # --------------------------------------------------------- persistance
+    def _vars(self):
+        return {"format": self.format_var, "width": self.width_var, "height": self.height_var,
+                "steps": self.steps_var, "cfg": self.cfg_var, "shift": self.shift_var,
+                "scheduler": self.scheduler_var, "sampler": self.sampler_var, "seed": self.seed_var,
+                "random_seed": self.random_seed,
+                "sage_attention": self.sage_var, "apg": self.apg_var, "send_prompt": self.send_prompt_var,
+                "preview": self.preview_var,
+                "transformer": self.transformer, "text_encoder": self.text_encoder, "vae": self.vae,
+                "base_dir": self.base_dir, "output_dir": self.output_dir}
+
+    def get_state(self):
+        state = {}
+        for key, var in self._vars().items():
+            try:
+                state[key] = var.get()
+            except tk.TclError:
+                pass
+        state.update(prompt=self.prompt.get("1.0", "end-1c"), negative_prompt=self.negative.get("1.0", "end-1c"),
+                     last_image=self.last_image)
+        return state
+
+    def set_state(self, state, hint=None):
+        state = dict(state)
+        if isinstance(state.get("preview"), bool):  # ancienne case à cocher
+            state["preview"] = PREVIEW_MODES[1] if state["preview"] else PREVIEW_MODES[0]
+        if state.get("preview") not in PREVIEW_MODES:
+            state.pop("preview", None)
+        for key, var in self._vars().items():
+            if key in state and state[key] not in (None, ""):
+                try:
+                    var.set(state[key])
+                except tk.TclError:
+                    pass
+        # Premier lancement : modèles cherchés dans le dossier "models" de ComfyUI (déduit du checkpoint vidéo).
+        detected = auto_detect_t2i(hint)
+        for key, var in (("transformer", self.transformer), ("text_encoder", self.text_encoder), ("vae", self.vae)):
+            if not var.get() and key in detected:
+                var.set(detected[key])
+        if "steps" not in state:
+            self._apply_recommended()
+        if not self.base_dir.get():
+            self.base_dir.set(str(CHROMA_BASE))
+        if not self.output_dir.get():
+            self.output_dir.set(str(IMAGES_DIR))
+        self.prompt.insert("1.0", state.get("prompt", ""))
+        self.negative.insert("1.0", state.get("negative_prompt", DEFAULT_NEGATIVE))
+        self._toggle_seed()
+        self._check_models()
+        if state.get("last_image") and Path(state["last_image"]).is_file():
+            self.after(400, lambda: self._show_image(state["last_image"], quiet=True))
+
+    def close(self):
+        self.after_cancel(self._poll_job)
+
+
+# Prompt de départ pour transformer un dessin en photo : décrit le rendu photo, sans contredire le dessin.
+# Prompt de départ pour transformer un dessin en photo : rendu photo seulement, sans « same person / same pose »
+# (tournures de légendes avant/après : à forte force, Chroma en fait un diptyque, deux visages et une couture).
+DRAWING_TO_PHOTO_PROMPT = (
+    "A real photograph of a man, a single continuous image. Natural skin texture with visible pores, realistic "
+    "hair and beard, realistic fabric, soft natural daylight, true-to-life colours and natural skin tones, shot on "
+    "a 50 mm lens.")
+# Prompt négatif « anti-dessin » : agit avec un modèle à CFG (Chroma HD), sans effet à CFG 1 (Flash).
+DRAWING_NEGATIVE = ("drawing, sketch, pencil, graphite, charcoal, ink, line art, hatching, illustration, comic, "
+                    "cartoon, monochrome, black and white, sepia, painting, split image, diptych, collage, "
+                    "side by side, before and after, two faces, low quality, blurry")
+I2I_SIZES = {"768 px (rapide)": 768, "1024 px (recommandé)": 1024, "1280 px": 1280}
+I2I_MIN_STEPS = 6  # en dessous, même sur une petite part du débruitage, le détail se dégrade
+
+
+class I2ITab(T2ITab):
+    """Onglet Image → Image : transforme une image (dessin, croquis…) avec Chroma en gardant sa composition, ou
+    l'affine avec un checkpoint SDXL photo (voir sdxl_i2i.py). Mêmes modèles Chroma que l'onglet ② par défaut ;
+    le résultat se retouche et s'envoie vers la vidéo comme une image générée."""
+
+    GENERATE_TEXT = "Transformer l'image"
+    LIBRARY_KIND = "i2i"
+    PROMPT_HINT = ("Décrivez le résultat voulu, en photo : sujet, tenue, peau, lumière. Le dessin donne la "
+                   "composition ; le prompt donne le rendu.")
+    PLACEHOLDER = ("Le résultat s'affichera ici\n\npuis « Envoyer vers Image → Vidéo » pour l'animer\n\n"
+                   "(double-clic : plein écran)")
+
+    def __init__(self, master, app):
+        self.source_path = None
+        self.source_image = None
+        self.mask_image = None   # retouche par zone : PIL « L » à la taille de l'image de départ
+        self.mask_path = None
+        self.mask_feather = 16
+        super().__init__(master, app)
+
+    # ------------------------------------------------------------------ UI
+    def _build_sidebar(self, left):
+        outer, body = card(left, "Image de départ")
+        outer.pack(fill="x", pady=(0, 14))
+        self.source_label = ttk.Label(body, style="Drop.TLabel", cursor="hand2",
+                                      text="Cliquez pour choisir un dessin\n\nPNG, JPG, WEBP")
+        self.source_label.pack(fill="x", ipady=50)
+        self.source_label.bind("<Button-1>", lambda e: self._browse_source())
+        self.source_info = ttk.Label(body, text="", style="Muted.TLabel")
+        self.source_info.pack(fill="x", pady=(8, 0))
+        ttk.Button(body, text="↳  Utiliser la dernière image de ② Texte → Image",
+                   command=self._use_last_t2i).pack(fill="x", pady=(8, 0))
+        line = ttk.Frame(body, style="Inner.TFrame")
+        line.pack(fill="x", pady=(8, 0))
+        mask_btn = ttk.Button(line, text="✎ Masque : retouche par zone…", command=self._edit_mask)
+        mask_btn.pack(side="left", fill="x", expand=True)
+        Tooltip(mask_btn, lambda: "Peindre la zone à changer (barbe, vêtement…) : seule cette zone est redessinée, "
+                                  "le reste de l'image reste identique. Le prompt décrit le résultat voulu dans la "
+                                  "zone. Force conseillée : 0,95 à 1,0.")
+        self.clear_mask_btn = ttk.Button(line, text="✕", width=3, command=self._clear_mask, state="disabled")
+        self.clear_mask_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self.clear_mask_btn, lambda: "Retirer le masque (retour à la transformation de toute l'image)")
+        self.mask_info = ttk.Label(body, text="", style="Muted.TLabel")
+        self.mask_info.pack(fill="x", pady=(4, 0))
+        again = ttk.Button(body, text="↳  Repartir du dernier résultat", command=self._use_result_as_source)
+        again.pack(fill="x", pady=(6, 0))
+        Tooltip(again, lambda: "Le dernier résultat (retouche de couleurs comprise) devient l'image de départ : "
+                               "pour enchaîner les retouches par zone (ex. retirer la barbe, puis changer la "
+                               "couleur du T-shirt).")
+        self.colorize_var = tk.BooleanVar(value=False)
+        colorize = ttk.Checkbutton(body, text="Coloriser le dessin noir et blanc avant transformation",
+                                   variable=self.colorize_var)
+        colorize.pack(anchor="w", pady=(10, 0))
+        Tooltip(colorize, lambda: "Donne au dessin des teintes de peau et de fond avant de le transformer. Sans "
+                                  "couleur de départ, un crayon ou une encre reste « dessin » sauf à forte force, "
+                                  "qui fait perdre la ressemblance. Cochée automatiquement pour une image en noir "
+                                  "et blanc.")
+        super()._build_sidebar(left)
+        # Checkpoint SDXL : tokenizer CLIP, prompt long compté en morceaux de 75 tokens
+        self.token_counter.tokenizer_dir = lambda: (sdxl_i2i.SDXL_BASE / "tokenizer" if self._is_sdxl()
+                                                    else Path(self.base_dir.get().strip() or CHROMA_BASE) / "tokenizer")
+        self.token_counter.chunked = self._is_sdxl
+
+    def _build_prompt_tools(self, body):
+        line = ttk.Frame(body, style="Inner.TFrame")
+        line.pack(fill="x", pady=(8, 0))
+        ttk.Button(line, text="✨ Prompt « dessin → photo »", command=self._photo_prompt).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(line, text="⇩ Prompt de ②", command=self._copy_t2i_prompt).pack(side="left", padx=(6, 0))
+
+    def _build_size_fields(self, body, field):
+        self.size_var = tk.StringVar(value="1024 px (recommandé)")
+        self.denoise_var = tk.DoubleVar(value=0.9)
+        size = ttk.Combobox(body, textvariable=self.size_var, values=list(I2I_SIZES), state="readonly")
+        size.bind("<<ComboboxSelected>>", lambda e: self._update_source_info())
+        field(0, 0, "Taille (côté le plus long, format du dessin conservé)", size, span=4)
+        ttk.Label(body, text="Force de transformation", style="Muted.TLabel").grid(row=2, column=0, sticky="w",
+                                                                                  pady=(0, 3))
+        self.denoise_label = ttk.Label(body, text="", style="Muted.TLabel")
+        self.denoise_label.grid(row=2, column=3, sticky="e", pady=(0, 3))
+        scale = ttk.Scale(body, from_=0.3, to=1.0, variable=self.denoise_var, command=lambda v: self._on_denoise())
+        scale.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(0, 4))
+        Tooltip(scale, lambda: "Part de bruit ajoutée à l'image avant que Chroma la redessine.\n\n"
+                               "0,35-0,45 : affinage d'une image de ② (ex. Flash → HD) : peau, lumière et grain "
+                               "refaits, composition et pose gardées.\n"
+                               "0,5-0,75 : retouche, l'image reste très proche.\n"
+                               "0,88-0,91 : crayon / encre noir et blanc colorisé → photo, même personne "
+                               "(mesuré avec Chroma HD).\n"
+                               "0,94 : même chose sans colorisation (sinon la photo reste en noir et blanc).\n"
+                               "0,97 et plus : le visage commence à changer.")
+        self._update_denoise_label()
+
+    def _build_models(self, left, gap):
+        """Transformer : celui de l'onglet ② par défaut, ou un autre choisi ici. Encodeur de texte, VAE, configs
+        et dossier de sortie : ceux de l'onglet ② (identiques pour toutes les variantes de Chroma)."""
+        t2i = self.app.t2i
+        self.text_encoder, self.vae = t2i.text_encoder, t2i.vae
+        self.base_dir, self.output_dir = t2i.base_dir, t2i.output_dir
+        self.transformer = tk.StringVar(value=t2i.transformer.get())
+        self.same_model = tk.BooleanVar(value=True)
+        outer, body = card(left, "Modèle")
+        outer.pack(**gap)
+        ttk.Checkbutton(body, text="Même transformer que « ② Texte → Image »", variable=self.same_model,
+                        command=self._sync_model).pack(anchor="w", pady=(0, 8))
+        ttk.Label(body, text="Transformer Chroma (.gguf, .safetensors) ou checkpoint SDXL", style="Muted.TLabel").pack(
+            anchor="w", pady=(0, 3))
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(0, 8))
+        self.model_entry = ttk.Entry(row, textvariable=self.transformer)
+        self.model_entry.pack(side="left", fill="x", expand=True)
+        self.model_btn = ttk.Button(row, text="…", width=3, command=self._browse_own_model)
+        self.model_btn.pack(side="left", padx=(6, 0))
+        ttk.Label(body, text="Encodeur de texte, VAE et dossier de sortie : ceux de l'onglet ②.",
+                  style="Muted.TLabel").pack(anchor="w")
+        self.models_status = ttk.Label(body, text="", style="Muted.TLabel", justify="left",
+                                       wraplength=SIDEBAR_WIDTH - 60)
+        self.models_status.pack(anchor="w", pady=(6, 0))
+        body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        t2i.transformer.trace_add("write", lambda *a: self._sync_model())
+        for var in (self.transformer, self.text_encoder, self.vae, self.base_dir):
+            var.trace_add("write", lambda *a: self._check_models())
+        self._sync_model()
+        # Modèle changé dans l'onglet ② (Flash ↔ HD) : réglages recommandés ici aussi, sinon on garderait par
+        # exemple CFG 3,8 et 26 steps du modèle HD avec un modèle Flash (couleurs brûlées).
+        self._model_kind = None
+        self.transformer.trace_add("write", lambda *a: self._on_model_changed())
+
+    def _is_sdxl(self):
+        transformer = getattr(self, "transformer", None)  # absent pendant la construction de l'onglet
+        return transformer is not None and sdxl_i2i.is_sdxl(transformer.get().strip())
+
+    def _missing_models(self):
+        if self._is_sdxl():  # checkpoint SDXL tout-en-un : ni T5 ni VAE Flux
+            return sdxl_i2i.check_models(self.transformer.get().strip())
+        return super()._missing_models()
+
+    def _generator(self, settings):
+        return sdxl_i2i.generate if sdxl_i2i.is_sdxl(settings.transformer) else generate_t2i
+
+    def _collect(self):
+        settings = super()._collect()
+        if self._is_sdxl():  # affiché dans le panneau de progression ; réglages Chroma sans objet
+            settings.sampler, settings.scheduler = sdxl_i2i.SAMPLER_LABEL, sdxl_i2i.SCHEDULER_LABEL
+            settings.preview = settings.preview_full = settings.apg = False
+            if settings.mask:
+                raise ValueError("La retouche par zone n'est pas encore disponible avec SDXL : retirez le masque "
+                                 "(✕), ou choisissez un modèle Chroma pour retoucher une zone.")
+        return settings
+
+    def _update_badge(self):
+        if self._is_sdxl():
+            self.badge.configure(text="SDXL · safetensors")
+        else:
+            super()._update_badge()
+
+    def _apply_natural(self):
+        if not self._is_sdxl():
+            return super()._apply_natural()
+        # SDXL : CFG plus bas (couleurs moins poussées) et négatif anti-rendu plastique / peint
+        self.cfg_var.set(4.0)
+        self.negative.edit_separator()
+        self.negative.delete("1.0", "end")
+        self.negative.insert("1.0", sdxl_i2i.DEFAULT_NEGATIVE)
+
+    def _check_models(self):
+        super()._check_models()
+        sdxl = self._is_sdxl()
+        for widget in self.chroma_widgets:  # sampler, scheduler, shift, APG, SageAttention, aperçu : Chroma seul
+            if sdxl:
+                widget.configure(state="disabled")
+            else:
+                widget.configure(state="readonly" if isinstance(widget, ttk.Combobox) else "normal")
+        if hasattr(self, "token_counter"):
+            self.token_counter.refresh()
+        self._update_denoise_label()  # indications de force propres à SDXL ou à Chroma
+        if sdxl and self.models_status.cget("text").startswith("✓"):
+            self.models_status.configure(
+                text=f"✓ Checkpoint SDXL — image → image seulement, sampler {sdxl_i2i.SAMPLER_LABEL} "
+                     f"{sdxl_i2i.SCHEDULER_LABEL}. Prompt long lu en morceaux de {sdxl_i2i.CHUNK} tokens (comme "
+                     "ComfyUI) ; un prompt court en mots-clés reste le plus précis. Pas de retouche par zone ni "
+                     "d'aperçu par step pour l'instant.",
+                foreground=SUCCESS)
+        elif "flash" in Path(self.transformer.get()).name.lower() and self.models_status.cget("text").startswith("✓"):
+            self.models_status.configure(
+                text="⚠ Modèle Flash : sans CFG, le prompt négatif « anti-dessin » est sans effet et un dessin au "
+                     "crayon reste souvent crayonné. Pour dessin → photo, choisir Chroma1-HD (non Flash) : décocher "
+                     "« Même transformer » puis « … ».", foreground=WARNING)
+
+    def _sync_model(self):
+        """Case « même transformer » cochée : suit l'onglet ② (champ grisé) ; décochée : choix libre."""
+        same = self.same_model.get()
+        if same and self.transformer.get() != self.app.t2i.transformer.get():
+            self.transformer.set(self.app.t2i.transformer.get())
+        state = "disabled" if same else "normal"
+        self.model_entry.configure(state=state)
+        self.model_btn.configure(state=state)
+
+    def _browse_own_model(self):
+        if self._browse_file(self.transformer, "Modèle pour Image → Image (Chroma ou checkpoint SDXL)",
+                             [("Chroma ou SDXL", "*.gguf *.safetensors"), ("Tous les fichiers", "*.*")]):
+            self._apply_recommended()
+
+    def _apply_recommended(self):
+        """Réglages du modèle (Flash / HD), steps réduits selon la force : le planning ne couvre que cette part du
+        débruitage, donc à force 0,4 les 26 steps HD en font 10 avec la même finesse par step (et 2,5× moins de
+        temps). Les steps suivent ensuite la force tant qu'on ne les modifie pas à la main.
+        SDXL : le pipeline réduit lui-même les steps selon la force, on règle donc ceux d'un rendu complet."""
+        if self._is_sdxl():
+            rec = sdxl_i2i.recommended()
+            self.steps_var.set(rec["steps"])
+            self.cfg_var.set(rec["guidance_scale"])
+            self.denoise_var.set(rec["denoise"])  # affinage : une force de dessin → photo effacerait l'image
+            self._update_denoise_label()
+            self._auto_steps = None
+            return
+        super()._apply_recommended()
+        self._full_steps = int(self.steps_var.get())
+        self._auto_steps = self._steps_for_denoise()
+        self.steps_var.set(self._auto_steps)
+
+    def _steps_for_denoise(self):
+        return max(I2I_MIN_STEPS, round(self._full_steps * float(self.denoise_var.get())))
+
+    def _on_denoise(self):
+        self._update_denoise_label()
+        auto = getattr(self, "_auto_steps", None)
+        try:
+            manual = int(self.steps_var.get()) != auto
+        except tk.TclError:  # champ steps vide en cours de saisie
+            return
+        if auto is not None and not manual:
+            self._auto_steps = self._steps_for_denoise()
+            self.steps_var.set(self._auto_steps)
+
+    def _on_model_changed(self):
+        kind = "sdxl" if self._is_sdxl() else "flash" in Path(self.transformer.get()).name.lower()
+        if self._model_kind is not None and kind != self._model_kind:
+            self._apply_recommended()
+        self._model_kind = kind
+
+    def _build_preview(self, right):
+        super()._build_preview(right)
+        head = self.send_btn.master
+        self.to_i2i_btn.configure(text="Reprendre comme départ")  # un passage de plus sur le résultat
+        self.compare_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(head, text="Voir l'original", variable=self.compare_var,
+                        command=self._toggle_compare).pack(side="right", padx=(0, 10))
+
+
+    # ------------------------------------------------------------- actions
+    def _update_denoise_label(self):
+        value = float(self.denoise_var.get())
+        if self._is_sdxl():
+            hint = ("affinage (conseillé)" if value <= 0.4 else "visage et détails modifiés" if value < 0.7
+                    else "image largement redessinée" if value < 0.95 else "image de départ IGNORÉE")
+        elif self.mask_image is not None:
+            hint = ("zone : changement léger" if value < 0.9 else "zone redessinée (conseillé)")
+        else:
+            hint = ("retouche" if value < 0.8 else "proche du dessin" if value < 0.87
+                    else "dessin → photo" if value < 0.95 else "très libre, ressemblance réduite")
+        self.denoise_label.configure(text=f"{value:.2f} · {hint}")
+
+    def _output_size(self):
+        if not self.source_path:
+            return None
+        return fit_init_size(self.source_path, I2I_SIZES.get(self.size_var.get(), 1024))
+
+    def _update_source_info(self):
+        if not self.source_image:
+            return
+        w, h = self.source_image.size
+        out = self._output_size()
+        self.source_info.configure(text=f"{Path(self.source_path).name} · {w}×{h} → {out[0]}×{out[1]}  ·  "
+                                        "cliquez pour changer")
+
+    def _browse_source(self):
+        folder = Path(self.source_path).parent if self.source_path else ROOT / "inputs"
+        path = filedialog.askopenfilename(title="Image de départ", filetypes=IMAGE_TYPES, initialdir=folder)
+        if path:
+            self.load_source(path)
+
+    def load_source(self, path, quiet=False):
+        try:
+            image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{e}")
+            return False
+        if str(path) != self.source_path:
+            self._clear_mask(update=False)
+        self.source_path, self.source_image = str(path), image
+        if not quiet:  # dessin en noir et blanc : colorisation proposée d'office
+            self.colorize_var.set(is_grayscale(image))
+        self._update_source_thumb()
+        self.source_label.pack_configure(ipady=0)
+        self._update_source_info()
+        if self.compare_var.get() or self.base_image is None:
+            self.viewer.show(image)
+        return True
+
+    # --- retouche par zone ---
+    def _update_source_thumb(self):
+        thumb = self.source_image
+        if self.mask_image is not None:  # zone masquée en rouge sur la vignette
+            red = Image.blend(thumb, Image.new("RGB", thumb.size, (255, 40, 60)), 0.5)
+            thumb = Image.composite(red, thumb, self.mask_image)
+        thumb = thumb.copy()
+        thumb.thumbnail((SIDEBAR_WIDTH - 50, 260), Image.Resampling.LANCZOS)
+        self._source_photo = ImageTk.PhotoImage(thumb)
+        self.source_label.configure(image=self._source_photo, text="")
+
+    def _edit_mask(self):
+        if self.source_image is None:
+            messagebox.showinfo("Masque", "Choisissez d'abord une image de départ.")
+            return
+        mask_editor.MaskEditor(self, self.source_image, self.mask_image, self.mask_feather,
+                               on_done=lambda mask, feather: self._set_mask(mask, feather),
+                               colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG))
+
+    def _set_mask(self, mask, feather, save=True):
+        if mask is None:
+            self._clear_mask()
+            return
+        first = self.mask_image is None
+        self.mask_image, self.mask_feather = mask, int(feather)
+        if save:  # enregistré à côté des images, pour la génération et pour le retrouver au prochain lancement
+            folder = Path(self.output_dir.get().strip() or IMAGES_DIR) / "masques"
+            folder.mkdir(parents=True, exist_ok=True)
+            self.mask_path = str(folder / f"{Path(self.source_path).stem}_masque.png")
+            mask.save(self.mask_path)
+        if first and save and float(self.denoise_var.get()) < 0.95:
+            self.denoise_var.set(0.95)  # dans la zone, la force doit être haute (couleurs et formes résistent)
+        covered = np.asarray(mask).mean() / 255 * 100
+        self.mask_info.configure(text=f"Masque actif : {covered:.0f} % de l'image redessinée, fondu {self.mask_feather} px",
+                                 foreground=ACCENT)
+        self.clear_mask_btn.configure(state="normal")
+        self._update_source_thumb()
+        self._update_denoise_label()
+
+    def _clear_mask(self, update=True):
+        self.mask_image = self.mask_path = None
+        if hasattr(self, "mask_info"):
+            self.mask_info.configure(text="")
+            self.clear_mask_btn.configure(state="disabled")
+        if update and self.source_image is not None:
+            self._update_source_thumb()
+            self._update_denoise_label()
+
+    def _use_result_as_source(self):
+        if not self.last_image or not Path(self.last_image).is_file():
+            messagebox.showinfo("Image → Image", "Aucun résultat pour l'instant.")
+            return
+        path = self._save_retouch(quiet=True) or self.last_image  # avec la retouche de couleurs éventuelle
+        self.load_source(path)
+
+    def _use_last_t2i(self):
+        path = self.app.t2i.last_image
+        if path and Path(path).is_file():
+            self.load_source(path)
+        else:
+            messagebox.showinfo("Texte → Image", "Aucune image générée pour l'instant dans « ② Texte → Image ».")
+
+    def _photo_prompt(self):
+        current = self.prompt.get("1.0", "end").strip()
+        if current and not messagebox.askyesno("Prompt", "Remplacer le prompt et le prompt négatif par ceux du "
+                                                         "modèle « dessin → photo » ?\n(Ctrl+Z dans les zones de "
+                                                         "texte pour annuler)\n\nAjoutez ensuite la description de "
+                                                         "la personne (morphologie, origine, cheveux, barbe, tenue)."):
+            return
+        for widget, text in ((self.prompt, DRAWING_TO_PHOTO_PROMPT), (self.negative, DRAWING_NEGATIVE)):
+            widget.edit_separator()
+            widget.delete("1.0", "end")
+            widget.insert("1.0", text)
+
+    def receive_t2i_prompt(self, prompt):
+        """Prompt envoyé avec l'image par « Vers ④ » de l'onglet ② ; confirmation s'il remplace un prompt écrit
+        ici (pas pour le prompt « dessin → photo » de départ)."""
+        current = self.prompt.get("1.0", "end").strip()
+        if not prompt or current == prompt:
+            return
+        if current and current != DRAWING_TO_PHOTO_PROMPT and not messagebox.askyesno(
+                "Prompt de l'image", "Remplacer le prompt de l'onglet « ④ Image → Image » par celui de l'image "
+                                     "(« ② Texte → Image ») ?\n(Ctrl+Z dans la zone de texte pour annuler)",
+                parent=self.winfo_toplevel()):
+            return
+        self.prompt.edit_separator()
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", prompt)
+        self.prompt.edit_separator()
+
+    def _copy_t2i_prompt(self):
+        source = self.app.t2i.prompt.get("1.0", "end").strip()
+        if not source:
+            messagebox.showinfo("Prompt", "Le prompt de l'onglet « ② Texte → Image » est vide.")
+            return
+        self.prompt.edit_separator()
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", source)
+
+    def _toggle_compare(self):
+        if self.compare_var.get() and self.source_image is not None:
+            self.viewer.show(self.source_image)
+        elif self.base_image is not None:
+            self._update_retouch_preview()
+
+    def _show_image(self, path, quiet=False):
+        self.compare_var.set(False)
+        super()._show_image(path, quiet)
+
+    def _extra_settings(self):
+        if not self.source_path or not Path(self.source_path).is_file():
+            raise ValueError("Choisissez d'abord une image de départ.")
+        width, height = self._output_size()
+        mask = self.mask_path if self.mask_image is not None and self.mask_path else None
+        return dict(init_image=self.source_path, denoise=round(float(self.denoise_var.get()), 2),
+                    width=width, height=height, colorize=bool(self.colorize_var.get()) and not mask,
+                    mask=mask, feather=self.mask_feather)
+
+    # --------------------------------------------------------- persistance
+    def _vars(self):
+        variables = super()._vars()
+        for key in ("format", "width", "height", "text_encoder", "vae", "base_dir", "output_dir"):
+            variables.pop(key)  # pas de format ici ; encodeur, VAE et dossiers enregistrés par l'onglet ②
+        variables.update(size=self.size_var, denoise=self.denoise_var, same_model=self.same_model,
+                         colorize=self.colorize_var)
+        return variables
+
+    def get_state(self):
+        state = super().get_state()
+        state["source"] = self.source_path
+        state["mask"] = self.mask_path if self.mask_image is not None else None
+        state["mask_feather"] = self.mask_feather
+        state["strength"] = "bruit-exact"  # sens de « denoise » depuis la correction du calcul de la force
+        return state
+
+    def set_state(self, state, hint=None):
+        state = dict(state)
+        if state.get("strength") != "bruit-exact":  # force enregistrée avec l'ancien calcul : sens différent
+            state.pop("denoise", None)
+        state.setdefault("negative_prompt", DRAWING_NEGATIVE)
+        state.setdefault("prompt", DRAWING_TO_PHOTO_PROMPT)
+        super().set_state(state, hint)
+        self._sync_model()
+        self._update_denoise_label()
+        if state.get("source") and Path(state["source"]).is_file():
+            self.load_source(state["source"], quiet=True)
+            if state.get("mask") and Path(state["mask"]).is_file():
+                try:
+                    self._set_mask(Image.open(state["mask"]).convert("L"), state.get("mask_feather", 16), save=False)
+                    self.mask_path = state["mask"]
+                except OSError:
+                    pass
+
+
+class FaceSwapTab(ttk.Frame):
+    """Onglet Face swap : remplace un visage d'une image (générée ou non) par celui d'une autre image.
+    InsightFace (détection, empreinte) + inswapper_128 + GFPGAN, modèles du dossier face_swap ; voir
+    face_swap_engine.py. Le résultat s'envoie vers la vidéo ou vers l'onglet Image → Image."""
+
+    THUMB = (SIDEBAR_WIDTH - 50, 220)
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=20)
+        self.app = app
+        self.events = queue.Queue()
+        self.worker = None
+        self.source_path = self.target_path = self.last_image = None
+        self.target_image = self.result_image = None
+        self.faces = []
+        self.paned, left, self.swap_btn, canvas, right = split_panes(self, "Remplacer le visage", self._swap)
+        self.paned.pack(fill="both", expand=True)
+        app._scroll_canvases.append(canvas)
+        self._build_sidebar(left)
+        self._build_preview(right)
+        self._poll_job = self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ UI
+    def _image_card(self, left, title, hint, browse, extra_buttons=()):
+        outer, body = card(left, title)
+        outer.pack(fill="x", pady=(0, 14))
+        label = ttk.Label(body, style="Drop.TLabel", cursor="hand2", text=hint)
+        label.pack(fill="x", ipady=40)
+        label.bind("<Button-1>", lambda e: browse())
+        info = ttk.Label(body, text="", style="Muted.TLabel")
+        info.pack(fill="x", pady=(8, 0))
+        for text, command in extra_buttons:
+            ttk.Button(body, text=text, command=command).pack(fill="x", pady=(6, 0))
+        return body, label, info
+
+    def _build_sidebar(self, left):
+        _, self.source_label, self.source_info = self._image_card(
+            left, "Visage à mettre (source)", "Cliquez pour choisir la photo du visage\n\nun visage net, de face",
+            self._browse_source)
+        body, self.target_label, self.target_info = self._image_card(
+            left, "Image à modifier (cible)", "Cliquez pour choisir l'image\n\nou reprenez un résultat ci-dessous",
+            self._browse_target,
+            (("↳  Dernière image de ② Texte → Image", lambda: self._use_tab_image(self.app.t2i)),
+             ("↳  Dernier résultat de ④ Image → Image", lambda: self._use_tab_image(self.app.i2i))))
+        ttk.Label(body, text="Visage à remplacer", style="Muted.TLabel").pack(anchor="w", pady=(10, 3))
+        self.face_var = tk.StringVar(value="n° 1 (le plus grand)")
+        self.face_combo = ttk.Combobox(body, textvariable=self.face_var, state="readonly",
+                                       values=["n° 1 (le plus grand)"])
+        self.face_combo.pack(fill="x")
+        self.face_combo.bind("<<ComboboxSelected>>", lambda e: self._show_target())
+
+        outer, body = card(left, "Réglages")
+        outer.pack(fill="x", pady=(0, 14))
+        body.columnconfigure(1, weight=1)
+        self.restore_var = tk.DoubleVar(value=0.7)
+        self.blend_var = tk.DoubleVar(value=1.0)
+        self.color_var = tk.BooleanVar(value=True)
+        self.det_var = tk.StringVar(value="640")
+        self.value_labels = {}
+        for row, (key, label, var, tip) in enumerate((
+                ("restore", "Restauration (GFPGAN)", self.restore_var,
+                 "Netteté du nouveau visage : inswapper produit un visage de 128 px, GFPGAN lui redonne du détail. "
+                 "0 = aucun, 1 = plein (peut lisser la peau)."),
+                ("blend", "Intensité du remplacement", self.blend_var,
+                 "1 = nouveau visage plein ; plus bas, mêlé au visage d'origine (traits intermédiaires)."))):
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row * 2, column=0, sticky="w", pady=(0, 2))
+            value = ttk.Label(body, text="", style="Muted.TLabel")
+            value.grid(row=row * 2, column=1, sticky="e")
+            scale = ttk.Scale(body, from_=0, to=1, variable=var, command=lambda v: self._update_labels())
+            scale.grid(row=row * 2 + 1, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+            Tooltip(scale, lambda t=tip: t)
+            self.value_labels[key] = (value, var)
+        ttk.Checkbutton(body, text="Accorder la couleur du visage à la lumière de la scène",
+                        variable=self.color_var).grid(row=4, column=0, columnspan=2, sticky="w")
+        ttk.Label(body, text="Taille de détection", style="Muted.TLabel").grid(row=5, column=0, sticky="w",
+                                                                              pady=(10, 2))
+        det = ttk.Combobox(body, textvariable=self.det_var, values=["640", "1024"], state="readonly", width=8)
+        det.grid(row=5, column=1, sticky="e", pady=(10, 2))
+        Tooltip(det, lambda: "1024 : trouve les petits visages (personnage lointain), un peu plus lent.")
+        self._update_labels()
+
+        outer, body = card(left, "Modèles (dossier face_swap)")
+        outer.pack(fill="x", pady=(0, 14))
+        self.detector_dir = tk.StringVar(value=str(face_swap_engine.DEFAULT_DETECTOR_DIR))
+        self.swapper_path = tk.StringVar(value=str(face_swap_engine.DEFAULT_SWAPPER))
+        self.gfpgan_path = tk.StringVar(value=str(face_swap_engine.DEFAULT_GFPGAN))
+        path_row(body, "Détection + empreinte InsightFace (dossier buffalo_l)", self.detector_dir,
+                 lambda: self._browse_dir(self.detector_dir))
+        path_row(body, "Remplacement (inswapper_128.onnx)", self.swapper_path,
+                 lambda: self._browse_file(self.swapper_path, [("ONNX", "*.onnx")]))
+        path_row(body, "Restauration (GFPGANv1.4.pth)", self.gfpgan_path,
+                 lambda: self._browse_file(self.gfpgan_path, [("PyTorch", "*.pth")]))
+        self.models_status = ttk.Label(body, text="", style="Muted.TLabel", justify="left",
+                                       wraplength=SIDEBAR_WIDTH - 60)
+        self.models_status.pack(anchor="w")
+        for var in (self.detector_dir, self.swapper_path, self.gfpgan_path):
+            var.trace_add("write", lambda *a: self._check_models())
+        self._check_models()
+
+    def _build_preview(self, right):
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+        outer, body = card(right)
+        outer.grid(row=0, column=0, sticky="nsew")
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="Aperçu", style="CardTitle.TLabel").pack(side="left")
+        self.send_btn = ttk.Button(head, text="Envoyer vers ⑤ Image → Vidéo  →", style="Accent.TButton",
+                                   command=self._send_to_i2v, state="disabled")
+        self.send_btn.pack(side="right")
+        self.to_i2i_btn = ttk.Button(head, text="Vers ④ Image → Image", command=self._send_to_i2i, state="disabled")
+        self.to_i2i_btn.pack(side="right", padx=8)
+        Tooltip(self.to_i2i_btn, lambda: "Retoucher le résultat (retouche par zone, dessin → photo…)")
+        ttk.Button(head, text="Dossier", command=self._open_folder).pack(side="right")
+        self.compare_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(head, text="Voir l'original", variable=self.compare_var,
+                        command=self._refresh_view).pack(side="right", padx=10)
+        self.viewer = ImageViewer(body, "Choisissez la photo du visage et l'image à modifier,\n"
+                                        "puis « Remplacer le visage »\n\n(double-clic : plein écran)")
+        self.viewer.pack(fill="both", expand=True)
+        self.status = ttk.Label(body, text="", style="Muted.TLabel")
+        self.status.pack(anchor="w", pady=(10, 0))
+
+    def _update_labels(self):
+        for value, var in self.value_labels.values():
+            value.configure(text=f"{float(var.get()):.2f}")
+
+    # ----------------------------------------------------------- réglages
+    def settings(self):
+        index = max(0, self.face_combo.current())
+        return face_swap_engine.SwapSettings(
+            source=self.source_path, target=self.target_path, face_index=index,
+            restore=round(float(self.restore_var.get()), 2), blend_mask=round(float(self.blend_var.get()), 2),
+            color_match=bool(self.color_var.get()), detector_dir=self.detector_dir.get().strip() or None,
+            swapper=self.swapper_path.get().strip() or None, gfpgan=self.gfpgan_path.get().strip() or None,
+            det_size=int(self.det_var.get()))
+
+    def _check_models(self):
+        s = face_swap_engine.SwapSettings(source="", target="", detector_dir=self.detector_dir.get().strip() or None,
+                                          swapper=self.swapper_path.get().strip() or None,
+                                          gfpgan=self.gfpgan_path.get().strip() or None)
+        missing = face_swap_engine.check_models(s)
+        self.models_status.configure(text=("✗ " + "\n".join(missing)) if missing else "✓ Tous les modèles sont présents",
+                                     foreground=DANGER if missing else SUCCESS)
+
+    def _browse_file(self, var, types):
+        current = Path(var.get())
+        path = filedialog.askopenfilename(filetypes=types + [("Tous les fichiers", "*.*")],
+                                          initialdir=current.parent if current.parent.is_dir() else ROOT)
+        if path:
+            var.set(str(Path(path)))
+
+    def _browse_dir(self, var):
+        path = filedialog.askdirectory(initialdir=var.get() if Path(var.get()).is_dir() else ROOT)
+        if path:
+            var.set(str(Path(path)))
+
+    # -------------------------------------------------------------- images
+    def _thumb(self, label, path):
+        try:
+            image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception as e:
+            messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{e}")
+            return None
+        thumb = image.copy()
+        thumb.thumbnail(self.THUMB, Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(thumb)
+        label.configure(image=photo, text="")
+        label.image = photo
+        label.pack_configure(ipady=0)
+        return image
+
+    def _browse_source(self):
+        path = filedialog.askopenfilename(title="Photo du visage", filetypes=IMAGE_TYPES,
+                                          initialdir=Path(self.source_path).parent if self.source_path else ROOT)
+        if path:
+            self.load_source(path)
+
+    def load_source(self, path, quiet=False):
+        image = self._thumb(self.source_label, path)
+        if image is None:
+            return
+        self.source_path = str(path)
+        self.source_info.configure(text=f"{Path(path).name} · {image.width}×{image.height}")
+
+    def _browse_target(self):
+        path = filedialog.askopenfilename(title="Image à modifier", filetypes=IMAGE_TYPES,
+                                          initialdir=Path(self.target_path).parent if self.target_path else IMAGES_DIR)
+        if path:
+            self.load_target(path)
+
+    def load_target(self, path, quiet=False):
+        image = self._thumb(self.target_label, path)
+        if image is None:
+            return
+        self.target_path, self.target_image = str(path), image
+        self.result_image = None
+        self.compare_var.set(False)
+        self.target_info.configure(text=f"{Path(path).name} · {image.width}×{image.height} · recherche des visages…")
+        self._show_target()
+        self._detect_faces()
+
+    def _use_tab_image(self, tab):
+        path = tab.last_image
+        if path and Path(path).is_file():
+            self.load_target(path)
+        else:
+            messagebox.showinfo("Face swap", "Cet onglet n'a pas encore d'image.")
+
+    def _detect_faces(self):
+        """Visages de l'image cible, cherchés en arrière-plan (chargement des modèles la 1re fois)."""
+        if self.worker and self.worker.is_alive():
+            return
+        settings, path = self.settings(), self.target_path
+
+        def run():
+            try:
+                self.events.put(("faces", (path, face_swap_engine.detect_faces(path, settings))))
+            except Exception as e:
+                self.events.put(("faces_error", str(e)))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _show_target(self):
+        """Image cible avec les visages trouvés numérotés (le visage choisi en couleur d'accent)."""
+        if self.target_image is None or (self.result_image is not None and not self.compare_var.get()):
+            return
+        image = self.target_image.copy()
+        if self.faces:
+            draw = ImageDraw.Draw(image)
+            chosen = max(0, self.face_combo.current())
+            width = max(2, image.width // 300)
+            for i, face in enumerate(self.faces):
+                x1, y1, x2, y2 = [float(v) for v in face.bbox]
+                color = ACCENT if i == chosen else "#9a9ca0"
+                draw.rectangle((x1, y1, x2, y2), outline=color, width=width)
+                draw.text((x1 + 4, y1 + 2), str(i + 1), fill=color)
+        self.viewer.show(image)
+
+    def _refresh_view(self):
+        if self.compare_var.get() or self.result_image is None:
+            self._show_target()
+        else:
+            self.viewer.show(self.result_image)
+
+    # ------------------------------------------------------------ actions
+    def _swap(self):
+        if self.worker and self.worker.is_alive():
+            return
+        if self.app.is_busy():
+            return
+        if not self.source_path or not self.target_path:
+            messagebox.showwarning("Face swap", "Choisissez la photo du visage (source) et l'image à modifier.")
+            return
+        settings = self.settings()
+        missing = face_swap_engine.check_models(settings)
+        if missing:
+            messagebox.showwarning("Face swap", "Modèle introuvable :\n" + "\n".join(missing))
+            return
+        self.swap_btn.configure(state="disabled", text="Remplacement en cours…")
+        self.status.configure(text="Chargement des modèles et remplacement…", foreground=MUTED)
+        self.app._save_state()
+
+        def run():
+            t0 = time.time()
+            try:
+                logs = []
+                _, path, info = face_swap_engine.swap(settings, log=logs.append)
+                self.events.put(("done", (path, info, time.time() - t0)))
+            except Exception as e:
+                traceback.print_exc()
+                self.events.put(("error", str(e)))
+
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "faces":
+                    path, faces = payload
+                    if path != self.target_path:
+                        continue
+                    self.faces = faces
+                    names = [f"n° {i + 1}" + (" (le plus grand)" if i == 0 else "") for i in range(len(faces))]
+                    self.face_combo.configure(values=names or ["aucun visage trouvé"])
+                    self.face_combo.current(0)
+                    image = self.target_image
+                    self.target_info.configure(text=f"{Path(path).name} · {image.width}×{image.height} · "
+                                                    f"{len(faces)} visage(s)")
+                    self._show_target()
+                elif kind == "faces_error":
+                    self.target_info.configure(text=f"Recherche des visages impossible : {payload}")
+                elif kind == "done":
+                    path, info, duration = payload
+                    self.swap_btn.configure(state="normal", text="Remplacer le visage")
+                    self._show_result(path)
+                    sim = info.get("similarity")
+                    text = f"Terminé en {duration:.1f} s · {Path(path).name}"
+                    if sim is not None:
+                        text += f" · ressemblance avec la source {sim:.2f}" + (" (bonne)" if sim >= 0.5 else
+                                                                               " (faible : visage peu reconnu)")
+                    self.status.configure(text=text, foreground=SUCCESS)
+                elif kind == "error":
+                    self.swap_btn.configure(state="normal", text="Remplacer le visage")
+                    self.status.configure(text=f"Erreur : {payload}", foreground=DANGER)
+                    messagebox.showerror("Face swap", payload)
+        except queue.Empty:
+            pass
+        self._poll_job = self.after(100, self._poll)
+
+    def _show_result(self, path, quiet=False):
+        try:
+            self.result_image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception:
+            return
+        self.last_image = str(path)
+        self.compare_var.set(False)
+        self.viewer.show(self.result_image)
+        for button in (self.send_btn, self.to_i2i_btn):
+            button.configure(state="normal")
+
+    def _send_to_i2v(self):
+        if self.last_image and Path(self.last_image).is_file():
+            self.app.use_as_start_image(self.last_image)
+
+    def _send_to_i2i(self):
+        if self.last_image and Path(self.last_image).is_file():
+            self.app.i2i.load_source(self.last_image)
+            self.app.notebook.select(self.app.i2i)
+
+    def _open_folder(self):
+        folder = face_swap_engine.OUTPUT_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
+
+    # --------------------------------------------------------- persistance
+    def _vars(self):
+        return {"restore": self.restore_var, "blend": self.blend_var, "color_match": self.color_var,
+                "det_size": self.det_var, "detector_dir": self.detector_dir, "swapper": self.swapper_path,
+                "gfpgan": self.gfpgan_path}
+
+    def get_state(self):
+        state = {key: var.get() for key, var in self._vars().items()}
+        state.update(source=self.source_path, target=self.target_path, last_image=self.last_image)
+        return state
+
+    def set_state(self, state):
+        for key, var in self._vars().items():
+            if state.get(key) not in (None, ""):
+                try:
+                    var.set(state[key])
+                except tk.TclError:
+                    pass
+        self._update_labels()
+        if state.get("source") and Path(state["source"]).is_file():
+            self.load_source(state["source"])
+        if state.get("target") and Path(state["target"]).is_file():
+            self.load_target(state["target"])
+        if state.get("last_image") and Path(state["last_image"]).is_file():
+            self.after(400, lambda: self._show_result(state["last_image"]))
+
+    def close(self):
+        self.after_cancel(self._poll_job)
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Emaki 絵巻 — Texte → Image → Vidéo, 100 % local")
+        self.minsize(1200, 760)
+        try:
+            self.state("zoomed")  # plein écran fenêtré (Windows)
+        except tk.TclError:
+            self.attributes("-fullscreen", True)
+        self.bind("<F11>", lambda e: self.attributes("-fullscreen", not self.attributes("-fullscreen")))
+        self.bind("<Escape>", lambda e: self.attributes("-fullscreen", False))
+        set_palette(read_saved_theme(CONFIG_FILE))  # sombre par défaut
+        setup_style(self)
+
+        self.events = queue.Queue()
+        self.worker = None
+        self.cancel_event = threading.Event()
+        self.image_path = None
+        self.image_size = None
+        self.last_video = None
+
+        self._build()
+        self._restore_state()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        add_combo_tooltips(self)  # valeur complète au survol des listes déroulantes
+        self._poll_job = self.after(100, self._poll_events)
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        # En-tête
+        header = ttk.Frame(self, style="Header.TFrame", padding=(24, 14, 24, 4))
+        header.pack(fill="x")
+        ttk.Label(header, text="Emaki  絵巻", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="   Texte → Image → Vidéo · Chroma & Wan 2.2 · 100 % local", style="Subtitle.TLabel").pack(
+            side="left", pady=(6, 0))
+        self.theme_btn = ttk.Button(header, command=self._toggle_theme, width=10)
+        self.theme_btn.pack(side="right")
+        self._update_theme_button()
+
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True)
+        self._scroll_canvases = []
+        self.bind_all("<MouseWheel>", self._on_wheel)
+
+        # Onglet 1 : constructeur de prompt ; le prompt obtenu est envoyé vers l'onglet 2.
+        self.builder_tab = BuilderTab(self.notebook, self)
+        self.notebook.add(self.builder_tab, text="①  Constructeur de prompt")
+
+        # Onglet 2 : texte -> image (Chroma) ; l'image obtenue peut ensuite être animée dans l'onglet 3.
+        self.t2i = T2ITab(self.notebook, self)
+        self.notebook.add(self.t2i, text="②  Texte → Image")
+
+        # Onglet 4 : image -> image (Chroma) ; transforme un dessin en photo, mêmes modèles que l'onglet 2.
+        self.i2i = I2ITab(self.notebook, self)
+        self.notebook.add(self.i2i, text="④  Image → Image")
+
+        # Onglet 5 : image -> vidéo (Wan)
+        main = ttk.Frame(self.notebook, padding=20)
+        self.notebook.add(main, text="⑤  Image → Vidéo")
+        self.i2v_tab = main
+        self.paned, left, self.generate_btn, canvas, right = split_panes(main, "Générer la vidéo", self._generate)
+        self.paned.pack(fill="both", expand=True)
+        self._scroll_canvases.append(canvas)
+        self._build_sidebar(left)
+        self._build_preview(right)
+
+        # Onglet 3 : remplacement de visage (InsightFace + GFPGAN), résultat envoyé vers la vidéo ou l'onglet 4.
+        self.faceswap = FaceSwapTab(self.notebook, self)
+        self.notebook.insert(2, self.faceswap, text="③  Face swap")  # 3e onglet, après Texte → Image
+
+    def _build_sidebar(self, left):
+        gap = dict(fill="x", pady=(0, 14))
+
+        # Image
+        outer, body = card(left, "Image de départ")
+        outer.pack(**gap)
+        self.image_label = ttk.Label(body, style="Drop.TLabel", text="Cliquez pour choisir une image\n\nPNG, JPG, WEBP",
+                                     cursor="hand2")
+        self.image_label.pack(fill="x", ipady=50)
+        self.image_label.bind("<Button-1>", lambda e: self._browse_image())
+        self.image_info = ttk.Label(body, text="", style="Muted.TLabel")
+        self.image_info.pack(fill="x", pady=(8, 0))
+        ttk.Button(body, text="↳  Utiliser la dernière image générée (Texte → Image)",
+                   command=self._use_last_t2i_image).pack(fill="x", pady=(8, 0))
+
+        # Prompt
+        outer, body = card(left, "Prompt")
+        prompt_font_buttons(outer.winfo_children()[0])
+        outer.pack(**gap)
+        library = PromptLibraryBar(body, "i2v")
+        library.pack(fill="x", pady=(0, 10))
+        ttk.Label(body, text="Décrivez le mouvement, l'action, la caméra…", style="Muted.TLabel").pack(anchor="w",
+                                                                                                     pady=(0, 6))
+        self.prompt = text_area(body, 7)
+        self.prompt.pack(fill="x")
+        self.token_counter = TokenCounter(self.prompt, body,
+                                          lambda: Path(self.base_dir.get().strip() or BASE_DIR) / "tokenizer")
+        ttk.Button(body, text="⇩  Reprendre le prompt de ② Texte → Image",
+                   command=self._copy_t2i_prompt).pack(fill="x", pady=(8, 0))
+
+        # Action du personnage : scénario prêt à l'emploi (texte anglais) ajouté au prompt
+        action = ttk.Frame(body, style="Inner.TFrame")
+        action.pack(fill="x", pady=(12, 0))
+        action.columnconfigure(0, weight=1)
+        ttk.Label(action, text="Action du personnage", style="Muted.TLabel").grid(row=0, column=0, columnspan=3,
+                                                                              sticky="w", pady=(0, 3))
+        self.action_var = tk.StringVar(value=next(iter(ACTION_PRESETS)))
+        self.subject_var = tk.StringVar(value="Le personnage")
+        action_combo = ttk.Combobox(action, textvariable=self.action_var, values=list(ACTION_PRESETS),
+                                    state="readonly")
+        action_combo.grid(row=1, column=0, sticky="ew")
+        action_combo.tooltip_detail = lambda: "Texte ajouté : " + action_phrase(self.action_var.get(),
+                                                                                  self.subject_var.get())[0]
+        ttk.Combobox(action, textvariable=self.subject_var, values=list(SUBJECTS), state="readonly",
+                     width=12).grid(row=1, column=1, padx=6)
+        ttk.Button(action, text="＋ Ajouter", command=self._add_action).grid(row=1, column=2)
+        edit = ttk.Button(action, text="✎", width=3, command=self._edit_actions)
+        edit.grid(row=1, column=3, padx=(6, 0))
+        Tooltip(edit, lambda: "Modifier les actions : texte, durée conseillée ; en créer ou en supprimer.")
+        self.action_combo = action_combo
+
+        # Mouvement de caméra : phrase ajoutée à la fin du prompt
+        camera = ttk.Frame(body, style="Inner.TFrame")
+        camera.pack(fill="x", pady=(12, 0))
+        camera.columnconfigure(0, weight=1)
+        ttk.Label(camera, text="Mouvement de caméra", style="Muted.TLabel").grid(row=0, column=0, columnspan=3,
+                                                                             sticky="w", pady=(0, 3))
+        self.camera_var = tk.StringVar(value="Zoom avant (travelling avant)")
+        self.camera_speed_var = tk.StringVar(value="Lente")
+        camera_combo = ttk.Combobox(camera, textvariable=self.camera_var, values=list(CAMERA_MOVES),
+                                    state="readonly")
+        camera_combo.grid(row=1, column=0, sticky="ew")
+        camera_combo.tooltip_detail = lambda: "Texte ajouté : " + camera_phrase(self.camera_var.get(),
+                                                                                 self.camera_speed_var.get())
+        ttk.Combobox(camera, textvariable=self.camera_speed_var, values=list(CAMERA_SPEEDS), state="readonly",
+                     width=8).grid(row=1, column=1, padx=6)
+        ttk.Button(camera, text="＋ Ajouter", command=self._add_camera_move).grid(row=1, column=2)
+
+        ttk.Label(body, text="Prompt négatif · utilisé seulement si CFG > 1", style="Muted.TLabel").pack(
+            anchor="w", pady=(12, 6))
+        self.negative = text_area(body, 2)
+        self.negative.pack(fill="x")
+        library.attach(self.prompt, self.negative)
+
+        # Paramètres
+        outer, body = card(left, "Paramètres", badge="4 steps · CFG 1")
+        outer.pack(**gap)
+        self.resolution = tk.StringVar(value="480p (832×480)")
+        self.width_var, self.height_var = tk.IntVar(value=832), tk.IntVar(value=480)
+        self.frames_var, self.fps_var = tk.IntVar(value=81), tk.IntVar(value=16)
+        self.steps_var, self.cfg_var = tk.IntVar(value=4), tk.DoubleVar(value=1.0)
+        self.shift_var, self.sampler_var = tk.DoubleVar(value=8.0), tk.StringVar(value="euler_ancestral")
+        self.scheduler_var = tk.StringVar(value="beta")
+        self.vace_strength_var = tk.DoubleVar(value=1.0)
+        self.quality_var = tk.StringVar(value=VIDEO_QUALITY["balanced"][0])
+        self.sage_var = tk.BooleanVar(value=True)
+        self.seed_var, self.random_seed = tk.StringVar(value=""), tk.BooleanVar(value=True)
+
+        body.columnconfigure(1, weight=1)
+        body.columnconfigure(3, weight=1)
+
+        def field(r, c, label, widget, span=2):
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=r, column=c, sticky="w", pady=(0, 3),
+                                                                   padx=(0 if c == 0 else 12, 0))
+            widget.grid(row=r + 1, column=c, columnspan=span, sticky="ew", pady=(0, 10),
+                        padx=(0 if c == 0 else 12, 0))
+
+        res = ttk.Combobox(body, textvariable=self.resolution, values=list(RESOLUTIONS), state="readonly")
+        res.bind("<<ComboboxSelected>>", lambda e: self._update_size())
+        field(0, 0, "Résolution (au format de l'image)", res)
+        body.grid_slaves(row=1, column=0)[0].grid_configure(columnspan=4)
+        field(2, 0, "Largeur", ttk.Spinbox(body, from_=256, to=1920, increment=16, textvariable=self.width_var))
+        field(2, 2, "Hauteur", ttk.Spinbox(body, from_=256, to=1920, increment=16, textvariable=self.height_var))
+        field(4, 0, "Frames (4k+1, 81 ≈ 5 s)",
+              ttk.Spinbox(body, from_=5, to=161, increment=4, textvariable=self.frames_var))
+        field(4, 2, "FPS", ttk.Spinbox(body, from_=8, to=30, textvariable=self.fps_var))
+        field(6, 0, "Steps", ttk.Spinbox(body, from_=1, to=30, textvariable=self.steps_var))
+        field(6, 2, "CFG", ttk.Spinbox(body, from_=1.0, to=10.0, increment=0.5, textvariable=self.cfg_var))
+        field(8, 0, "Sampler", sampler_combo(body, self.sampler_var))
+        field(8, 2, "Scheduler", scheduler_combo(body, self.scheduler_var))
+        field(10, 0, "Shift", ttk.Spinbox(body, from_=1.0, to=20.0, increment=0.5, textvariable=self.shift_var))
+        field(10, 2, "Force VACE (MEGA)",
+              ttk.Spinbox(body, from_=0.0, to=2.0, increment=0.05, textvariable=self.vace_strength_var))
+        field(12, 0, "Qualité H.264 (NVENC)",
+              ttk.Combobox(body, textvariable=self.quality_var, state="readonly",
+                           values=[label for label, _, _ in VIDEO_QUALITY.values()]), span=4)
+        ttk.Label(body, text="Seed", style="Muted.TLabel").grid(row=14, column=0, sticky="w", pady=(0, 3))
+        seed = ttk.Frame(body, style="Inner.TFrame")
+        seed.grid(row=15, column=0, columnspan=4, sticky="ew")
+        self.seed_entry = ttk.Entry(seed, textvariable=self.seed_var, state="disabled")
+        self.seed_entry.pack(side="left", fill="x", expand=True)
+        ttk.Checkbutton(seed, text="Aléatoire", variable=self.random_seed, command=self._toggle_seed).pack(
+            side="left", padx=(12, 0))
+        sage_ok = sage_available()
+        ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
+                        text="SageAttention : attention ≈ 3,5× plus rapide" if sage_ok
+                        else "SageAttention : paquet non installé").grid(row=16, column=0, columnspan=4, sticky="w",
+                                                                         pady=(12, 0))
+
+        # Chemins des modèles
+        outer, body = card(left, "Chemins des modèles")
+        outer.pack(**gap)
+        self.checkpoint = tk.StringVar()
+        self.base_dir = tk.StringVar(value=str(BASE_DIR))
+        self.output_dir = tk.StringVar(value=str(OUTPUTS_DIR))
+
+        def path_row(label, var, browse):
+            ttk.Label(body, text=label, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
+            row = ttk.Frame(body, style="Inner.TFrame")
+            row.pack(fill="x", pady=(0, 10))
+            ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
+            ttk.Button(row, text="…", width=3, command=browse).pack(side="left", padx=(6, 0))
+
+        path_row("Checkpoint AIO (.safetensors)", self.checkpoint, self._browse_checkpoint)
+        path_row("Composants : configs, tokenizer, CLIP vision (dossier)", self.base_dir,
+                 lambda: self._browse_dir(self.base_dir, "Dossier des composants"))
+        path_row("Dossier de sortie des vidéos", self.output_dir,
+                 lambda: self._browse_dir(self.output_dir, "Dossier de sortie"))
+        self.models_status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
+                                       justify="left")
+        self.models_status.pack(anchor="w")
+        body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        for var in (self.checkpoint, self.base_dir):
+            var.trace_add("write", lambda *a: self._check_models())
+
+
+    def _build_preview(self, right):
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+
+        outer, body = card(right)
+        outer.grid(row=0, column=0, sticky="nsew")
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="Prévisualisation", style="CardTitle.TLabel").pack(side="left")
+        ttk.Button(head, text="Dossier des vidéos", command=self._open_outputs).pack(side="right")
+        ttk.Button(head, text="Ouvrir une vidéo…", command=self._open_video).pack(side="right", padx=8)
+        self.video_name = ttk.Label(head, text="", style="Muted.TLabel")
+        self.video_name.pack(side="right", padx=8)
+        self.player = VideoPlayer(body)
+        self.player.pack(fill="both", expand=True)
+
+        outer, body = card(right)
+        outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
+        self.panel = ProgressPanel(body)
+        self.panel.pack(fill="x")
+
+    def _on_wheel(self, event):
+        # Molette : fait défiler la colonne de gauche survolée, sauf au-dessus des zones de texte.
+        if isinstance(event.widget, tk.Text):
+            return
+        x, y = self.winfo_pointerxy()
+        try:
+            widget = self.winfo_containing(x, y)
+        except KeyError:  # liste déroulante ouverte (fenêtre interne de Tk, sans objet Python) : rien à faire
+            return
+        while widget is not None and widget not in self._scroll_canvases:
+            widget = widget.master
+        if widget is not None:
+            widget.yview_scroll(int(-event.delta / 120), "units")
+
+    def is_busy(self):
+        """Une seule génération à la fois (le GPU est partagé entre les onglets)."""
+        busy = (self.worker and self.worker.is_alive()) or any(
+            tab.worker and tab.worker.is_alive() for tab in (self.t2i, self.i2i, self.faceswap))
+        if busy:
+            messagebox.showinfo("Génération en cours", "Une génération est déjà en cours, attendez qu'elle se termine.")
+        return busy
+
+    def _update_theme_button(self):
+        # Le bouton indique le thème vers lequel on bascule.
+        self.theme_btn.configure(text="☀  Clair" if THEME == "dark" else "☾  Sombre")
+
+    def _toggle_theme(self):
+        apply_theme(self, "light" if THEME == "dark" else "dark")
+        self._update_theme_button()
+        self.builder_tab.refresh()  # jauges redessinées avec les couleurs du thème
+
+    def _copy_t2i_prompt(self):
+        """Recopie le prompt de l'onglet ② (on peut ensuite l'adapter au mouvement)."""
+        source = self.t2i.prompt.get("1.0", "end").strip()
+        if not source:
+            messagebox.showinfo("Reprendre le prompt", "Le prompt de l'onglet « ② Texte → Image » est vide.")
+            return
+        self.receive_prompt(source)
+
+    def receive_prompt(self, source):
+        """Place un prompt venant de l'onglet ② dans le prompt vidéo ; demande confirmation s'il remplace un
+        prompt différent. Renvoie True si le prompt a été placé."""
+        if not source:
+            return False
+        current = self.prompt.get("1.0", "end").strip()
+        if current and current != source and not messagebox.askyesno(
+                "Prompt vidéo", "Remplacer le prompt vidéo actuel par le prompt de l'image ?\n"
+                                "(Ctrl+Z dans la zone de texte pour annuler)", parent=self):
+            return False
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", source)
+        return True
+
+    def _append_to_prompt(self, text):
+        """Ajoute une consigne de mouvement (action, caméra) EN TÊTE du prompt vidéo, une seule fois : l'encodeur
+        ne lit que 512 tokens, une consigne placée après une longue description de photo serait coupée.
+        Renvoie True si elle a été ajoutée."""
+        current = self.prompt.get("1.0", "end").strip()
+        if text in current:
+            return False
+        self.prompt.edit_separator()
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", text + ("\n" + current if current else ""))
+        self.prompt.see("1.0")
+        return True
+
+    def _add_action(self):
+        """Ajoute le scénario d'action choisi ; propose d'allonger la vidéo si l'action en a besoin."""
+        if self.action_var.get() not in ACTION_PRESETS:  # supprimée entre-temps
+            self.action_var.set(next(iter(ACTION_PRESETS)))
+            return
+        text, frames = action_phrase(self.action_var.get(), self.subject_var.get())
+        self._append_to_prompt(text)
+        if is_turn_away(self.action_var.get()):
+            self._offer_front_view_fixes()
+        try:
+            current = int(self.frames_var.get())
+        except (tk.TclError, ValueError):
+            return
+        if frames and current < frames and messagebox.askyesno(
+                "Durée de la vidéo",
+                f"Cette action enchaîne plusieurs mouvements : {current} frames (≈ {current / 16:.1f} s) risquent "
+                f"d'être trop courtes.\nPasser à {frames} frames (≈ {frames / 16:.1f} s) ?"):
+            self.frames_var.set(frames)
+
+    def _edit_actions(self):
+        """Éditeur des actions du personnage : modifier une action livrée (« Rétablir l'original » la remet),
+        en créer, supprimer les siennes. Enregistré dans prompts/actions.json."""
+        win, body = modal(self, "Actions du personnage")
+        body.columnconfigure(0, weight=1)
+
+        def title(text):
+            ttk.Label(body, text=text, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
+
+        pick_var, name_var, frames_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        title("Action")
+        line = ttk.Frame(body, style="Inner.TFrame")
+        line.pack(fill="x", pady=(0, 10))
+        pick = ttk.Combobox(line, textvariable=pick_var, values=list(ACTION_PRESETS), state="readonly", width=56)
+        pick.pack(side="left", fill="x", expand=True)
+        state_label = ttk.Label(line, text="", style="Muted.TLabel", width=18)
+        state_label.pack(side="left", padx=(10, 0))
+        title("Nom (un nouveau nom crée une nouvelle action)")
+        ttk.Entry(body, textvariable=name_var, width=70).pack(fill="x", pady=(0, 10))
+        title("Texte anglais ajouté au prompt — {S} : sujet en début de phrase (The man), {s} : en milieu de phrase "
+              "(the man), {P} : possessif (his)")
+        text = text_area(body, 6)
+        text.configure(width=80)
+        text.pack(fill="both", expand=True, pady=(0, 10))
+        numbers = ttk.Frame(body, style="Inner.TFrame")
+        numbers.pack(fill="x", pady=(0, 10))
+        ttk.Label(numbers, text="Frames conseillées (vide : aucune)", style="Muted.TLabel").pack(side="left")
+        ttk.Spinbox(numbers, from_=17, to=161, increment=16, textvariable=frames_var, width=8).pack(side="left",
+                                                                                                 padx=(10, 0))
+        preview = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=640)
+        preview.pack(anchor="w", fill="x", pady=(0, 12))
+        buttons = ttk.Frame(body, style="Inner.TFrame")
+        buttons.pack(fill="x")
+        STATES = {"builtin": "livrée", "modified": "livrée, modifiée", "user": "ajoutée par vous"}
+
+        def load(name):
+            template, frames = ACTION_PRESETS[name]
+            pick_var.set(name)
+            name_var.set(name)
+            text.delete("1.0", "end")
+            text.insert("1.0", template)
+            frames_var.set(str(frames) if frames else "")
+            refresh()
+
+        def refresh(*_):
+            name, template = name_var.get().strip(), text.get("1.0", "end").strip()
+            error = check_template(template)
+            if error:
+                preview.configure(text="⚠ " + error, foreground=WARNING)
+            else:
+                start, middle, possessive = SUBJECTS.get(self.subject_var.get(), SUBJECTS["Le personnage"])
+                preview.configure(text="Aperçu (" + self.subject_var.get() + ") : "
+                                       + template.format(S=start, s=middle, P=possessive), foreground=MUTED)
+            exists = name in ACTION_PRESETS
+            state = action_state(name) if exists else None
+            state_label.configure(text=STATES.get(state, "nouvelle"))
+            remove_btn.configure(text="Rétablir l'original" if state == "modified" else "Supprimer",
+                                 state="normal" if state in ("modified", "user") else "disabled")
+
+        def frames_value():
+            raw = frames_var.get().strip()
+            if not raw:
+                return None
+            try:
+                value = int(raw)
+            except ValueError:
+                raise ValueError("Frames conseillées : un nombre entier, ou vide.")
+            return value if 17 <= value <= 241 else None
+
+        def save():
+            name = name_var.get().strip()
+            if not name:
+                messagebox.showwarning("Actions", "Donnez un nom à l'action.", parent=win)
+                return
+            try:
+                save_action(name, text.get("1.0", "end"), frames_value())
+            except ValueError as e:
+                messagebox.showwarning("Actions", str(e), parent=win)
+                return
+            after_change(name)
+
+        def remove():
+            name = name_var.get().strip()
+            state = action_state(name) if name in ACTION_PRESETS else None
+            question = ("Rétablir le texte d'origine de cette action ?" if state == "modified"
+                        else f"Supprimer l'action « {name} » ?")
+            if state in ("modified", "user") and messagebox.askyesno("Actions", question, parent=win):
+                delete_action(name)
+                after_change(name if name in ACTION_PRESETS else next(iter(ACTION_PRESETS)))
+
+        def after_change(name):
+            values = list(ACTION_PRESETS)
+            pick.configure(values=values)
+            self.action_combo.configure(values=values)
+            if self.action_var.get() not in ACTION_PRESETS:
+                self.action_var.set(values[0])
+            load(name)
+
+        remove_btn = ttk.Button(buttons, text="Supprimer", command=remove)
+        ttk.Button(buttons, text="Enregistrer", style="Accent.TButton", command=save).pack(side="right")
+        ttk.Button(buttons, text="Fermer", command=win.destroy).pack(side="right", padx=8)
+        remove_btn.pack(side="left")
+        pick.bind("<<ComboboxSelected>>", lambda e: load(pick_var.get()))
+        name_var.trace_add("write", refresh)
+        text.bind("<KeyRelease>", refresh)
+        load(self.action_var.get() if self.action_var.get() in ACTION_PRESETS else next(iter(ACTION_PRESETS)))
+        show_modal(win, self, focus=text)
+        win._load, win._save, win._remove = load, save, remove  # pour les tests (fenêtre masquée)
+        return win
+
+    @staticmethod
+    def _front_view_fixes():
+        """Phrases du constructeur qui décrivent le personnage de face -> remplacement (ou "" : retirée). Avec un
+        demi-tour, le modèle essaie de les respecter aussi quand le corps est de dos : membres et anatomie se
+        déforment, migrent ou disparaissent."""
+        builder = pb.Builder({})
+        fixes = {row[1]: "" for row in builder.tables["orientation"] if row[0] in ("Face caméra", "Trois-quarts")}
+        for row in builder.tables["bottom"]:
+            if pb.in_set("NUDE_BOTTOMS", row[0]) and ", with " in row[1]:
+                fixes[row[1]] = row[1].split(", with ")[0] + "."  # nu, sans l'anatomie vue de face
+        return fixes
+
+    def _offer_front_view_fixes(self):
+        prompt = self.prompt.get("1.0", "end")
+        found = {old: new for old, new in self._front_view_fixes().items() if old in prompt}
+        if not found:
+            return
+        listing = "\n".join(f"• « {old[:70]}{'…' if len(old) > 70 else ''} »"
+                            + (f"\n   → « {new} »" if new else " → retirée") for old, new in found.items())
+        if not messagebox.askyesno(
+                "Personnage qui se retourne",
+                "Le prompt décrit aussi le personnage de face :\n\n" + listing + "\n\nPendant le demi-tour, le "
+                "modèle essaie de respecter ces phrases quand le corps est de dos : membres et anatomie se "
+                "déforment ou disparaissent. Les adapter ?\n(Ctrl+Z dans la zone de texte pour annuler)"):
+            return
+        for old, new in found.items():
+            prompt = prompt.replace(old + " ", new + " " if new else "").replace(old, new)
+        self.prompt.edit_separator()
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", prompt.strip())
+        self.prompt.edit_separator()
+
+    def _add_camera_move(self):
+        """Ajoute la phrase du mouvement de caméra choisi à la fin du prompt (une seule fois)."""
+        self._append_to_prompt(camera_phrase(self.camera_var.get(), self.camera_speed_var.get()))
+
+    def _use_last_t2i_image(self):
+        path = self.t2i.last_image
+        if path and Path(path).is_file():
+            self._load_image(path)
+        else:
+            messagebox.showinfo("Texte → Image", "Aucune image générée pour l'instant.\n"
+                                                 "Créez-en une dans l'onglet « ② Texte → Image ».")
+
+    def use_as_start_image(self, path):
+        """Reçoit une image de l'onglet Texte → Image et bascule sur l'onglet vidéo."""
+        self._load_image(path)
+        self.notebook.select(self.i2v_tab)
+
+    # ------------------------------------------------------------ actions
+    def _default_checkpoint(self):
+        if not self.checkpoint.get():
+            files = sorted(MODELS_DIR.glob("*.safetensors"))
+            if files:
+                self.checkpoint.set(str(files[0]))
+        self._check_models()
+
+    def _check_models(self):
+        kind, missing = check_models(self.checkpoint.get().strip(), self.base_dir.get().strip())
+        if missing:
+            self.models_status.configure(text="✗ " + "\n".join(missing), foreground=DANGER)
+        else:
+            self.models_status.configure(text=f"✓ {KIND_LABELS[kind]}\n✓ Tous les fichiers sont présents",
+                                         foreground=SUCCESS)
+
+    def _browse_checkpoint(self):
+        current = Path(self.checkpoint.get())
+        path = filedialog.askopenfilename(title="Checkpoint AIO",
+                                          initialdir=current.parent if current.parent.is_dir() else MODELS_DIR,
+                                          filetypes=[("safetensors", "*.safetensors")])
+        if path:
+            self.checkpoint.set(str(Path(path)))
+
+    def _browse_dir(self, var, title):
+        path = filedialog.askdirectory(title=title, initialdir=var.get() if Path(var.get()).is_dir() else ROOT)
+        if path:
+            var.set(str(Path(path)))
+
+    def _browse_image(self):
+        current = Path(self.image_path).parent if self.image_path else ROOT / "inputs"
+        path = filedialog.askopenfilename(title="Image de départ", filetypes=IMAGE_TYPES, initialdir=current)
+        if path:
+            self._load_image(path)
+
+    def _load_image(self, path, quiet=False):
+        try:
+            image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{e}")
+            return
+        self.image_path, self.image_size = path, image.size
+        thumb = image.copy()
+        thumb.thumbnail((SIDEBAR_WIDTH - 50, 260), Image.Resampling.LANCZOS)
+        self._image_photo = ImageTk.PhotoImage(thumb)
+        self.image_label.configure(image=self._image_photo, text="")
+        self.image_label.pack_configure(ipady=0)
+        self.image_info.configure(text=f"{Path(path).name}  ·  {image.size[0]}×{image.size[1]}  ·  cliquez pour changer")
+        if not quiet:
+            self._update_size()
+
+    def _update_size(self):
+        if self.image_size:
+            w, h = fit_size(*self.image_size, RESOLUTIONS[self.resolution.get()])
+            self.width_var.set(w)
+            self.height_var.set(h)
+
+    def _toggle_seed(self):
+        self.seed_entry.configure(state="disabled" if self.random_seed.get() else "normal")
+
+    def _outputs(self):
+        return Path(self.output_dir.get().strip() or OUTPUTS_DIR)
+
+    def _open_outputs(self):
+        self._outputs().mkdir(parents=True, exist_ok=True)
+        os.startfile(self._outputs())
+
+    def _open_video(self):
+        path = filedialog.askopenfilename(title="Ouvrir une vidéo", filetypes=VIDEO_TYPES, initialdir=self._outputs())
+        if path:
+            self._load_video(path)
+
+    def _load_video(self, path, quiet=False):
+        try:
+            reader = imageio.get_reader(path)
+            fps = reader.get_meta_data().get("fps", 16)
+            frames = [Image.fromarray(f) for f in reader]
+            reader.close()
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror("Vidéo", f"Impossible de lire la vidéo :\n{e}")
+            return
+        self.last_video = str(path)
+        self.video_name.configure(text=Path(path).name)
+        self.player.load(frames, fps)
+
+    # --------------------------------------------------------- persistance
+    def _persisted_vars(self):
+        return {
+            "checkpoint": self.checkpoint, "base_dir": self.base_dir, "output_dir": self.output_dir,
+            "resolution": self.resolution, "width": self.width_var, "height": self.height_var,
+            "frames": self.frames_var, "fps": self.fps_var, "steps": self.steps_var, "cfg": self.cfg_var,
+            "shift": self.shift_var, "sampler": self.sampler_var, "scheduler": self.scheduler_var,
+            "vace_strength": self.vace_strength_var,
+            "video_quality": self.quality_var, "sage_attention": self.sage_var,
+            "camera": self.camera_var, "camera_speed": self.camera_speed_var,
+            "action": self.action_var, "subject": self.subject_var,
+            "seed": self.seed_var,
+            "random_seed": self.random_seed, "loop": self.player.loop, "pingpong": self.player.pingpong,
+        }
+
+    def _save_state(self):
+        state = {}
+        for key, var in self._persisted_vars().items():
+            try:
+                state[key] = var.get()
+            except tk.TclError:  # champ numérique vide ou invalide : on ne le sauvegarde pas
+                pass
+        state.update(
+            prompt=self.prompt.get("1.0", "end-1c"),
+            negative_prompt=self.negative.get("1.0", "end-1c"),
+            image=self.image_path,
+            last_video=self.last_video,
+            tab={str(self.i2v_tab): "i2v", str(self.builder_tab): "builder", str(self.i2i): "i2i",
+                 str(self.faceswap): "faceswap"}.get(
+                self.notebook.select(), "t2i"),
+            theme=THEME,
+            prompt_font=int(prompt_font().cget("size")),
+            sidebar={"builder": pane_width(self.builder_tab.paned), "t2i": pane_width(self.t2i.paned),
+                     "i2i": pane_width(self.i2i.paned), "faceswap": pane_width(self.faceswap.paned),
+                     "i2v": pane_width(self.paned)},
+            t2i=self.t2i.get_state(),
+            i2i=self.i2i.get_state(),
+            faceswap=self.faceswap.get_state(),
+            builder=self.builder_tab.get_state(),
+        )
+        try:
+            CONFIG_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            print(f"Sauvegarde des réglages impossible : {e}")
+
+    def _restore_state(self):
+        try:
+            state = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if isinstance(state.get("prompt_font"), int):
+            prompt_font().configure(size=max(PROMPT_FONT_MIN, min(PROMPT_FONT_MAX, state["prompt_font"])))
+        for key, var in self._persisted_vars().items():
+            if key in state and state[key] not in (None, ""):
+                try:
+                    var.set(state[key])
+                except tk.TclError:
+                    pass
+        self.sampler_var.set(samplers.canonical(self.sampler_var.get()))
+        if not self.base_dir.get():
+            self.base_dir.set(str(BASE_DIR))
+        if not self.output_dir.get():
+            self.output_dir.set(str(OUTPUTS_DIR))
+        self.prompt.insert("1.0", state.get("prompt", ""))
+        self.negative.insert("1.0", state.get("negative_prompt", ""))
+        self._toggle_seed()
+        self._default_checkpoint()
+        if state.get("image") and Path(state["image"]).is_file():
+            self._load_image(state["image"], quiet=True)
+        if state.get("last_video") and Path(state["last_video"]).is_file():
+            # Attendre que la fenêtre ait sa taille finale avant de calculer les vignettes.
+            self.after(400, lambda: self._load_video(state["last_video"], quiet=True))
+        self.t2i.set_state(state.get("t2i", {}), hint=self.checkpoint.get())
+        self.i2i.set_state(state.get("i2i", {}), hint=self.checkpoint.get())
+        self.faceswap.set_state(state.get("faceswap", {}))
+        self.builder_tab.set_state(state.get("builder", {}))
+        self.notebook.select({"i2v": self.i2v_tab, "builder": self.builder_tab, "i2i": self.i2i,
+                             "faceswap": self.faceswap}.get(state.get("tab"), self.t2i))
+        widths = state.get("sidebar") or {}
+        self.builder_tab.paned.wanted_width = widths.get("builder") or 460
+        self.t2i.paned.wanted_width = widths.get("t2i")
+        self.i2i.paned.wanted_width = widths.get("i2i")
+        self.faceswap.paned.wanted_width = widths.get("faceswap")
+        self.paned.wanted_width = widths.get("i2v")
+
+    def _on_close(self):
+        self.cancel_event.set()  # arrête proprement une génération en cours
+        self.t2i.cancel_event.set()
+        self.i2i.cancel_event.set()
+        self._save_state()
+        self.player.stop()
+        self.t2i.close()
+        self.i2i.close()
+        self.faceswap.close()
+        self.builder_tab.close()
+        self.after_cancel(self._poll_job)
+        self.destroy()
+
+    def _collect_settings(self):
+        if not self.image_path:
+            raise ValueError("Chargez d'abord une image.")
+        _, missing = check_models(self.checkpoint.get().strip(), self.base_dir.get().strip())
+        if missing:
+            raise ValueError("Modèle indisponible :\n" + "\n".join(missing))
+        frames = int(self.frames_var.get())
+        if (frames - 1) % 4:
+            raise ValueError("Le nombre de frames doit être de la forme 4k+1 (33, 49, 65, 81…).")
+        seed = None
+        if not self.random_seed.get():
+            try:
+                seed = int(self.seed_var.get())
+            except ValueError:
+                raise ValueError("Seed invalide : entrez un nombre entier ou cochez « Aléatoire ».")
+        return Settings(
+            image=self.image_path,
+            prompt=self.prompt.get("1.0", "end").strip(),
+            negative_prompt=self.negative.get("1.0", "end").strip(),
+            checkpoint=self.checkpoint.get().strip(),
+            base_dir=self.base_dir.get().strip() or None,
+            output_dir=self.output_dir.get().strip() or None,
+            width=int(self.width_var.get()),
+            height=int(self.height_var.get()),
+            num_frames=frames,
+            steps=int(self.steps_var.get()),
+            guidance_scale=float(self.cfg_var.get()),
+            shift=float(self.shift_var.get()),
+            sampler=self.sampler_var.get(),
+            scheduler=self.scheduler_var.get(),
+            vace_strength=float(self.vace_strength_var.get()),
+            sage_attention=bool(self.sage_var.get()),
+            video_quality=next((k for k, (label, _, _) in VIDEO_QUALITY.items() if label == self.quality_var.get()),
+                               "balanced"),
+            seed=seed,
+            fps=int(self.fps_var.get()),
+        )
+
+    def _generate(self):
+        if self.worker and self.worker.is_alive():  # le bouton sert alors à annuler
+            self._request_cancel()
+            return
+        if self.is_busy():
+            return
+        try:
+            settings = self._collect_settings()
+        except (ValueError, tk.TclError) as e:
+            messagebox.showwarning("Paramètres", str(e))
+            return
+        self._save_state()
+        self.cancel_event.clear()
+        self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
+        self.panel.start(settings)
+        self.worker = threading.Thread(target=self._run, args=(settings,), daemon=True)
+        self.worker.start()
+
+    def _run(self, settings):
+        # Thread de travail : communique avec l'UI uniquement via la file d'événements.
+        face_swap_engine.release()  # VRAM des modèles de face swap rendue avant Wan
+        try:
+            from i2v import generate  # import tardif : torch/diffusers ne ralentissent pas l'ouverture
+            import chroma_t2i
+
+            chroma_t2i.release_cache()  # la vidéo Wan a besoin de toute la mémoire : on libère les modèles Chroma
+            sdxl_i2i.release()  # et le checkpoint SDXL gardé en RAM
+
+            frames, output = generate(
+                settings,
+                log=lambda msg: self.events.put(("log", msg)),
+                progress=lambda frac, text: self.events.put(("progress", (frac, text))),
+                status=lambda **event: self.events.put(("status", event)),
+                cancel=self.cancel_event,
+            )
+            self.events.put(("done", (frames, output, settings.fps)))
+        except Cancelled:
+            self.events.put(("log", "Génération annulée."))
+            self.events.put(("cancelled", None))
+        except Exception as e:
+            self.events.put(("log", traceback.format_exc()))
+            self.events.put(("error", str(e)))
+        finally:
+            free_memory()
+
+    def _poll_events(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "log":
+                    self._log(payload)
+                elif kind == "progress":
+                    self.panel.set_progress(*payload)
+                elif kind == "status":
+                    self.panel.on_event(payload)
+                elif kind == "done":
+                    frames, output, fps = payload
+                    self.last_video = output
+                    self.video_name.configure(text=Path(output).name)
+                    self.player.load(frames, fps)
+                    self._finish(True, "Terminé")
+                elif kind == "cancelled":
+                    self._finish(None, "Annulé")
+                elif kind == "error":
+                    self._finish(False, "Erreur")
+                    messagebox.showerror("Erreur de génération", payload)
+        except queue.Empty:
+            pass
+        self._poll_job = self.after(100, self._poll_events)
+
+    def _request_cancel(self):
+        if not self.cancel_event.is_set():
+            self.cancel_event.set()
+            self.generate_btn.configure(state="disabled", text="Annulation…")
+            self.panel.show_cancelling()
+
+    def _finish(self, ok, status):
+        self.panel.finish(ok, status)
+        self.generate_btn.configure(state="normal", text="Générer la vidéo", style="Accent.TButton")
+
+    def _log(self, msg):
+        self.panel.write(msg)
+
+
+if __name__ == "__main__":
+    # Normalement lancé via gui.py (splash screen) ; ce point d'entrée direct reste utilisable.
+    if sys.stdout is None or sys.stderr is None:
+        sys.stdout = sys.stderr = open(ROOT / "gui.log", "a", encoding="utf-8", buffering=1)
+    App().mainloop()
