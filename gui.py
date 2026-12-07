@@ -30,7 +30,8 @@ def _saved_theme():
     try:
         import json
 
-        return json.loads((ROOT / "gui_settings.json").read_text(encoding="utf-8")).get("theme", "dark")
+        from user_data import SETTINGS_FILE  # léger : chemins seulement
+        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("theme", "dark")
     except (OSError, ValueError, AttributeError):
         return "dark"
 
@@ -168,11 +169,26 @@ def prepare_windowless_process():
     quiet_child_errors()
 
 
+def offer_export():
+    """Avant le chargement de l'interface : proposer d'exporter vers %USERPROFILE%\\emaki.data les données
+    personnelles encore rangées dans le dossier du programme (voir user_data.py)."""
+    try:
+        import user_data
+
+        items = user_data.pending()
+        if items:
+            user_data.run_export_dialog(items, colors=dict(BG=BG, TEXT=TEXT, MUTED=MUTED, ACCENT=ACCENT,
+                                                           BORDER=BORDER))
+    except Exception:
+        traceback.print_exc()   # jamais bloquant : Emaki démarre avec les données à leur place actuelle
+
+
 def main():
     # Sous pythonw.exe il n'y a pas de console : les sorties des bibliothèques vont dans un fichier.
     if sys.stdout is None or sys.stderr is None:
         sys.stdout = sys.stderr = open(ROOT / "gui.log", "a", encoding="utf-8", buffering=1)
     prepare_windowless_process()
+    offer_export()
 
     splash = Splash()
     threading.Thread(target=splash.load, daemon=True).start()

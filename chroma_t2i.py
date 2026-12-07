@@ -118,6 +118,9 @@ class T2ISettings:
     feather: int = 16
     preview: bool = False  # aperçu de l'image à chaque step (événement status type="preview")
     preview_full: bool = False  # aperçu net : décodage VAE complet de chaque step (au lieu de l'aperçu approché)
+    # Carte d'influence des mots : part de l'attention que chaque zone de l'image porte à chaque token du prompt,
+    # mesurée dans les blocs doubles à chaque step (événement status type="influence" à la fin).
+    influence: bool = False
 
 
 def recommended(transformer_path):
@@ -321,6 +324,7 @@ class KeyMaskedFluxProcessor(FluxAttnProcessor):
     # Par échantillon : indices des tokens valides (tenseur sur le GPU) ou None si tous valides ;
     # None au lieu de la liste si tout est valide. Calculé une fois avant le sampling (pas de synchronisation).
     key_index = None
+    capture = None  # InfluenceCapture pendant une génération avec carte d'influence, sinon None
 
     def __call__(self, attn, hidden_states, encoder_hidden_states=None, attention_mask=None,
                  image_rotary_emb=None):
@@ -339,6 +343,8 @@ class KeyMaskedFluxProcessor(FluxAttnProcessor):
         if image_rotary_emb is not None:
             query = apply_rotary_emb(query, image_rotary_emb, sequence_dim=1)
             key = apply_rotary_emb(key, image_rotary_emb, sequence_dim=1)
+        if self.capture is not None and encoder_hidden_states is not None:  # blocs doubles seulement
+            self.capture.add(query, key, encoder_hidden_states.shape[1])
 
         index = self.key_index
         if index is None:
@@ -360,6 +366,41 @@ class KeyMaskedFluxProcessor(FluxAttnProcessor):
             encoder_hidden_states = attn.to_add_out(encoder_hidden_states.contiguous())
             return hidden_states, encoder_hidden_states
         return hidden_states
+
+
+class InfluenceCapture:
+    """Carte d'influence des mots : pour chaque zone de l'image (token d'image) et chaque token du prompt, part de
+    l'attention texte portée à ce token, moyenne des têtes, des blocs doubles et des steps.
+
+    Mesurée sur l'échantillon du prompt (le premier du batch CFG), softmax sur ses seuls tokens de texte valides
+    (prompt + fin + remplissage gardé) : on voit à quels mots chaque zone « regarde » quand elle consulte le texte.
+    Coût : un produit requête × clé par bloc double, quelques centaines de Mo au plus (têtes traitées par paquets)."""
+
+    HEADS_PER_PASS = 6
+
+    def __init__(self, n_prompt, n_valid, seq, device):
+        self.n_prompt, self.n_valid = n_prompt, n_valid
+        self.sum = torch.zeros(n_prompt, seq, dtype=torch.float32, device=device)
+        self.count = 0
+
+    @torch.no_grad()
+    def add(self, query, key, n_txt):
+        q = query[0, n_txt:]                      # (zones de l'image, têtes, dim)
+        k = key[0, :self.n_valid]                 # (tokens de texte valides, têtes, dim)
+        heads, scale = q.shape[1], q.shape[-1] ** -0.5
+        acc = torch.zeros_like(self.sum)
+        for h in range(0, heads, self.HEADS_PER_PASS):
+            scores = torch.einsum("lhd,thd->htl", q[:, h:h + self.HEADS_PER_PASS], k[:, h:h + self.HEADS_PER_PASS])
+            probs = (scores.float() * scale).softmax(dim=1)
+            acc += probs[:, :self.n_prompt].sum(0)
+            del scores, probs
+        self.sum += acc / heads
+        self.count += 1
+
+    def result(self, grid_h, grid_w):
+        """(tokens du prompt, grid_h, grid_w) en float32 sur le CPU."""
+        maps = (self.sum / max(self.count, 1)).reshape(self.n_prompt, grid_h, grid_w)
+        return maps.cpu().numpy()
 
 
 class _Pipeline(ChromaPipeline):
@@ -637,6 +678,13 @@ def _generate(s, log, progress, status, cancel):
                                                                     device=device)], dim=1)
             KeyMaskedFluxProcessor.key_index = None if bool(valid.all()) else [
                 None if bool(row.all()) else row.nonzero().squeeze(1) for row in valid]
+            capture = None
+            if s.influence:
+                n_prompt = min(len(tokenizer(s.prompt, verbose=False).input_ids) - 1, n_txt)  # sans le token de fin
+                if n_prompt > 0:
+                    capture = InfluenceCapture(n_prompt, min(int(mask.sum().item()), n_txt), seq, device)
+                    KeyMaskedFluxProcessor.capture = capture
+                    log(f"Carte d'influence des mots : {n_prompt} tokens suivis")
             attn = None
             apg = {"state": None}
 
@@ -703,6 +751,12 @@ def _generate(s, log, progress, status, cancel):
                 end_of_step = step_end
 
                 full = {"on": s.preview_full}
+                # retouche par zone : l'aperçu montre l'image d'origine hors du masque (comme le résultat final),
+                # sinon l'aperçu approché de toute l'image fait croire que tout est redessiné
+                keep = None
+                if img2img and inpaint:
+                    keep = ImageOps.fit(ImageOps.exif_transpose(Image.open(s.init_image)).convert("RGB"),
+                                        (width, height), Image.Resampling.LANCZOS)
 
                 def step_end(i, total):
                     end_of_step(i, total)
@@ -718,6 +772,9 @@ def _generate(s, log, progress, status, cancel):
                             log("Aperçu net : mémoire GPU insuffisante, aperçu rapide pour la suite")
                     if image is None:
                         image = latent_preview(pipe, latest["x0"], width, height)
+                    if keep is not None:
+                        image = Image.composite(image.convert("RGB").resize((width, height), Image.Resampling.BILINEAR),
+                                                keep, pixel_mask)
                     status(type="preview", image=image, step=i, steps=total)
 
             x = samplers.sample(sampler, model, start, sigmas,
@@ -726,8 +783,12 @@ def _generate(s, log, progress, status, cancel):
                                 cancel_check=lambda: wan_aio.raise_if_cancelled(cancel))
     finally:
         KeyMaskedFluxProcessor.key_index = None
+        KeyMaskedFluxProcessor.capture = None
         for h in hooks:
             h.remove()
+    if capture is not None and capture.count:
+        status(type="influence", prompt=s.prompt, maps=capture.result(height // 16, width // 16))
+        del capture
     stage("sample", "done")
 
     # 4. Décodage VAE

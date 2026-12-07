@@ -13,8 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA_FILE = ROOT / "prompt_builder_data.json"
-EXTRA_FILE = ROOT / "prompt_builder_extra.json"
-STORE_FILE = ROOT / "prompts" / "builder.json"
+import user_data  # noqa: E402  données personnelles : %USERPROFILE%\emaki.data
+
+EXTRA_FILE = user_data.BUILDER_EXTRA_FILE   # emaki.data, ou dossier du programme tant que non exporté
+STORE_FILE = user_data.PROMPTS_DIR / "builder.json"
 
 
 def _merge_extra(data, extra):
@@ -46,8 +48,14 @@ def _merge_extra(data, extra):
     data["physiqueAdjectives"] = extra.get("physiqueAdjectives", {})
     data["physiqueFeatures"] = extra.get("physiqueFeatures", {})
     data["bottomColour"] = extra.get("bottomColour", {})
-    data["presets"] = extra.get("presets", {})
-    data["render_presets"] = extra.get("render_presets", {})
+    # Préréglages de tenue : ceux du fichier d'ajouts d'abord, puis ceux du fichier principal (nu académique)
+    presets = dict(extra.get("presets", {}))
+    presets.update((k, v) for k, v in data.get("presets", {}).items() if k not in presets)
+    data["presets"] = presets
+    # Préréglages de rendu : ceux du fichier d'ajouts d'abord, puis ceux du fichier principal (photos d'époque)
+    render_presets = dict(extra.get("render_presets", {}))
+    render_presets.update((k, v) for k, v in data.get("render_presets", {}).items() if k not in render_presets)
+    data["render_presets"] = render_presets
     data["styles"] = extra.get("styles", {})
     data.setdefault("legacy", []).extend(extra.get("legacy", []))
     return data
@@ -76,7 +84,10 @@ MINIMAL_NEGATIVE = DATA["minimalNegative"]
 ADULT_TEXT = "He is clearly a grown adult man, with a mature face and a fully adult body."
 ADULT_NEGATIVE = "teen, young-looking, boyish, childlike"
 # Sans ces termes, un nu masculin sort souvent « en poupée » : entrejambe lisse, flou ou dans l'ombre.
-NUDE_NEGATIVE = "smooth featureless groin, doll-like anatomy, censored, mosaic, blurred groin, covered groin"
+NUDE_NEGATIVE = ("smooth featureless groin, doll-like anatomy, censored, mosaic, blurred groin, covered groin, "
+                 "shorts, underwear, briefs, swim trunks")
+# Nu et drapé : les mots d'art (statue, dessin) rendent la peau lisse et l'anatomie simplifiée.
+ART_NEGATIVE = "statue, sculpture, marble, mannequin, drawing, sketch"
 BOOLS = [
     ("arms_on_chest", "Bras du sujet croisés sur la poitrine"),
     ("hands_apart", "Mains écartées de part et d'autre du cadre"),
@@ -440,7 +451,11 @@ class Builder:
         style = STYLES.get(state.get("photo_type"))
         base = style["negative"] if style else MINIMAL_NEGATIVE
         if in_set("NUDE_BOTTOMS", state.get("bottom")):
-            return f"{base}, {ADULT_NEGATIVE}, {NUDE_NEGATIVE}"
+            return f"{base}, {ADULT_NEGATIVE}, {NUDE_NEGATIVE}, {ART_NEGATIVE}"
+        if in_set("CONCEALED_NUDE_BOTTOMS", state.get("bottom")):  # nu caché : adulte, aucun vêtement
+            return f"{base}, {ADULT_NEGATIVE}, shorts, underwear, briefs, swim trunks, {ART_NEGATIVE}"
+        if in_set("SEMI_NUDE_BOTTOMS", state.get("bottom")):  # drapé : même exigence d'âge adulte
+            return f"{base}, {ADULT_NEGATIVE}, {ART_NEGATIVE}"
         return base
 
     def randomize(self, current=None):
@@ -512,7 +527,10 @@ class Builder:
         # Ce que le cadrage ne montre pas n'est pas décrit ; la pilosité du torse seulement s'il est nu
         # (sinon le modèle ouvrirait le vêtement pour la montrer).
         nude = in_set("NUDE_BOTTOMS", state.get("bottom"))
-        bare_chest = nude or "bare-chested" in lookup("top", state.get("top"))[1]
+        # Nu caché par la pose (calendrier) : nu sans aucun vêtement, mais anatomie hors de vue
+        concealed = in_set("CONCEALED_NUDE_BOTTOMS", state.get("bottom"))
+        unclothed = nude or concealed
+        bare_chest = unclothed or "bare-chested" in lookup("top", state.get("top"))[1]
         physique, skipped = {}, []
         for key in PHYSIQUE_KEYS:
             row = lookup(key, state.get(key)) if key in self.tables else None
@@ -616,13 +634,12 @@ class Builder:
         legs_hidden = frame_filter and in_set("NO_LEGS_FRAMINGS", framing)
         score += top[2]
         pieces = [top[1]]
-        if nude:
-            if "bare-chested" in top[1] and not legs_hidden:
-                pieces = [""]  # « entièrement nu » dit déjà le torse nu
-            elif top[1]:
-                notes.append(f"« {state.get('bottom')} » avec un haut (« {top[0]} ») : le prompt décrit à la fois "
-                             "un vêtement et un corps entièrement nu, le modèle tranche au hasard. Choisir "
-                             "« Torse nu » en haut.")
+        if unclothed:
+            # Personnage nu : aucun vêtement décrit. Un seul mot de vêtement dans le prompt suffit à en faire
+            # apparaître un ; le haut choisi est donc ignoré (cadrage serré : le torse nu reste dit).
+            if top[1] and "bare-chested" not in top[1]:
+                notes.append(f"« {top[0]} » ignoré : le personnage est nu, aucun vêtement n'est décrit.")
+            pieces = ["He is bare-chested."] if legs_hidden else [""]
         if not legs_hidden:
             score += bottom[2]
             pieces.append(bottom[1])
@@ -632,7 +649,7 @@ class Builder:
         # Couleur du bas (liste ajoutée) : remplace le mot de couleur propre à chaque bas.
         bottom_colour = lookup("bottom_color", state.get("bottom_color")) if "bottom_color" in self.tables else None
         recoloured = False
-        if bottom_colour and bottom_colour[1] and not legs_hidden and bottom[1]:
+        if bottom_colour and bottom_colour[1] and not legs_hidden and bottom[1] and not unclothed:
             rule = DATA.get("bottomColour", {}).get(bottom[0])
             if rule and rule[0] in bottom[1]:
                 pieces[-1] = bottom[1].replace(rule[0], rule[1].replace("{b}", bottom_colour[1]), 1)
@@ -640,8 +657,8 @@ class Builder:
             else:
                 notes.append(f"Couleur du bas ignorée : « {bottom[0]} » n'a pas de couleur réglable (modifier son "
                              "texte avec ✎ pour y écrire la couleur).")
-        if nude:
-            # Personnage nu : adulte sans ambiguïté, dit explicitement (en plus de l'âge et du négatif, voir negative)
+        if unclothed or in_set("SEMI_NUDE_BOTTOMS", state.get("bottom")):
+            # Personnage nu ou drapé : adulte sans ambiguïté, dit explicitement (en plus de l'âge et du négatif, voir negative)
             pieces.append(ADULT_TEXT)
             if in_set("YOUNG_AGES", state.get("age")):
                 notes.append(f"Personnage nu et âge « {state.get('age')} » : pour qu'il paraisse nettement adulte, "
@@ -681,7 +698,11 @@ class Builder:
 
         # 7. État physique
         phys = lookup("state", state.get("state"))
-        add(phys[1])
+        if unclothed:  # « skin and clothing » : le mot « clothing » suffit à faire revenir un short
+            add(phys[1].replace("His skin and clothing are", "His skin is").replace("his skin and clothing",
+                                                                                     "his skin"))
+        else:
+            add(phys[1])
 
         # 8 / 9. Sujet secondaire et interaction
         sec = lookup("secondary", state.get("secondary"))
@@ -733,7 +754,10 @@ class Builder:
             notes.append(f"Rendu stylisé « {state.get('photo_type')} » : objectif, texture de peau, réalisme et "
                          "traitement photo, ancrage « vraie photographie » non décrits ; négatif propre au style.")
         else:
-            add(" ".join(p for p in (skin[1], DATA["realismCore"], render[1]) if p))
+            core = DATA["realismCore"]
+            if unclothed:  # « realistic fabric » appelle un vêtement
+                core = core.replace(", natural relaxed hands and realistic fabric", " and natural relaxed hands")
+            add(" ".join(p for p in (skin[1], core, render[1]) if p))
 
         # Tournures négatives, contrôlées avant l'ancrage du médium (qui contient « not an illustration »).
         for block in blocks:
@@ -751,6 +775,16 @@ class Builder:
                          "support, les deux se contrediraient.")
         if not style:
             add(medium_text)
+        if nude and in_set("WIDE_FRAMINGS", framing):
+            notes.append(f"Personnage nu en « {framing} » : le corps entier tient dans l'image, chaque partie occupe "
+                         "peu de pixels et l'anatomie reste approximative. Pour du détail : cadrer « Mi-cuisse » ou "
+                         "« Jusqu'aux genoux », ou générer en portrait haut (ex. 1024×1536).")
+        if nude and any(w in b.lower() for b in blocks for w in ("rugby", "changing room", "sports")):
+            notes.append("Personnage nu avec un vocabulaire sportif (photo sportive, joueur de rugby, vestiaire) : ces mots "
+                         "appellent fortement le short. Si un short apparaît : type « Étude de nu académique », décor d'atelier ou "
+                         "de studio, "
+                         "morphologie « Homme mince (non joueur) » ou texte de morphologie modifié (✎), et modèle "
+                         "Chroma HD avec CFG > 1 pour que le négatif (shorts, underwear…) agisse.")
 
         # Contraste estimé : somme des poids, plus le cas d'un sujet sombre dans un décor sombre.
         cscore = sum(cw(r) for r in (lookup("photo_type", state.get("photo_type")), phys, location, cam, light,
@@ -1000,6 +1034,10 @@ class Builder:
         if in_set("HIGH_CONTRAST_RENDERS", render) and contr in FLAT_CONTRASTS:
             n.append(f"« {render} » porte déjà sa propre tonalité, marquée, et contredit « {contr} ». Aligner les "
                      "deux ou neutraliser le rendu.")
+        palette = self.fallback(state, "palette")
+        if in_set("MONOCHROME_RENDERS", render) and self.lookup("palette", palette)[1]:
+            n.append(f"« {render} » est un rendu noir et blanc ou sépia : la colorimétrie « {palette} » décrit des "
+                     "couleurs et le contredit. Choisir « — (aucune consigne) » en colorimétrie.")
         if cscore >= 6:
             n.append("Contraste estimé très élevé : c'est la signature du modèle distillé, pas un défaut de "
                      "réglage. « Aplatir » ramène la lumière, la tonalité et la colorimétrie à une base neutre.")
@@ -1029,7 +1067,10 @@ class Builder:
         if in_set("TEXTURED_SKINS", self.fallback(s, "skin")):
             put("skin", "Naturelle (recommandé)", "Peau : micro-contraste réduit")
         put("contrast", "Plat, noirs relevés", "Contraste : noirs relevés")
-        put("palette", "Doux, légèrement désaturé", "Colorimétrie : douce et neutre")
+        if in_set("MONOCHROME_RENDERS", self.fallback(s, "render")):
+            put("palette", "— (aucune consigne)", "Colorimétrie : aucune (rendu noir et blanc ou sépia)")
+        else:
+            put("palette", "Doux, légèrement désaturé", "Colorimétrie : douce et neutre")
         if in_set("SHINY_FINISHES", s.get("finish")):
             put("finish", "Usé, marqué par les combats", "Équipement : métal poli → usé (moins de reflets)")
         if in_set("DARK_COLOURS", self.fallback(s, "top_color")) and in_set("DARK_LOCATIONS", s.get("location")):

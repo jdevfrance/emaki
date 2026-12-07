@@ -4,7 +4,7 @@ import json
 import time
 from pathlib import Path
 
-PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+from user_data import PROMPTS_DIR  # %USERPROFILE%\emaki.data\prompts (voir user_data.py)
 
 
 class PromptLibrary:

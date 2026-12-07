@@ -51,6 +51,11 @@
     "Photogramme de film",
     "Still frame from a feature film.",
     0
+   ],
+   [
+    "Étude de nu académique (fine art)",
+    "Fine art nude photograph of a real man, an honest unretouched professional photograph.",
+    0
    ]
   ],
   "morpho": [
@@ -97,6 +102,31 @@
    [
     "Kinésithérapeute (homme)",
     "an adult male physiotherapist with an ordinary fit build, moderate shoulders and a calm professional appearance",
+    0
+   ],
+   [
+    "Modèle d'atelier, athlétique",
+    "an athletic adult man with a lean muscular build, broad shoulders, a defined chest and long strong legs",
+    0
+   ],
+   [
+    "Modèle d'atelier, carrure robuste",
+    "a sturdily built adult man with broad shoulders, a deep chest, a solid waist and strong legs, his body shaped by ordinary physical work",
+    0
+   ],
+   [
+    "Modèle d'atelier, corpulent",
+    "a heavyset adult man with broad shoulders, a full chest, a rounded abdomen and heavy thighs, carrying natural body fat",
+    0
+   ],
+   [
+    "Modèle d'atelier, grand et élancé",
+    "a tall adult man with long limbs, wide shoulders and a lean natural build",
+    0
+   ],
+   [
+    "Homme mûr, silhouette naturelle",
+    "a mature adult man with an ordinary natural build, moderate shoulders, a softening waist and a weathered experienced face",
     0
    ]
   ],
@@ -323,6 +353,96 @@
     "Assis au sol contre un mur",
     "He is sitting on the floor with his back against a wall, legs extended in front of him.",
     2
+   ],
+   [
+    "Contrapposto (pose académique)",
+    "He stands relaxed with his weight resting on one leg, hips and shoulders gently tilted in opposite directions, one arm hanging at his side and the other hand resting on his hip.",
+    1
+   ],
+   [
+    "Assis, genou relevé (étude)",
+    "He sits on a low wooden plinth with one knee drawn up, his forearm resting across the raised knee and his other hand flat on the plinth beside him.",
+    2
+   ],
+   [
+    "Assis, pose du penseur",
+    "He sits on a low wooden plinth, leaning slightly forward, his chin resting on one hand and that elbow on his knee, his other hand resting on his thigh, in a contemplative pose.",
+    2
+   ],
+   [
+    "Debout, mains derrière la tête",
+    "He stands upright with both hands clasped behind his head and his elbows raised, the muscles of his arms and torso clearly modelled by the light.",
+    2
+   ],
+   [
+    "Allongé sur le côté (étude)",
+    "He reclines on his side on a draped plinth, propped up on one elbow, his upper arm resting along his body.",
+    2
+   ],
+   [
+    "Recroquevillé, bras autour des genoux",
+    "He crouches low with his arms wrapped around his knees and his head lowered, his body folded into a compact shape.",
+    2
+   ],
+   [
+    "Ballon tenu devant les hanches",
+    "He stands holding a rugby ball in both hands in front of his hips.",
+    1
+   ],
+   [
+    "Ballon calé sur l'épaule",
+    "He stands with a rugby ball resting on one shoulder, held in place by one hand, his other arm relaxed at his side.",
+    1
+   ],
+   [
+    "Assis sur le banc, cuisses croisées",
+    "He sits on a wooden bench with one thigh crossed high over the other, leaning back slightly with both hands resting on the bench behind him.",
+    2
+   ],
+   [
+    "Serviette tenue devant les hanches",
+    "He stands holding a plain white towel in one hand in front of his hips, his other hand running through his wet hair.",
+    1
+   ],
+   [
+    "Accroupi derrière le ballon",
+    "He crouches low behind a rugby ball placed on the ground in front of him, his forearms resting on his knees.",
+    2
+   ],
+   [
+    "Mains à plat contre le mur",
+    "He stands facing a wall, both hands flat against it at shoulder height, his head slightly lowered.",
+    1
+   ],
+   [
+    "Assis au sol, genoux relevés",
+    "He sits on the floor with his knees drawn up together and his arms wrapped around his shins.",
+    1
+   ],
+   [
+    "De profil, jambe avant croisée",
+    "He stands with his front leg stepping slightly across the other, his arms relaxed at his sides.",
+    1
+   ],
+   [
+    "Ballon levé au-dessus de la tête (touche)",
+    "He stands with both arms raised above his head, holding a rugby ball ready for a lineout throw, his body stretched upright.",
+    2
+   ],
+   [
+    "Sous la douche, tête levée",
+    "He stands under the shower, his face turned up into the falling water, both hands pushing his wet hair back.",
+    1
+   ],
+   [
+    "Marche, serviette sur l'épaule",
+    "He walks towards the camera with a plain white towel slung over one shoulder, his arms relaxed.",
+    1
+   ],
+   [
+    "Allongé dans l'herbe, bras en croix",
+    "He lies on his back on the grass, his arms stretched out to the sides.",
+    2
    ]
   ],
   "orientation": [
@@ -546,6 +666,21 @@
     "Hors cadre",
     "",
     0
+   ],
+   [
+    "Nu artistique (académique)",
+    "He is completely naked, his whole body bare from head to feet, with realistic, relaxed adult male genitals (penis and testicles) in natural proportion to his body.",
+    1
+   ],
+   [
+    "Drapé sur les hanches (sculpture)",
+    "He is nude except for a plain white linen drape loosely gathered across his hips.",
+    1
+   ],
+   [
+    "Nu, pudeur préservée (calendrier)",
+    "He is naked, his groin hidden from the camera by his pose.",
+    1
    ]
   ],
   "state": [
@@ -608,6 +743,18 @@
     "He is recovering after effort, calm but still damp with sweat.",
     0,
     1
+   ],
+   [
+    "Calme, contemplatif",
+    "His expression is calm and contemplative, his gaze steady and inward.",
+    0,
+    0
+   ],
+   [
+    "Mouillé (douche)",
+    "Water from the shower runs down his skin and through his hair.",
+    0,
+    2
    ]
   ],
   "secondary": [
@@ -826,6 +973,32 @@
     "Club-house",
     "The scene takes place in a rugby club-house with simple wooden furniture.",
     0
+   ],
+   [
+    "Atelier d'artiste (verrière)",
+    "The scene takes place in an artist's studio under a large north-facing skylight, with a plain wooden plinth and a weathered plaster wall.",
+    0
+   ],
+   [
+    "Fond peint (studio classique)",
+    "The scene takes place in a photographic studio against a hand-painted mottled canvas backdrop in muted grey-brown tones.",
+    0
+   ],
+   [
+    "Studio noir (fond velours)",
+    "The scene takes place in a photographic studio against a deep black velvet backdrop.",
+    0,
+    1
+   ],
+   [
+    "Rochers au bord de la mer",
+    "The scene takes place outdoors among large smooth boulders by the sea, under an open sky.",
+    0
+   ],
+   [
+    "Douches du vestiaire",
+    "The scene takes place in the tiled communal shower room of a rugby club, with white tiles, chrome shower heads and water on the floor.",
+    0
    ]
   ],
   "framing": [
@@ -913,6 +1086,36 @@
     "Shot at 24 mm on a shoulder-mounted video camera, with deep depth of field.",
     0,
     1
+   ],
+   [
+    "Chambre grand format, plaque de verre",
+    "Shot on a large format wooden view camera with a brass lens, on a glass plate, with a shallow soft-edged depth of field.",
+    0,
+    -1
+   ],
+   [
+    "Moyen format bi-objectif (Rolleiflex)",
+    "Shot on a twin-lens reflex medium format camera with an 80 mm lens, with soft natural depth of field.",
+    0,
+    0
+   ],
+   [
+    "Appareil de presse au flash (Speed Graphic)",
+    "Shot on a large format press camera with a flashbulb gun mounted on the side.",
+    0,
+    2
+   ],
+   [
+    "Télémètre 35 mm argentique (Leica)",
+    "Shot on a 35 mm rangefinder film camera with a 50 mm lens, with natural photographic depth of field.",
+    0,
+    0
+   ],
+   [
+    "Reflex 35 mm argentique",
+    "Shot on a 35 mm film SLR with a 50 mm lens at f/2.8, with natural photographic depth of field.",
+    0,
+    0
    ]
   ],
   "light": [
@@ -981,6 +1184,30 @@
     "Cool neutral daylight fills the clinic.",
     0,
     -1
+   ],
+   [
+    "Clair-obscur (une source latérale)",
+    "A single hard light from the side falls across the body in chiaroscuro, one side brightly lit and the other falling into deep shadow.",
+    0,
+    3
+   ],
+   [
+    "Lumière de verrière (atelier)",
+    "Soft cool light from a large north-facing skylight falls from above, modelling the muscles with gentle gradations of shadow.",
+    0,
+    -1
+   ],
+   [
+    "Contre-jour, contours lumineux",
+    "A strong backlight outlines the contours of his body with a bright rim of light, the front of the figure resting in soft shadow.",
+    0,
+    3
+   ],
+   [
+    "Clair-obscur à 45° (face éclairée)",
+    "A single large light at forty-five degrees in front of him and to one side lights his face, chest, abdomen and groin, while the far edge of his body and the background fall into deep black shadow.",
+    0,
+    3
    ]
   ],
   "render": [
@@ -1055,6 +1282,60 @@
     "Shot with a direct on-camera flash, with hard shadows falling behind the subject and slightly blown highlights.",
     0,
     3
+   ],
+   [
+    "Années 1910 — plaque de verre sépia",
+    "The look of an authentic 1910s photograph printed from a glass plate negative: warm sepia-toned monochrome, soft focus falling off toward the edges of the frame, gentle vignetting, fine silver grain and softly faded highlights.",
+    0,
+    -1
+   ],
+   [
+    "Années 1920 — tirage pictorialiste",
+    "The look of an authentic 1920s silver gelatin print: warm brown-black monochrome tones, a soft diffused pictorialist focus, a smooth long tonal range, delicate grain and the slightly faded surface of matte photographic paper.",
+    0,
+    -2
+   ],
+   [
+    "Années 1930 — noir et blanc net",
+    "The look of an authentic 1930s black and white photograph: a crisp silver gelatin print with rich deep blacks, clean bright highlights, fine sharp detail and the sheen of glossy photographic paper.",
+    0,
+    2
+   ],
+   [
+    "Années 1940 — presse au flash",
+    "The look of an authentic 1940s black and white press photograph: hard direct flashbulb light, deep shadows cast behind the subject, coarse visible film grain and the punchy contrast of a vintage newspaper print.",
+    0,
+    3
+   ],
+   [
+    "Années 1950 — diapositive Kodachrome",
+    "The look of an authentic 1950s Kodachrome colour slide: rich saturated reds and blues, warm golden skin tones, clean fine grain and the gentle colour shift of an aged transparency.",
+    0,
+    1
+   ],
+   [
+    "Années 1960 — couleur moyen format",
+    "The look of an authentic 1960s colour photograph from a medium format camera: gently faded warm colours, a soft magenta tint in the highlights, creamy skin tones and mild film grain.",
+    0,
+    -1
+   ],
+   [
+    "Années 1970 — tirage Kodacolor délavé",
+    "The look of an authentic 1970s Kodacolor snapshot: a warm orange-yellow colour cast, muted olive greens, slightly faded lifted blacks, soft focus and noticeable film grain, like a print kept in a family album.",
+    0,
+    -2
+   ],
+   [
+    "Noir et blanc fine art (tirage argentique)",
+    "Fine art black and white photography: a rich silver gelatin print with deep velvety blacks, luminous highlights and smooth tonal gradations across the skin.",
+    0,
+    2
+   ],
+   [
+    "Tirage platine-palladium",
+    "The look of a platinum-palladium fine art print: warm neutral monochrome tones, an extremely long and delicate tonal range and soft velvety shadows.",
+    0,
+    -1
    ]
   ],
   "contrast": [
@@ -1465,7 +1746,12 @@
   "Trois-quarts athlétique": "an athletic rugby union back with a lean build and broad shoulders",
   "Demi de mêlée léger": "a small light rugby union scrum-half with narrow shoulders and a slim face",
   "Homme mince (non joueur)": "a lightly built adult man with narrow shoulders and a slim face",
-  "Kinésithérapeute (homme)": "an adult male physiotherapist with moderate shoulders and a calm appearance"
+  "Kinésithérapeute (homme)": "an adult male physiotherapist with moderate shoulders and a calm appearance",
+  "Modèle d'atelier, athlétique": "an athletic adult man with broad shoulders and a strong neck",
+  "Modèle d'atelier, carrure robuste": "a sturdily built adult man with broad shoulders and a thick neck",
+  "Modèle d'atelier, corpulent": "a heavyset adult man with broad shoulders, a thick neck and a full face",
+  "Modèle d'atelier, grand et élancé": "a tall adult man with wide shoulders and a long neck",
+  "Homme mûr, silhouette naturelle": "a mature adult man with moderate shoulders and a weathered experienced face"
  },
  "realismCore": "Natural human proportions, physically plausible anatomy, natural relaxed hands and realistic fabric.",
  "handsApart": "His hands are well apart from each other, on opposite sides of the frame.",
@@ -1501,7 +1787,16 @@
    "Grain argentique marqué",
    "Noir et blanc documentaire",
    "Photo amateur au smartphone",
-   "Reportage télévisé"
+   "Reportage télévisé",
+   "Années 1910 — plaque de verre sépia",
+   "Années 1920 — tirage pictorialiste",
+   "Années 1930 — noir et blanc net",
+   "Années 1940 — presse au flash",
+   "Années 1950 — diapositive Kodachrome",
+   "Années 1960 — couleur moyen format",
+   "Années 1970 — tirage Kodacolor délavé",
+   "Noir et blanc fine art (tirage argentique)",
+   "Tirage platine-palladium"
   ],
   "WIDE_FRAMINGS": [
    "Corps entier",
@@ -1526,7 +1821,8 @@
   "HEAVY_MORPHOS": [
    "Pilier lourd (recommandé)",
    "Pilier lourd, vétéran",
-   "Talonneur trapu"
+   "Talonneur trapu",
+   "Modèle d'atelier, corpulent"
   ],
   "MINIMAL_BOTTOMS": [
    "Boxer coton uni",
@@ -1539,7 +1835,11 @@
    "Argentique couleur années 1990",
    "Grain argentique marqué",
    "Noir et blanc documentaire",
-   "Reportage télévisé"
+   "Reportage télévisé",
+   "Années 1910 — plaque de verre sépia",
+   "Années 1920 — tirage pictorialiste",
+   "Années 1940 — presse au flash",
+   "Années 1970 — tirage Kodacolor délavé"
   ],
   "CASUAL_RENDERS": [
    "Flash direct sur le vif",
@@ -1549,7 +1849,8 @@
   "PRO_PHOTO_TYPES": [
    "Portrait studio clair",
    "Portrait studio sombre",
-   "Publicité crédible"
+   "Publicité crédible",
+   "Étude de nu académique (fine art)"
   ],
   "DARK_COLOURS": [
    "Bleu marine",
@@ -1568,7 +1869,8 @@
    "Studio photo sombre",
    "Tunnel des joueurs",
    "Vestiaire après match",
-   "Vestiaire de rugby"
+   "Vestiaire de rugby",
+   "Studio noir (fond velours)"
   ],
   "BRIGHT_LOCATIONS": [
    "Salle de soins claire",
@@ -1578,20 +1880,25 @@
   "HIGH_CONTRAST_LIGHTS": [
    "Fin d'après-midi dorée",
    "Projecteurs de stade, nuit",
-   "Studio sombre, une softbox"
+   "Studio sombre, une softbox",
+   "Clair-obscur (une source latérale)",
+   "Contre-jour, contours lumineux",
+   "Clair-obscur à 45° (face éclairée)"
   ],
   "SOFT_LIGHTS": [
    "Boîte à lumière géante (enveloppante)",
    "Frontale plate, ombres à peine visibles",
    "Jour couvert diffus (calibré)",
-   "Panneaux plafonniers diffus, pièce claire"
+   "Panneaux plafonniers diffus, pièce claire",
+   "Lumière de verrière (atelier)"
   ],
   "SMARTPHONE_CAMERAS": [
    "Smartphone grand-angle",
    "Smartphone, mode portrait"
   ],
   "WET_STATES": [
-   "Mouillé (pluie)"
+   "Mouillé (pluie)",
+   "Mouillé (douche)"
   ],
   "HIGH_CONTRAST_RENDERS": [
    "Cinématique",
@@ -1602,6 +1909,48 @@
   "TEXTURED_SKINS": [
    "Peau marquée, texture forte",
    "Pores visibles (micro-contraste fort)"
+  ],
+  "MONOCHROME_RENDERS": [
+   "Noir et blanc documentaire",
+   "Années 1910 — plaque de verre sépia",
+   "Années 1920 — tirage pictorialiste",
+   "Années 1930 — noir et blanc net",
+   "Années 1940 — presse au flash",
+   "Noir et blanc fine art (tirage argentique)",
+   "Tirage platine-palladium"
+  ],
+  "NUDE_BOTTOMS": [
+   "Nu artistique (académique)"
+  ],
+  "YOUNG_AGES": [
+   "Début vingtaine",
+   "Fin vingtaine"
+  ],
+  "HANDS_BUSY_POSES": [
+   "Contrapposto (pose académique)",
+   "Assis, genou relevé (étude)",
+   "Assis, pose du penseur",
+   "Debout, mains derrière la tête",
+   "Allongé sur le côté (étude)",
+   "Recroquevillé, bras autour des genoux",
+   "Ballon tenu devant les hanches",
+   "Ballon calé sur l'épaule",
+   "Assis sur le banc, cuisses croisées",
+   "Serviette tenue devant les hanches",
+   "Accroupi derrière le ballon",
+   "Mains à plat contre le mur",
+   "Assis au sol, genoux relevés",
+   "De profil, jambe avant croisée",
+   "Ballon levé au-dessus de la tête (touche)",
+   "Sous la douche, tête levée",
+   "Marche, serviette sur l'épaule",
+   "Allongé dans l'herbe, bras en croix"
+  ],
+  "SEMI_NUDE_BOTTOMS": [
+   "Drapé sur les hanches (sculpture)"
+  ],
+  "CONCEALED_NUDE_BOTTOMS": [
+   "Nu, pudeur préservée (calendrier)"
   ]
  },
  "legacy": [
@@ -1653,5 +2002,157 @@
     "top_color": "Gris chiné"
    }
   }
- ]
+ ],
+ "render_presets": {
+  "Photo d'époque — années 1910": {
+   "camera": "Chambre grand format, plaque de verre",
+   "contrast": "Plat, noirs relevés",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1910 — plaque de verre sépia",
+   "skin": "Mate, surface diffuse",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Photo d'époque — années 1920": {
+   "camera": "Chambre grand format, plaque de verre",
+   "contrast": "Plat, noirs relevés",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1920 — tirage pictorialiste",
+   "skin": "Mate, surface diffuse",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Photo d'époque — années 1930": {
+   "camera": "Moyen format bi-objectif (Rolleiflex)",
+   "contrast": "Contrasté modéré",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1930 — noir et blanc net",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Photo d'époque — années 1940": {
+   "camera": "Appareil de presse au flash (Speed Graphic)",
+   "contrast": "Fortement contrasté",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1940 — presse au flash",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Photo d'époque — années 1950": {
+   "camera": "Télémètre 35 mm argentique (Leica)",
+   "contrast": "Contrasté modéré",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1950 — diapositive Kodachrome",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Photo d'époque — années 1960": {
+   "camera": "Moyen format bi-objectif (Rolleiflex)",
+   "contrast": "Doux, noirs ouverts (recommandé)",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1960 — couleur moyen format",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Photo d'époque — années 1970": {
+   "camera": "Reflex 35 mm argentique",
+   "contrast": "Plat, noirs relevés",
+   "palette": "— (aucune consigne)",
+   "render": "Années 1970 — tirage Kodacolor délavé",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)"
+  },
+  "Nu académique — clair-obscur": {
+   "photo_type": "Étude de nu académique (fine art)",
+   "camera": "85mm f/2",
+   "light": "Clair-obscur (une source latérale)",
+   "contrast": "Fortement contrasté",
+   "palette": "— (aucune consigne)",
+   "render": "Noir et blanc fine art (tirage argentique)",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)",
+   "location": "Studio noir (fond velours)",
+   "framing": "Corps entier",
+   "pose": "Contrapposto (pose académique)",
+   "orientation": "Trois-quarts",
+   "state": "Calme, contemplatif"
+  },
+  "Nu académique — atelier, verrière": {
+   "photo_type": "Étude de nu académique (fine art)",
+   "camera": "50mm f/4",
+   "light": "Lumière de verrière (atelier)",
+   "contrast": "Doux, noirs ouverts (recommandé)",
+   "palette": "Doux, légèrement désaturé",
+   "render": "Grain argentique fin",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)",
+   "location": "Atelier d'artiste (verrière)",
+   "framing": "Corps entier",
+   "pose": "Assis, genou relevé (étude)",
+   "orientation": "Trois-quarts",
+   "state": "Calme, contemplatif"
+  },
+  "Nu — tirage platine (fine art)": {
+   "photo_type": "Étude de nu académique (fine art)",
+   "camera": "Moyen format bi-objectif (Rolleiflex)",
+   "light": "Lumière douce de fenêtre",
+   "contrast": "Plat, noirs relevés",
+   "palette": "— (aucune consigne)",
+   "render": "Tirage platine-palladium",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)",
+   "location": "Fond peint (studio classique)",
+   "framing": "Jusqu'aux genoux",
+   "pose": "Assis, pose du penseur",
+   "orientation": "Profil",
+   "state": "Calme, contemplatif"
+  },
+  "Nu — étude de dos, contre-jour": {
+   "photo_type": "Étude de nu académique (fine art)",
+   "camera": "85mm f/2",
+   "light": "Contre-jour, contours lumineux",
+   "contrast": "Contrasté modéré",
+   "palette": "— (aucune consigne)",
+   "render": "Noir et blanc fine art (tirage argentique)",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Neutre (n'affecte pas la colorimétrie)",
+   "location": "Studio photo sombre",
+   "framing": "Corps entier",
+   "pose": "Debout, mains derrière la tête",
+   "orientation": "De dos",
+   "state": "Calme, contemplatif"
+  },
+  "Nu — rochers au bord de la mer": {
+   "photo_type": "Étude de nu académique (fine art)",
+   "camera": "35mm f/2.8",
+   "light": "Jour couvert",
+   "contrast": "Doux, noirs ouverts (recommandé)",
+   "palette": "Délavé, façon Portra 400",
+   "render": "Grain argentique fin",
+   "skin": "Naturelle (recommandé)",
+   "medium": "Argentique 35 mm (traite aussi le HDR)",
+   "location": "Rochers au bord de la mer",
+   "framing": "Corps entier",
+   "pose": "Recroquevillé, bras autour des genoux",
+   "orientation": "Trois-quarts",
+   "state": "Calme, contemplatif"
+  }
+ },
+ "presets": {
+  "Nu académique (modèle d'atelier)": {
+   "top": "Torse nu",
+   "bottom": "Nu artistique (académique)",
+   "age": "≥ Début trentaine"
+  },
+  "Nu drapé (sculpture classique)": {
+   "top": "Torse nu",
+   "bottom": "Drapé sur les hanches (sculpture)",
+   "age": "≥ Début trentaine"
+  }
+ },
+ "morphoRole": {
+  "Modèle d'atelier, athlétique": "an adult man",
+  "Modèle d'atelier, carrure robuste": "an adult man",
+  "Modèle d'atelier, corpulent": "an adult man",
+  "Modèle d'atelier, grand et élancé": "an adult man",
+  "Homme mûr, silhouette naturelle": "a mature adult man"
+ }
 }

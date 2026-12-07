@@ -7,13 +7,15 @@ import copy
 import json
 import os
 import queue
+import re
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, font, messagebox, simpledialog, ttk
+from tkinter import colorchooser, filedialog, font, messagebox, simpledialog, ttk
 
 import imageio
 import numpy as np
@@ -36,9 +38,15 @@ from prompts_lib import (
     camera_phrase,
     suggest_name,
 )
+import detourage
+import user_data
 import image_adjust
 import face_swap_engine
 import mask_editor
+import paste_editor
+import prompt_analysis
+import portion_fit
+import reference
 import prompt_builder as pb
 import samplers
 import sdxl_i2i
@@ -57,7 +65,7 @@ from chroma_t2i import (
 )
 
 ROOT = Path(__file__).resolve().parent
-CONFIG_FILE = ROOT / "gui_settings.json"  # réglages conservés entre deux sessions
+CONFIG_FILE = user_data.SETTINGS_FILE  # réglages entre deux sessions : %USERPROFILE%\emaki.data (user_data.py)
 IMAGE_TYPES = [("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("Tous les fichiers", "*.*")]
 VIDEO_TYPES = [("Vidéos", "*.mp4 *.webm *.mov *.avi *.gif"), ("Tous les fichiers", "*.*")]
 RESOLUTIONS = {
@@ -516,6 +524,28 @@ def prompt_font_buttons(head):
 
 MAX_TOKENS = 512  # longueur d'entraînement des encodeurs T5 (Chroma) et UMT5 (Wan) ; au-delà, lu mais moins fiable
 _tokenizers = {}
+
+
+def blend(c1, c2, a):
+    """Couleur hexadécimale entre c1 et c2 (a = part de c2)."""
+    x, y = (tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) for c in (c1, c2))
+    return "#" + "".join(f"{round(p + (q - p) * a):02x}" for p, q in zip(x, y))
+
+
+def load_tokenizer(folder):
+    """Tokenizer du dossier (cache partagé avec TokenCounter), chargé ici si besoin. None s'il est introuvable."""
+    folder = str(folder)
+    tok = _tokenizers.get(folder)
+    if tok:
+        return tok
+    try:
+        from transformers import AutoTokenizer
+
+        tok = AutoTokenizer.from_pretrained(folder)
+    except Exception:
+        return None
+    _tokenizers[folder] = tok
+    return tok
 
 
 class TokenCounter:
@@ -2262,6 +2292,242 @@ class PromptWizard:
                 t2i._generate()
 
 
+def read_seed(path):
+    """Seed enregistré dans les métadonnées d'une image Emaki (PNG), ou None."""
+    try:
+        with Image.open(path) as im:
+            value = im.info.get("seed")
+        return int(str(value).strip()) if value not in (None, "") else None
+    except Exception:
+        return None
+
+
+class PromptAnalysisDialog(tk.Toplevel):
+    """Comment l'encodeur lit le prompt : tokens dans l'ordre de lecture, éléments, avertissements.
+    `before_generate` : boutons « Générer » / « Modifier le prompt » ; result = True pour générer."""
+
+    def __init__(self, parent, analysis, encoder="T5 (Chroma)", before_generate=False, ask_var=None):
+        super().__init__(parent)
+        self.title("Lecture du prompt")
+        self.configure(bg=CARD)
+        self.transient(parent.winfo_toplevel())
+        self.result = False
+        a = analysis
+        body = ttk.Frame(self, padding=18, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=f"Comment l'encodeur {encoder} lit ce prompt", style="CardTitle.TLabel").pack(anchor="w")
+        read = ("lu par morceaux de 75 tokens" if a["chunk"] else
+                "lu d'un bloc, dans cet ordre : chaque mot est compris en fonction de tout le reste")
+        ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=820,
+                  text=f"{a['total']} tokens · {len(a['words'])} mots · {len(a['segments'])} éléments — {read}."
+                  ).pack(anchor="w", pady=(4, 10))
+        colors = {"danger": DANGER, "warning": WARNING, "info": MUTED, "ok": SUCCESS}
+        icons = {"danger": "✗", "warning": "⚠", "info": "ℹ", "ok": "✓"}
+        for level, message in a["warnings"]:
+            line = ttk.Frame(body, style="Inner.TFrame")
+            line.pack(fill="x", pady=2)
+            ttk.Label(line, text=icons[level], foreground=colors[level], style="Inner.TLabel", width=2).pack(
+                side="left", anchor="n")
+            ttk.Label(line, text=message, style="Inner.TLabel", justify="left", wraplength=780).pack(
+                side="left", anchor="w")
+
+        ttk.Label(body, text="Tokens, dans l'ordre de lecture (survolez pour le détail)", style="Muted.TLabel"
+                  ).pack(anchor="w", pady=(14, 4))
+        prompt = a.get("prompt", "")
+        view = tk.Text(body, height=min(12, max(3, len(prompt) // 85 + 2)), width=96, wrap="word",
+                       font=prompt_font(), relief="flat", bg=SOFT_BG, fg=TEXT, padx=10, pady=8,
+                       highlightthickness=1, highlightbackground=BORDER, cursor="arrow")
+        view.pack(fill="x")
+        view.insert("1.0", prompt)
+        # tokens voisins sur deux fonds différents : un mot découpé en plusieurs tokens se voit
+        view.tag_configure("even", background=blend(SOFT_BG, ACCENT, 0.30))
+        view.tag_configure("odd", background=blend(SOFT_BG, WARNING, 0.28))
+        view.tag_configure("unknown", background=DANGER, foreground="white")
+        view.tag_configure("beyond", foreground=DISABLED_FG)
+        self.detail = ttk.Label(body, text=" ", style="Muted.TLabel")
+        self.detail.pack(anchor="w", pady=(4, 0))
+        for tok in a["tokens"]:
+            if tok["end"] <= tok["start"]:
+                continue
+            start, end = f"1.0 + {tok['start']} chars", f"1.0 + {tok['end']} chars"
+            tag = f"t{tok['index']}"
+            view.tag_add(tag, start, end)
+            view.tag_add("unknown" if tok["unknown"] else ("even" if tok["index"] % 2 == 0 else "odd"), start, end)
+            if tok["beyond"]:
+                view.tag_add("beyond", start, end)
+            info = (f"token {tok['index'] + 1} : « {tok['piece']} »" + (" — caractère inconnu, ignoré"
+                                                                         if tok["unknown"] else "")
+                    + (" — au-delà de 512" if tok["beyond"] else ""))
+            view.tag_bind(tag, "<Enter>", lambda e, t=info: self.detail.configure(text=t))
+        view.tag_raise("unknown")
+        view.configure(state="disabled")
+
+        ttk.Label(body, text="Éléments, dans l'ordre (le début et les éléments clairs pèsent le plus)",
+                  style="Muted.TLabel").pack(anchor="w", pady=(12, 4))
+        items = tk.Text(body, height=min(8, max(2, len(a["segments"]))), width=96, wrap="word", relief="flat",
+                        bg=SOFT_BG, fg=TEXT, padx=10, pady=6, highlightthickness=1, highlightbackground=BORDER,
+                        font=("Segoe UI", 10))
+        items.pack(fill="x")
+        for i, seg in enumerate(a["segments"]):
+            toks = seg["tokens"]
+            where = f"tokens {toks[0] + 1}–{toks[-1] + 1}" if toks else "—"
+            items.insert("end", f"{i + 1}. {seg['text']}   ({len(toks)} tokens, {where})\n")
+        items.configure(state="disabled")
+        neg = a["negative_tokens"]
+        if neg:
+            bad = sorted({t["piece"] for t in neg if t["unknown"]})
+            ttk.Label(body, style="Muted.TLabel", text=f"Prompt négatif : {len(neg) + 1} tokens"
+                      + (" — caractères inconnus ignorés" if bad else "")).pack(anchor="w", pady=(10, 0))
+
+        bottom = ttk.Frame(body, style="Inner.TFrame")
+        bottom.pack(fill="x", pady=(16, 0))
+        if ask_var is not None:
+            ttk.Checkbutton(bottom, text="Afficher avant chaque génération", variable=ask_var).pack(side="left")
+        if before_generate:
+            go = ttk.Button(bottom, text="Générer", style="Accent.TButton", command=self._go)
+            go.pack(side="right")
+            ttk.Button(bottom, text="Modifier le prompt", command=self.destroy).pack(side="right", padx=(0, 8))
+            self.bind("<Return>", lambda e: self._go())
+            go.focus_set()
+        else:
+            ttk.Button(bottom, text="Fermer", style="Accent.TButton", command=self.destroy).pack(side="right")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.update_idletasks()
+        x = max(0, (self.winfo_screenwidth() - self.winfo_width()) // 2)
+        y = max(0, (self.winfo_screenheight() - self.winfo_height()) // 3)
+        self.geometry(f"+{x}+{y}")
+        self.grab_set()
+        self.wait_window()
+
+    def _go(self):
+        self.result = True
+        self.destroy()
+
+
+class InfluenceWindow(tk.Toplevel):
+    """Carte d'influence des mots d'une image générée : part de l'attention portée à chaque mot ou élément du
+    prompt, et zones de l'image concernées."""
+
+    SIZE = 680
+
+    def __init__(self, parent, image, image_path, analysis, maps):
+        super().__init__(parent)
+        self.title(f"Influence des mots — {Path(image_path).name}")
+        self.configure(bg=CARD)
+        self.image, self.image_path, self.analysis, self.maps = image, image_path, analysis, maps
+        self.display = image.copy()
+        self.display.thumbnail((self.SIZE, self.SIZE), Image.Resampling.LANCZOS)
+        body = ttk.Frame(self, padding=16, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body, style="Inner.TFrame")
+        left.pack(side="left", fill="y")
+        self.picture = ttk.Label(left, style="Inner.TLabel")
+        self.picture.pack()
+        self.caption = ttk.Label(left, text="", style="Muted.TLabel", wraplength=self.SIZE, justify="left")
+        self.caption.pack(anchor="w", pady=(8, 0))
+        right = ttk.Frame(body, style="Inner.TFrame", padding=(16, 0, 0, 0))
+        right.pack(side="left", fill="both", expand=True)
+        ttk.Label(right, text="Influence sur l'image", style="CardTitle.TLabel").pack(anchor="w")
+        modes = ttk.Frame(right, style="Inner.TFrame")
+        modes.pack(fill="x", pady=(6, 6))
+        self.mode = tk.StringVar(value="segments")
+        self.sort_var = tk.BooleanVar(value=False)
+        for value, label in (("segments", "Par élément"), ("words", "Par mot")):
+            ttk.Radiobutton(modes, text=label, value=value, variable=self.mode, command=self._fill).pack(
+                side="left", padx=(0, 12))
+        ttk.Checkbutton(modes, text="Trier par influence", variable=self.sort_var, command=self._fill).pack(
+            side="left")
+        table = ttk.Frame(right, style="Inner.TFrame")
+        table.pack(fill="both", expand=True)
+        style = ttk.Style(self)
+        style.configure("Influence.Treeview", background=SOFT_BG, fieldbackground=SOFT_BG, foreground=TEXT,
+                        rowheight=26, borderwidth=0, font=("Segoe UI", 10))
+        style.map("Influence.Treeview", background=[("selected", ACCENT_SOFT)], foreground=[("selected", TEXT)])
+        style.configure("Influence.Treeview.Heading", background=CARD, foreground=MUTED, relief="flat",
+                        font=("Segoe UI Semibold", 10))
+        self.tree = ttk.Treeview(table, columns=("n", "text", "share", "bar"), show="headings", selectmode="browse",
+                                 height=18, style="Influence.Treeview")
+        for col, title, width, anchor in (("n", "#", 40, "e"), ("text", "Élément", 300, "w"),
+                                          ("share", "Part", 64, "e"), ("bar", "", 150, "w")):
+            self.tree.heading(col, text=title)
+            self.tree.column(col, width=width, anchor=anchor, stretch=col == "text")
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="left", fill="y")
+        self.tree.tag_configure("weak", foreground=MUTED)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._show())
+        ttk.Label(right, style="Muted.TLabel", wraplength=470, justify="left",
+                  text="Part : attention que les zones de l'image ont portée à chaque mot quand elles consultaient "
+                       "le texte (moyenne des steps et des blocs du modèle). En gris : moins d'un tiers de la part "
+                       "moyenne, le mot a peu guidé l'image. C'est une indication, pas une preuve : un mot peu "
+                       "regardé peut quand même agir sur le style.").pack(anchor="w", pady=(8, 0))
+        line = ttk.Frame(right, style="Inner.TFrame")
+        line.pack(fill="x", pady=(10, 0))
+        self.save_btn = ttk.Button(line, text="💾 Enregistrer cette carte", command=self._save, state="disabled")
+        self.save_btn.pack(side="left")
+        ttk.Button(line, text="Fermer", command=self.destroy).pack(side="right")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.groups = self.group_maps = None
+        self._fill()
+
+    def _fill(self):
+        groups = self.analysis[self.mode.get()]
+        n = self.maps.shape[0]
+        keep = [i for i, g in enumerate(groups) if any(t < n for t in g["tokens"])]
+        self.groups = [groups[i] for i in keep]
+        self.group_maps = prompt_analysis.group_maps(self.maps, self.groups)
+        share = prompt_analysis.shares(self.group_maps)
+        self.share = share
+        self.tree.heading("text", text="Élément" if self.mode.get() == "segments" else "Mot")
+        self.tree.delete(*self.tree.get_children())
+        self.tree.insert("", "end", iid="all", values=("", "Image seule", "", ""))
+        order = sorted(range(len(self.groups)), key=lambda i: -share[i]) if self.sort_var.get() else \
+            range(len(self.groups))
+        top = max(share) if len(share) else 1
+        mean = (100 / len(share)) if len(share) else 0
+        for i in order:
+            bar = "█" * max(1, round(share[i] / top * 14)) if top else ""
+            weak = share[i] < mean / 3
+            self.tree.insert("", "end", iid=str(i), values=(i + 1, self.groups[i]["text"], f"{share[i]:.1f} %", bar),
+                             tags=("weak",) if weak else ())
+        self.tree.selection_set("all")
+        self._show()
+
+    def _current(self):
+        sel = self.tree.selection()
+        return None if not sel or sel[0] == "all" else int(sel[0])
+
+    def _render(self, i, image):
+        return image if i is None else prompt_analysis.overlay(image, self.group_maps[i])
+
+    def _show(self):
+        i = self._current()
+        shown = self._render(i, self.display)
+        self.photo = ImageTk.PhotoImage(shown)
+        self.picture.configure(image=self.photo)
+        self.save_btn.configure(state="disabled" if i is None else "normal")
+        if i is None:
+            self.caption.configure(text="Choisissez un élément ou un mot : les zones de l'image qui l'ont le plus "
+                                        "consulté s'allument.")
+        else:
+            self.caption.configure(text=f"« {self.groups[i]['text']} » : {self.share[i]:.1f} % de l'attention "
+                                        "portée au prompt. Clair = zone qui a beaucoup regardé ce texte.")
+
+    def _save(self):
+        i = self._current()
+        if i is None:
+            return
+        name = re.sub(r"[^\w-]+", "_", self.groups[i]["text"])[:40].strip("_") or "element"
+        out = Path(self.image_path).with_name(f"{Path(self.image_path).stem}_influence_{name}.png")
+        try:
+            self._render(i, self.image).save(out)
+        except OSError as e:
+            messagebox.showerror("Influence des mots", f"Enregistrement impossible :\n{e}", parent=self)
+            return
+        self.caption.configure(text=f"Carte enregistrée : {out.name}")
+
+
 class T2ITab(ttk.Frame):
     """Onglet Texte → Image (Chroma)."""
 
@@ -2300,6 +2566,10 @@ class T2ITab(ttk.Frame):
         self.prompt.pack(fill="x")
         self.token_counter = TokenCounter(self.prompt, body,
                                           lambda: Path(self.base_dir.get().strip() or CHROMA_BASE) / "tokenizer")
+        read = ttk.Button(body, text="🔍  Comment le modèle lit ce prompt…", command=self._analyze_prompt)
+        read.pack(fill="x", pady=(6, 0))
+        Tooltip(read, lambda: "Tokens dans l'ordre de lecture, éléments, caractères ignorés, syntaxe de poids non "
+                              "comprise, prompt en français… avant de générer.")
         self._build_prompt_tools(body)
         ttk.Button(body, text="Envoyer ce prompt vers ⑤ Image → Vidéo  →",
                    command=self._send_prompt_only).pack(fill="x", pady=(8, 0))
@@ -2345,6 +2615,11 @@ class T2ITab(ttk.Frame):
         self.seed_entry.pack(side="left", fill="x", expand=True)
         ttk.Checkbutton(seed, text="Aléatoire", variable=self.random_seed, command=self._toggle_seed).pack(
             side="left", padx=(12, 0))
+        take = ttk.Button(seed, text="↧ Seed de l'image", command=self._take_image_seed)
+        take.pack(side="left", padx=(8, 0))
+        Tooltip(take, lambda: "Reprend le seed de l'image affichée (générée ou ouverte : il est lu dans ses "
+                              "métadonnées), décoche « Aléatoire » et le copie dans le presse-papiers. Avec le même "
+                              "prompt et les mêmes réglages, on retrouve la même image.")
         sage_ok = sage_available()
         sage = ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
                                text="SageAttention : attention plus rapide" if sage_ok
@@ -2364,6 +2639,20 @@ class T2ITab(ttk.Frame):
         preview = ttk.Combobox(body, textvariable=self.preview_var, values=PREVIEW_MODES, state="readonly")
         preview.grid(row=16, column=0, columnspan=4, sticky="ew")
         self.chroma_widgets.append(preview)
+        self.analyze_var = tk.BooleanVar(value=False)
+        self.influence_var = tk.BooleanVar(value=False)
+        analyze = ttk.Checkbutton(body, variable=self.analyze_var,
+                                  text="Lecture du prompt : l'afficher avant chaque génération")
+        analyze.grid(row=17, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        Tooltip(analyze, lambda: "Avant de générer, une fenêtre montre comment l'encodeur lit le prompt (tokens, "
+                                 "ordre, mots ignorés) : « Générer » pour continuer, « Modifier le prompt » sinon.")
+        influence = ttk.Checkbutton(body, variable=self.influence_var,
+                                    text="Carte d'influence des mots (mesurée pendant la génération)")
+        influence.grid(row=18, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        Tooltip(influence, lambda: "Mesure, pendant la génération, à quels mots du prompt chaque zone de l'image a "
+                                   "porté attention. Ensuite : « 🔍 Influence des mots » sous l'image. Un peu plus "
+                                   "lent et un peu plus de mémoire GPU.")
+        self.chroma_widgets.append(influence)
         preview.tooltip_detail = lambda: (
             "Rapide : image approchée, floue, sans coût notable.\nNet : chaque step décodé par le VAE comme "
             "l'image finale (en demi-taille au-delà de 900 px : ≈ 0,1 à 0,3 s de plus par step).")
@@ -2445,6 +2734,13 @@ class T2ITab(ttk.Frame):
         self.step_scale.pack(side="left", fill="x", expand=True, padx=10)
         self.step_label = ttk.Label(self.steps_box, text="", style="Muted.TLabel", width=24)
         self.step_label.pack(side="left")
+        # Influence des mots de la dernière génération (option « Carte d'influence »)
+        self.influence = self.pending_influence = None
+        self.influence_box = ttk.Frame(body, style="Inner.TFrame")
+        ttk.Button(self.influence_box, text="🔍  Influence des mots sur cette image…", style="Accent.TButton",
+                   command=self._open_influence).pack(side="left")
+        ttk.Label(self.influence_box, text="quels mots du prompt ont guidé quelles zones", style="Muted.TLabel"
+                  ).pack(side="left", padx=10)
         self.viewer = ImageViewer(body, self.PLACEHOLDER)
         self.viewer.full_image = self._full_resolution
         self.viewer.pack(fill="both", expand=True)
@@ -2491,7 +2787,21 @@ class T2ITab(ttk.Frame):
 
     # ------------------------------------------------------------- actions
     def _toggle_seed(self):
+        if not self.random_seed.get() and getattr(self, "shown_seed", None) is not None:
+            self.seed_var.set(str(self.shown_seed))   # « Aléatoire » décoché : on garde le seed de l'image affichée
         self.seed_entry.configure(state="disabled" if self.random_seed.get() else "normal")
+
+    def _take_image_seed(self):
+        seed = getattr(self, "shown_seed", None)
+        if seed is None:
+            messagebox.showinfo("Seed", "L'image affichée n'a pas de seed enregistré (image extérieure ou "
+                                        "aucune image).")
+            return
+        self.random_seed.set(False)
+        self.seed_var.set(str(seed))
+        self._toggle_seed()
+        self.clipboard_clear()
+        self.clipboard_append(str(seed))
 
     def _apply_format(self):
         size = T2I_FORMATS.get(self.format_var.get())
@@ -2577,11 +2887,19 @@ class T2ITab(ttk.Frame):
             return
         self.last_image = str(path)
         self.base_image = image
+        self.shown_seed = read_seed(path)
+        if self.shown_seed is not None and self.random_seed.get():
+            self.seed_var.set(str(self.shown_seed))   # affiché (champ grisé) : décocher « Aléatoire » le garde
         self.preview_base = image.copy()
         self.preview_base.thumbnail((1280, 1280), Image.Resampling.LANCZOS)  # aperçu des retouches rapide
         self._reset_retouch(update=False)
         self.viewer.show(image)
-        self.image_name.configure(text=f"{Path(path).name} · {image.width}×{image.height}")
+        seed_text = f" · seed {self.shown_seed}" if self.shown_seed is not None else ""
+        self.image_name.configure(text=f"{Path(path).name} · {image.width}×{image.height}{seed_text}")
+        if self.influence and self.influence["path"] == str(path):
+            self.influence_box.pack(side="bottom", fill="x", pady=(10, 0), before=self.viewer)
+        else:
+            self.influence_box.pack_forget()
         for button in (self.send_btn, self.to_i2i_btn):
             button.configure(state="normal")
 
@@ -2745,6 +3063,7 @@ class T2ITab(ttk.Frame):
             apg=bool(self.apg_var.get()),
             preview=self.preview_var.get() != PREVIEW_MODES[0],
             preview_full=self.preview_var.get() == PREVIEW_MODES[2],
+            influence=bool(self.influence_var.get()) and self._influence_available(),
             seed=seed,
         )
 
@@ -2762,7 +3081,10 @@ class T2ITab(ttk.Frame):
         except (ValueError, tk.TclError) as e:
             messagebox.showwarning("Paramètres", str(e))
             return
+        if self.analyze_var.get() and not self._analyze_prompt(before_generate=True):
+            return
         self.app._save_state()
+        self.pending_influence = None
         self.cancel_event.clear()
         self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
         self.panel.start(settings)
@@ -2801,9 +3123,15 @@ class T2ITab(ttk.Frame):
                     self.panel.set_progress(*payload)
                 elif kind == "status" and payload.get("type") == "preview":
                     self._show_step_preview(payload)
+                elif kind == "status" and payload.get("type") == "influence":
+                    self.pending_influence = payload
                 elif kind == "status":
                     self.panel.on_event(payload)
                 elif kind == "done":
+                    if self.pending_influence is not None:
+                        self.influence = dict(path=str(payload), prompt=self.pending_influence["prompt"],
+                                              maps=self.pending_influence["maps"])
+                        self.pending_influence = None
                     self._show_image(payload)
                     self._finish(True, "Terminé")
                     self._offer_step_review()
@@ -2821,6 +3149,55 @@ class T2ITab(ttk.Frame):
             self.cancel_event.set()
             self.generate_btn.configure(state="disabled", text="Annulation…")
             self.panel.show_cancelling()
+
+    # --------------------------------------------------------- lecture du prompt et influence des mots
+    def _encoder_info(self):
+        """(dossier du tokenizer, nom de l'encodeur, taille des morceaux CLIP ou None)."""
+        folder = self.token_counter.tokenizer_dir()
+        if self.token_counter.chunked():
+            return folder, "CLIP (SDXL)", sdxl_i2i.CHUNK
+        return folder, "T5 (Chroma)", None
+
+    def _influence_available(self):
+        return True
+
+    def _analyze_prompt(self, before_generate=False):
+        """Fenêtre de lecture du prompt. Avant une génération, renvoie True pour générer."""
+        prompt = self.prompt.get("1.0", "end").strip()
+        if not prompt:
+            if not before_generate:
+                messagebox.showinfo("Lecture du prompt", "Le prompt est vide.")
+            return False
+        folder, encoder, chunk = self._encoder_info()
+        tokenizer = load_tokenizer(folder)
+        if tokenizer is None:
+            if before_generate:
+                return True   # sans tokenizer, on ne bloque pas la génération
+            messagebox.showwarning("Lecture du prompt", f"Tokenizer introuvable :\n{folder}")
+            return False
+        try:
+            cfg = float(self.cfg_var.get()) != 1.0
+        except (ValueError, tk.TclError):
+            cfg = True
+        analysis = prompt_analysis.analyze(tokenizer, prompt, self.negative.get("1.0", "end").strip(), cfg=cfg,
+                                           chunk=chunk)
+        analysis["prompt"] = prompt
+        dialog = PromptAnalysisDialog(self, analysis, encoder, before_generate=before_generate,
+                                      ask_var=self.analyze_var)
+        return dialog.result
+
+    def _open_influence(self):
+        data = self.influence
+        if not data or not Path(data["path"]).is_file():
+            return
+        folder, _, _ = self._encoder_info()
+        tokenizer = load_tokenizer(folder)
+        if tokenizer is None:
+            messagebox.showwarning("Influence des mots", f"Tokenizer introuvable :\n{folder}")
+            return
+        analysis = prompt_analysis.analyze(tokenizer, data["prompt"])
+        image = ImageOps.exif_transpose(Image.open(data["path"])).convert("RGB")
+        InfluenceWindow(self, image, data["path"], analysis, data["maps"])
 
     def _show_step_preview(self, event):
         """Image en cours de formation ; l'image finale la remplace à la fin. Gardée pour « Revoir les steps »."""
@@ -2865,7 +3242,7 @@ class T2ITab(ttk.Frame):
                 "scheduler": self.scheduler_var, "sampler": self.sampler_var, "seed": self.seed_var,
                 "random_seed": self.random_seed,
                 "sage_attention": self.sage_var, "apg": self.apg_var, "send_prompt": self.send_prompt_var,
-                "preview": self.preview_var,
+                "preview": self.preview_var, "analyze_prompt": self.analyze_var, "influence": self.influence_var,
                 "transformer": self.transformer, "text_encoder": self.text_encoder, "vae": self.vae,
                 "base_dir": self.base_dir, "output_dir": self.output_dir}
 
@@ -2947,6 +3324,11 @@ class I2ITab(T2ITab):
         self.mask_image = None   # retouche par zone : PIL « L » à la taille de l'image de départ
         self.mask_path = None
         self.mask_feather = 16
+        self.mask_is_background = False   # masque issu du détourage : il couvre le fond, le sujet est hors masque
+        self.result_jobs = {}              # résultat -> départ, masque, fondu, force (export pleine résolution)
+        self._pending_job = None
+        self._view_before = None           # ce qui était affiché avant la génération (rétabli si annulée)
+        self._tool_busy = False
         super().__init__(master, app)
 
     # ------------------------------------------------------------------ UI
@@ -2973,6 +3355,7 @@ class I2ITab(T2ITab):
         Tooltip(self.clear_mask_btn, lambda: "Retirer le masque (retour à la transformation de toute l'image)")
         self.mask_info = ttk.Label(body, text="", style="Muted.TLabel")
         self.mask_info.pack(fill="x", pady=(4, 0))
+        self._build_cutout_tools(body)
         again = ttk.Button(body, text="↳  Repartir du dernier résultat", command=self._use_result_as_source)
         again.pack(fill="x", pady=(6, 0))
         Tooltip(again, lambda: "Le dernier résultat (retouche de couleurs comprise) devient l'image de départ : "
@@ -3093,6 +3476,9 @@ class I2ITab(T2ITab):
         self.negative.delete("1.0", "end")
         self.negative.insert("1.0", sdxl_i2i.DEFAULT_NEGATIVE)
 
+    def _influence_available(self):
+        return not self._is_sdxl()
+
     def _check_models(self):
         super()._check_models()
         sdxl = self._is_sdxl()
@@ -3178,6 +3564,448 @@ class I2ITab(T2ITab):
                         command=self._toggle_compare).pack(side="right", padx=(0, 10))
 
 
+    def _build_cutout_tools(self, body):
+        """Détourage automatique, collage depuis une autre photo, exports en pleine résolution."""
+        line = ttk.Frame(body, style="Inner.TFrame")
+        line.pack(fill="x", pady=(8, 0))
+        cut = ttk.Button(line, text="✂ Détourer le sujet", command=self._detect_subject)
+        cut.pack(side="left", fill="x", expand=True)
+        Tooltip(cut, lambda: "Sélection automatique du sujet (BiRefNet ou ISNet, en local). Le fond devient la zone "
+                             "masquée : à corriger au pinceau, puis prompt de fond (ex. « deep black seamless "
+                             "studio backdrop ») et force 1,0 pour remplacer le fond. Ou « Exporter détouré » pour "
+                             "un PNG transparent en pleine résolution.")
+        paste = ttk.Button(line, text="⧉ Portion d'une autre photo…", command=self._paste_from_photo)
+        paste.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        Tooltip(paste, lambda: "Remplacer une portion de la personne (torse, bras, jambe…) par la même portion prise "
+                               "sur une autre photo : peindre la portion à remplacer ici, puis la portion à prendre "
+                               "sur la photo source ; Emaki cale automatiquement la source sur la destination "
+                               "(position, rotation, largeur et hauteur, contour), ajustable avant validation. "
+                               "Lumière : complète pour la peau, relative pour un vêtement ; « Garder la forme » "
+                               "pour un vêtement. Rien peint sur la destination : placement libre. Montage en "
+                               "pleine résolution, jonction masquée, force 0,42 pour l'harmonisation.")
+        line2 = ttk.Frame(body, style="Inner.TFrame")
+        line2.pack(fill="x", pady=(6, 0))
+        export = ttk.Button(line2, text="⤓ Exporter détouré…", command=self._export_cutout)
+        export.pack(side="left", fill="x", expand=True)
+        Tooltip(export, lambda: "Image de départ détourée selon le masque, à sa résolution d'origine : PNG "
+                                "transparent, ou fond noir, blanc, gris ou couleur au choix.")
+        full = ttk.Button(line2, text="⤢ Résultat pleine résolution…", command=self._export_full_res)
+        full.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        Tooltip(full, lambda: "Recompose le dernier résultat à la taille de l'image de départ (ex. photo Fuji de "
+                              "40 Mpx) : hors masque, pixels d'origine ; dans la zone, résultat agrandi avec le "
+                              "détail fin de la photo quand la force est basse.")
+        ref = ttk.Button(body, text="🧍 Partir d'une référence…", command=self._from_reference)
+        ref.pack(fill="x", pady=(6, 0))
+        Tooltip(ref, lambda: "Créer un nouveau personnage en gardant de la photo de référence ce que vous cochez : "
+                             "la pose (toujours), la tenue (au pixel près ou réinterprétée), les cheveux, le "
+                             "visage, le décor, la lumière. Image de départ, masque, force et prompt sont préparés "
+                             "automatiquement ; il reste à décrire le nouveau personnage.")
+        self.seg_model_var = tk.StringVar(value="")
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Label(row, text="Modèle de détourage", style="Muted.TLabel").pack(side="left")
+        ttk.Button(row, text="…", width=3, command=self._browse_seg_model).pack(side="right")
+        self.seg_entry = ttk.Entry(row, textvariable=self.seg_model_var)
+        self.seg_entry.pack(side="right", fill="x", expand=True, padx=(8, 6))
+        self.tool_info = ttk.Label(body, text="", style="Muted.TLabel", justify="left",
+                                   wraplength=SIDEBAR_WIDTH - 60)
+        self.tool_info.pack(fill="x", pady=(4, 0))
+        self.seg_model_var.trace_add("write", lambda *a: self._update_seg_status())
+        self._update_seg_status()
+
+    # --- détourage et collage ---
+    def _seg_model(self, quiet=False):
+        """Modèle de segmentation : celui indiqué, sinon le premier BiRefNet / ISNet trouvé dans les dossiers de
+        modèles (ex. C:\\ai_models ou un sous-dossier segmentation / rembg)."""
+        path = self.seg_model_var.get().strip()
+        if path and Path(path).is_file():
+            return path
+        found = detourage.find_seg_model(find_models_dirs(self.app.t2i.transformer.get()))
+        if found:
+            self.seg_model_var.set(found)
+            return found
+        if not quiet:
+            messagebox.showinfo(
+                "Détourage", "Aucun modèle de détourage trouvé.\n\nTéléchargez l'un de ces fichiers (une seule fois) "
+                "et placez-le dans votre dossier de modèles (ex. C:\\ai_models\\segmentation), ou indiquez-le avec "
+                "« … » :\n\n• BiRefNet (meilleurs contours, ~900 Mo) :\n  BiRefNet-general-epoch_244.onnx\n"
+                "• ISNet (plus léger, ~170 Mo) :\n  isnet-general-use.onnx\n\nTous deux sur "
+                "github.com/danielgatis/rembg, page « Releases », version v0.0.0.")
+        return None
+
+    def _browse_seg_model(self):
+        path = filedialog.askopenfilename(title="Modèle de détourage (.onnx)",
+                                          filetypes=[("ONNX", "*.onnx"), ("Tous les fichiers", "*.*")])
+        if path:
+            self.seg_model_var.set(path)
+
+    def _update_seg_status(self):
+        if self._tool_busy:
+            return
+        path = self.seg_model_var.get().strip()
+        if path and Path(path).is_file():
+            self.tool_info.configure(text=f"Détourage : {Path(path).name} ({detourage.model_kind(path)})",
+                                     foreground="")
+        elif path:
+            self.tool_info.configure(text="Détourage : fichier introuvable", foreground=DANGER)
+        else:
+            self.tool_info.configure(text="Détourage : modèle cherché au premier usage", foreground="")
+
+    def _background(self, title, work, done):
+        """Tâche longue (segmentation, montage, export) dans un fil séparé ; done(résultat) dans l'interface."""
+        if self._tool_busy:
+            messagebox.showinfo(title, "Une opération est déjà en cours.")
+            return
+        if self.app.is_busy():
+            messagebox.showinfo(title, "Une génération est en cours : attendez qu'elle se termine.")
+            return
+        self._tool_busy = True
+        jobs = queue.Queue()
+
+        def run():
+            try:
+                jobs.put(("ok", work(lambda msg: jobs.put(("log", msg)))))
+            except Exception as e:
+                jobs.put(("log", traceback.format_exc()))
+                jobs.put(("error", str(e)))
+
+        self.tool_info.configure(text=f"{title}…", foreground=ACCENT)
+        self.configure(cursor="watch")
+        threading.Thread(target=run, daemon=True).start()
+
+        def poll():
+            try:
+                while True:
+                    kind, payload = jobs.get_nowait()
+                    if kind == "log":
+                        self.panel.write(payload)
+                        self.tool_info.configure(text=payload.splitlines()[-1][:160] if payload else "")
+                        continue
+                    self._tool_busy = False
+                    self.configure(cursor="")
+                    if kind == "ok":
+                        self.tool_info.configure(text=f"{title} : terminé", foreground="")
+                        done(payload)
+                    else:
+                        self.tool_info.configure(text=f"{title} : erreur", foreground=DANGER)
+                        messagebox.showerror(title, payload)
+                    return
+            except queue.Empty:
+                pass
+            self.after(100, poll)
+
+        self.after(100, poll)
+
+    def _open_mask_editor(self, initial, title=None, on_done=None):
+        """Éditeur de masque sur une copie de travail (≤ 2048 px) : rapide même sur une photo de 40 Mpx ; le
+        masque revient à la taille de l'image de départ."""
+        work, factor = detourage.working_copy(self.source_image)
+        start = initial.resize(work.size, Image.Resampling.BILINEAR) if initial is not None else None
+        size = self.source_image.size
+
+        def finished(mask, feather):
+            if mask is not None and factor != 1.0:
+                mask = mask.resize(size, Image.Resampling.BILINEAR)
+            (on_done or self._set_mask)(mask, feather)
+
+        editor = mask_editor.MaskEditor(self, work, start, self.mask_feather, on_done=finished,
+                                        colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG))
+        if title:
+            editor.title(title)
+        return editor
+
+    def _detect_subject(self):
+        if self.source_image is None:
+            messagebox.showinfo("Détourage", "Choisissez d'abord une image de départ.")
+            return
+        model = self._seg_model()
+        if not model:
+            return
+        path = self.source_path
+        self._background("Détourage", lambda log: detourage.detect_subject(path, model, log), self._on_subject)
+
+    def _on_subject(self, subject):
+        def finished(mask, feather):
+            if mask is None:
+                return
+            self._set_mask(mask, feather)
+            self.mask_is_background = True
+            self.denoise_var.set(1.0)   # nouveau fond : redessiné entièrement
+            self._on_denoise()
+            self._update_mask_info()
+
+        self._open_mask_editor(ImageOps.invert(subject),
+                               "Détourage — en rouge, le fond qui sera remplacé : corrigez au pinceau, puis Valider",
+                               on_done=finished)
+
+    def _export_cutout(self):
+        if self.source_image is None:
+            messagebox.showinfo("Exporter détouré", "Choisissez d'abord une image de départ.")
+            return
+        if self.mask_image is None:
+            messagebox.showinfo("Exporter détouré", "Détourez d'abord le sujet (✂) ou peignez un masque.")
+            return
+        choice = CutoutDialog(self, keep_unmasked=self.mask_is_background).result
+        if not choice:
+            return
+        subject = ImageOps.invert(self.mask_image) if choice["keep_unmasked"] else self.mask_image
+        ext = ".png" if choice["background"] is None else ".jpg"
+        out = filedialog.asksaveasfilename(
+            title="Exporter détouré", defaultextension=ext,
+            initialdir=Path(self.output_dir.get().strip() or IMAGES_DIR),
+            initialfile=f"{Path(self.source_path).stem}_detoure{ext}",
+            filetypes=[("PNG", "*.png"), ("TIFF", "*.tif"), ("JPEG", "*.jpg")])
+        if not out:
+            return
+        source = self.source_path
+        self._background("Export détouré",
+                         lambda log: detourage.export_cutout(source, subject, out, choice["background"]),
+                         lambda path: messagebox.showinfo("Exporter détouré", f"Image enregistrée :\n{path}"))
+
+    def _paste_from_photo(self):
+        """1. portion à remplacer sur l'image de départ (destination) ; 2. photo source et portion à prendre ;
+        3. calage automatique de la source sur la destination ; 4. réglage fin ; 5. montage pleine résolution."""
+        if self.source_image is None:
+            messagebox.showinfo("Portion d'une autre photo", "Choisissez d'abord la photo cible comme image de départ.")
+            return
+        target_work, _ = detourage.working_copy(self.source_image)
+        initial = None
+        if self.mask_image is not None and not self.mask_is_background:   # masque déjà peint : repris
+            initial = self.mask_image.resize(target_work.size, Image.Resampling.BILINEAR)
+        editor = mask_editor.MaskEditor(self, target_work, initial, 0,
+                                        colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG),
+                                        on_done=lambda mask, feather: self._choose_source_portion(target_work, mask))
+        editor.title("1/3 Destination — peignez la portion de la personne à REMPLACER (torse, bras…), puis Valider. "
+                     "Rien de peint : placement libre")
+
+    def _choose_source_portion(self, target_work, destination):
+        folder = Path(self.source_path).parent
+        src = filedialog.askopenfilename(title="Photo source (la portion à prendre)", filetypes=IMAGE_TYPES,
+                                         initialdir=folder)
+        if not src:
+            return
+        try:
+            work, _ = detourage.working_copy(detourage.open_rgb(src))
+        except Exception as e:
+            messagebox.showerror("Portion d'une autre photo", f"Impossible d'ouvrir la photo source :\n{e}")
+            return
+
+        def select(initial):
+            editor = mask_editor.MaskEditor(
+                self, work, initial, 0, colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG),
+                on_done=lambda mask, feather: self._fit_portion(src, work, mask, target_work, destination)
+                if mask is not None else None)
+            editor.title("2/3 Source — peignez la portion à PRENDRE (la même partie du corps que sur la destination), "
+                         "puis Valider")
+
+        model = self._seg_model(quiet=True)
+        if model and messagebox.askyesno("Portion d'une autre photo",
+                                         "Partir du détourage automatique de la personne sur la photo source ?\n\n"
+                                         "Vous gommerez ensuite ce qui ne fait pas partie de la portion (tête, "
+                                         "jambes…)."):
+            self._background("Détourage de la source", lambda log: detourage.segment_subject(work, model, log),
+                             select)
+        else:
+            select(None)
+
+    def _fit_portion(self, src, src_work, selection, target_work, destination):
+        if destination is None:   # rien peint sur la destination : placement libre
+            self._paste_place(src, src_work, selection)
+            return
+
+        def work(log):
+            fit = portion_fit.fit_portions(selection, destination, soft=True, log=log)
+            fitted = portion_fit.warp_portion(src_work, selection, 1.0, fit, destination, 1.0, target_work.size)
+            # « Garder la forme » : même calage, sans déformation du contour ni découpe (vêtements)
+            rigid = portion_fit.warp_portion(src_work, selection, 1.0, dict(fit, field=None), destination, 1.0,
+                                             target_work.size, clip=False)
+            return fit, fitted, rigid
+
+        def done(result):
+            fit, *variants = result
+            options = {}
+            for keep_shape, (part, (left, top)) in zip((False, True), variants):
+                options[keep_shape] = (part, dict(cx=left + part.width / 2, cy=top + part.height / 2))
+            part, start = options[False]
+            paste_editor.PasteEditor(
+                self, target_work, part, start=start, outline=destination, shape_options=options,
+                colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG),
+                title=f"3/3 Portion calée automatiquement (superposition {fit['iou_soft'] * 100:.0f} %) — en bleu, la "
+                      "portion à recouvrir : ajustez si besoin, puis Valider",
+                on_done=lambda p: self._fitted_build(src, selection, destination, fit, p) if p else None)
+
+        self._background("Calage de la portion", work, done)
+
+    def _fitted_build(self, src, selection, destination, fit, placement):
+        target = self.source_path
+        out_dir = Path(self.output_dir.get().strip() or IMAGES_DIR) / "montages"
+        self._background("Montage pleine résolution",
+                         lambda log: paste_editor.build_fitted_montage(target, src, selection, destination, fit,
+                                                                       placement, out_dir,
+                                                                       placement.get("harmonize", True), log=log,
+                                                                       light=placement.get("light", "full"),
+                                                                       keep_shape=placement.get("keep_shape", False)),
+                         self._paste_done)
+
+    def _paste_place(self, src, src_work, selection):
+        try:
+            part = paste_editor.cut_out(src_work, selection)
+        except ValueError as e:
+            messagebox.showinfo("Collage", str(e))
+            return
+        target_work, _ = detourage.working_copy(self.source_image)
+        paste_editor.PasteEditor(self, target_work, part, colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG),
+                                 on_done=lambda p: self._paste_build(src, selection, p) if p else None)
+
+    def _paste_build(self, src, selection, placement):
+        target = self.source_path
+        out_dir = Path(self.output_dir.get().strip() or IMAGES_DIR) / "montages"
+        self._background("Montage pleine résolution",
+                         lambda log: paste_editor.build_montage(target, src, selection, placement, out_dir,
+                                                                placement.get("harmonize", True),
+                                                                light=placement.get("light", "relative")),
+                         self._paste_done)
+
+    def _paste_done(self, result):
+        path, seam = result
+        if not self.load_source(path):
+            return
+        self._set_mask(seam, 20)
+        self.mask_is_background = False
+        self.denoise_var.set(0.42)   # harmonisation : lumière, peau et couture refaites, forme gardée
+        self._on_denoise()
+        self._update_mask_info()
+        messagebox.showinfo("Collage", "Montage prêt : il est maintenant l'image de départ, la jonction est masquée "
+                                       "et la force réglée à 0,42.\n\nDécrivez la zone dans le prompt (peau, "
+                                       "lumière de la photo), puis « Transformer l'image ». Force 0,35 : forme "
+                                       "gardée ; 0,5 : raccord plus naturel.")
+
+    # --- partir d'une référence ---
+    def _from_reference(self):
+        path = filedialog.askopenfilename(title="Photo de référence (pose, tenue, décor…)", filetypes=IMAGE_TYPES,
+                                          initialdir=Path(self.source_path).parent if self.source_path else None)
+        if not path:
+            return
+        parsing = reference.find_parsing_model(find_models_dirs(self.app.t2i.transformer.get()))
+        seg = self._seg_model(quiet=True)
+
+        def work(log):
+            work_img, _ = detourage.working_copy(detourage.open_rgb(path))
+            if parsing:
+                groups = reference.groups_from_labels(reference.parse_person(work_img, parsing, log))
+                if seg:   # silhouette plus précise (cheveux, bords) que celle du découpage en zones
+                    groups["person"] = detourage.segment_subject(work_img, seg, log).point(
+                        lambda v: 255 if v > 127 else 0)
+                note = "Zones détectées automatiquement : vérifiez-les (couleurs à gauche), corrigez si besoin."
+            elif seg:
+                groups = reference.groups_from_subject(detourage.segment_subject(work_img, seg, log))
+                note = ("Modèle de vêtements absent : silhouette seule. Pour garder la tenue, les cheveux ou le "
+                        "visage, peignez la zone avec « ✎ Peindre ».")
+            else:
+                groups = reference.groups_from_subject(Image.new("L", work_img.size, 0))
+                note = ("Aucun modèle de découpage : peignez au moins « Personne entière » (et les zones à garder) "
+                        "avec « ✎ Peindre ».")
+            return work_img, groups, note
+
+        def done(result):
+            work_img, groups, note = result
+            ok, vlm_note = reference.vlm_available()
+            reference.ReferenceDialog(self, work_img, groups, f"{note}  ·  Description : {vlm_note}",
+                                      on_done=lambda r: self._reference_prepare(path, r),
+                                      open_editor=self._zone_editor,
+                                      colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG))
+
+        self._background("Analyse de la référence", work, done)
+
+    def _zone_editor(self, parent, image, mask, title, done):
+        editor = mask_editor.MaskEditor(parent, image, mask if mask.getbbox() else None, 0,
+                                        on_done=lambda m, feather: done(m),
+                                        colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG))
+        editor.title(title)
+
+    def _reference_prepare(self, path, choice):
+        out_dir = Path(self.output_dir.get().strip() or IMAGES_DIR) / "references"
+        keep = choice["keep"]
+
+        def work(log):
+            image = detourage.open_rgb(path)
+            log(f"Préparation de l'image de départ ({image.width}×{image.height}) : {reference.summary(keep)}")
+            prepared, mask, denoise = reference.prepare(image, choice["groups"], keep)
+            desc, warn = None, None
+            if choice["describe"]:
+                try:
+                    desc = reference.describe(image, keep, choice["vlm"], log)
+                except Exception as e:   # Ollama absent, modèle sans vision… : le prompt reste à compléter
+                    warn = str(e)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out = out_dir / f"reference_{time.strftime('%Y%m%d-%H%M%S')}.png"
+            prepared.save(out, compress_level=4)
+            return str(out), mask, denoise, reference.compose_prompt(choice["character"], keep, desc), warn
+
+        def done(result):
+            out, mask, denoise, prompt, warn = result
+            if not self.load_source(out):
+                return
+            self.colorize_var.set(False)   # mannequin gris : surtout pas de colorisation de dessin
+            if mask is not None:
+                self._set_mask(mask, 12)
+            else:
+                self._clear_mask()
+            self.mask_is_background = False
+            self.denoise_var.set(denoise)
+            self._on_denoise()
+            self._update_mask_info()
+            self.prompt.delete("1.0", "end")
+            self.prompt.insert("1.0", prompt)
+            messagebox.showinfo(
+                "Partir d'une référence",
+                f"Image de départ préparée — gardé : {reference.summary(keep)}.\nForce {denoise:.2f}"
+                + (", zone redessinée masquée." if mask is not None else ", sans masque.")
+                + "\n\nVérifiez le prompt (nouveau personnage), puis « Transformer l'image »."
+                + (f"\n\nDescription automatique indisponible : {warn}" if warn else ""))
+
+        self._background("Préparation de la référence", work, done)
+
+    def _update_mask_info(self):
+        if self.mask_image is None:
+            return
+        covered = np.asarray(self.mask_image.resize((256, 256))).mean() / 255 * 100
+        what = "fond à remplacer" if self.mask_is_background else "zone redessinée"
+        self.mask_info.configure(text=f"Masque actif : {covered:.0f} % de l'image ({what}), fondu "
+                                      f"{self.mask_feather} px", foreground=ACCENT)
+
+    def _export_full_res(self):
+        if not self.last_image or not Path(self.last_image).is_file():
+            messagebox.showinfo("Pleine résolution", "Aucun résultat pour l'instant.")
+            return
+        job = self.result_jobs.get(str(self.last_image))
+        if job is None:
+            if not self.source_path or not messagebox.askyesno(
+                    "Pleine résolution", "Ce résultat n'a pas été généré dans cette session : utiliser l'image de "
+                                         "départ et le masque actuels pour la recomposition ?"):
+                return
+            job = dict(source=self.source_path, mask=self.mask_image,
+                       feather=self.mask_feather, denoise=float(self.denoise_var.get()))
+        if not Path(job["source"]).is_file():
+            messagebox.showerror("Pleine résolution", f"Image de départ introuvable :\n{job['source']}")
+            return
+        result = self._save_retouch(quiet=True) or self.last_image   # avec la retouche de couleurs éventuelle
+        detail = job["denoise"] <= 0.65
+        out = filedialog.asksaveasfilename(
+            title="Résultat en pleine résolution", defaultextension=".png",
+            initialdir=Path(self.output_dir.get().strip() or IMAGES_DIR),
+            initialfile=f"{Path(self.last_image).stem}_pleine_resolution.png",
+            filetypes=[("PNG", "*.png"), ("TIFF", "*.tif"), ("JPEG", "*.jpg")])
+        if not out:
+            return
+        self._background(
+            "Recomposition pleine résolution",
+            lambda log: detourage.upscale_merge(job["source"], result, out, job["mask"], job["feather"], detail, log),
+            lambda path: messagebox.showinfo(
+                "Pleine résolution", f"Image enregistrée :\n{path}\n\n"
+                + ("Détail fin de la photo conservé dans la zone (force basse)." if detail else
+                   "Force haute : zone redessinée librement, agrandie sans transfert de détail.")))
+
     # ------------------------------------------------------------- actions
     def _update_denoise_label(self):
         value = float(self.denoise_var.get())
@@ -3231,12 +4059,11 @@ class I2ITab(T2ITab):
 
     # --- retouche par zone ---
     def _update_source_thumb(self):
-        thumb = self.source_image
+        thumb = self.source_image.copy()
+        thumb.thumbnail((SIDEBAR_WIDTH - 50, 260), Image.Resampling.LANCZOS)  # avant le masque : photos de 40 Mpx
         if self.mask_image is not None:  # zone masquée en rouge sur la vignette
             red = Image.blend(thumb, Image.new("RGB", thumb.size, (255, 40, 60)), 0.5)
-            thumb = Image.composite(red, thumb, self.mask_image)
-        thumb = thumb.copy()
-        thumb.thumbnail((SIDEBAR_WIDTH - 50, 260), Image.Resampling.LANCZOS)
+            thumb = Image.composite(red, thumb, self.mask_image.resize(thumb.size, Image.Resampling.BILINEAR))
         self._source_photo = ImageTk.PhotoImage(thumb)
         self.source_label.configure(image=self._source_photo, text="")
 
@@ -3244,9 +4071,7 @@ class I2ITab(T2ITab):
         if self.source_image is None:
             messagebox.showinfo("Masque", "Choisissez d'abord une image de départ.")
             return
-        mask_editor.MaskEditor(self, self.source_image, self.mask_image, self.mask_feather,
-                               on_done=lambda mask, feather: self._set_mask(mask, feather),
-                               colors=dict(BG=BG, ACCENT=ACCENT, PLAYER_BG=PLAYER_BG))
+        self._open_mask_editor(self.mask_image)
 
     def _set_mask(self, mask, feather, save=True):
         if mask is None:
@@ -3261,15 +4086,14 @@ class I2ITab(T2ITab):
             mask.save(self.mask_path)
         if first and save and float(self.denoise_var.get()) < 0.95:
             self.denoise_var.set(0.95)  # dans la zone, la force doit être haute (couleurs et formes résistent)
-        covered = np.asarray(mask).mean() / 255 * 100
-        self.mask_info.configure(text=f"Masque actif : {covered:.0f} % de l'image redessinée, fondu {self.mask_feather} px",
-                                 foreground=ACCENT)
         self.clear_mask_btn.configure(state="normal")
+        self._update_mask_info()
         self._update_source_thumb()
         self._update_denoise_label()
 
     def _clear_mask(self, update=True):
         self.mask_image = self.mask_path = None
+        self.mask_is_background = False
         if hasattr(self, "mask_info"):
             self.mask_info.configure(text="")
             self.clear_mask_btn.configure(state="disabled")
@@ -3336,13 +4160,37 @@ class I2ITab(T2ITab):
 
     def _show_image(self, path, quiet=False):
         self.compare_var.set(False)
+        if not quiet and self._pending_job and path:   # résultat de la génération qui vient de finir
+            self.result_jobs[str(path)] = self._pending_job
+            self._pending_job = None
+            for key in list(self.result_jobs)[:-30]:   # 30 derniers résultats gardés
+                del self.result_jobs[key]
         super()._show_image(path, quiet)
+
+    def _finish(self, ok, status):
+        self._pending_job = None
+        before, self._view_before = self._view_before, None
+        if ok is not True and before == "source" and self.source_image is not None:
+            # annulée / erreur : retour à l'image de départ, comme avant la génération
+            self.panel.finish(ok, status)
+            self.generate_btn.configure(state="normal", text=self.GENERATE_TEXT, style="Accent.TButton")
+            self.viewer.show(self.source_image)
+            if self.base_image is not None:
+                self.compare_var.set(True)   # « Voir l'original » : cohérent avec ce qui est affiché
+            return
+        super()._finish(ok, status)
 
     def _extra_settings(self):
         if not self.source_path or not Path(self.source_path).is_file():
             raise ValueError("Choisissez d'abord une image de départ.")
         width, height = self._output_size()
         mask = self.mask_path if self.mask_image is not None and self.mask_path else None
+        detourage.release()   # VRAM du modèle de détourage rendue avant Chroma
+        # vue avant la génération : l'image de départ (rien généré, ou « Voir l'original ») ou un résultat
+        self._view_before = ("source" if self.base_image is None or self.compare_var.get() or not self.last_image
+                             else "result")
+        self._pending_job = dict(source=self.source_path, mask=self.mask_image if mask else None,
+                                 feather=self.mask_feather, denoise=round(float(self.denoise_var.get()), 2))
         return dict(init_image=self.source_path, denoise=round(float(self.denoise_var.get()), 2),
                     width=width, height=height, colorize=bool(self.colorize_var.get()) and not mask,
                     mask=mask, feather=self.mask_feather)
@@ -3353,7 +4201,7 @@ class I2ITab(T2ITab):
         for key in ("format", "width", "height", "text_encoder", "vae", "base_dir", "output_dir"):
             variables.pop(key)  # pas de format ici ; encodeur, VAE et dossiers enregistrés par l'onglet ②
         variables.update(size=self.size_var, denoise=self.denoise_var, same_model=self.same_model,
-                         colorize=self.colorize_var)
+                         colorize=self.colorize_var, seg_model=self.seg_model_var)
         return variables
 
     def get_state(self):
@@ -3361,6 +4209,7 @@ class I2ITab(T2ITab):
         state["source"] = self.source_path
         state["mask"] = self.mask_path if self.mask_image is not None else None
         state["mask_feather"] = self.mask_feather
+        state["mask_is_background"] = self.mask_is_background
         state["strength"] = "bruit-exact"  # sens de « denoise » depuis la correction du calcul de la force
         return state
 
@@ -3373,14 +4222,248 @@ class I2ITab(T2ITab):
         super().set_state(state, hint)
         self._sync_model()
         self._update_denoise_label()
+        self._update_seg_status()
         if state.get("source") and Path(state["source"]).is_file():
             self.load_source(state["source"], quiet=True)
             if state.get("mask") and Path(state["mask"]).is_file():
                 try:
                     self._set_mask(Image.open(state["mask"]).convert("L"), state.get("mask_feather", 16), save=False)
                     self.mask_path = state["mask"]
+                    self.mask_is_background = bool(state.get("mask_is_background"))
+                    self._update_mask_info()
                 except OSError:
                     pass
+
+
+class CutoutDialog(tk.Toplevel):
+    """Choix du fond et du sens du masque pour « Exporter détouré ». result : dict ou None (annulé)."""
+
+    BACKGROUNDS = {"Transparent (PNG)": None, "Noir": (0, 0, 0), "Blanc": (255, 255, 255),
+                   "Gris neutre (18 %)": (119, 119, 119)}
+
+    def __init__(self, parent, keep_unmasked=True):
+        super().__init__(parent)
+        self.title("Exporter détouré")
+        self.configure(bg=BG)
+        self.transient(parent.winfo_toplevel())
+        self.resizable(False, False)
+        self.result = None
+        self.colour = (40, 40, 40)
+        body = ttk.Frame(self, padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Fond de l'image exportée").pack(anchor="w", pady=(0, 6))
+        self.choice = tk.StringVar(value="Transparent (PNG)")
+        for label in list(self.BACKGROUNDS) + ["Couleur au choix…"]:
+            ttk.Radiobutton(body, text=label, value=label, variable=self.choice).pack(anchor="w")
+        self.keep = tk.BooleanVar(value=keep_unmasked)
+        ttk.Checkbutton(body, text="Garder la zone NON masquée (le masque couvre le fond)",
+                        variable=self.keep).pack(anchor="w", pady=(12, 0))
+        ttk.Label(body, text="Décoché : la zone masquée (en rouge) est gardée.", style="Muted.TLabel").pack(
+            anchor="w")
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(16, 0))
+        ttk.Button(buttons, text="Exporter", style="Accent.TButton", command=self._ok).pack(side="right")
+        ttk.Button(buttons, text="Annuler", command=self.destroy).pack(side="right", padx=(0, 8))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+        self.wait_window()
+
+    def _ok(self):
+        label = self.choice.get()
+        if label == "Couleur au choix…":
+            rgb, _ = colorchooser.askcolor(color="#282828", parent=self, title="Couleur du fond")
+            if not rgb:
+                return
+            background = tuple(int(v) for v in rgb)
+        else:
+            background = self.BACKGROUNDS[label]
+        self.result = dict(background=background, keep_unmasked=bool(self.keep.get()))
+        self.destroy()
+
+
+class RegionDialog(tk.Toplevel):
+    """Sélection d'une zone rectangulaire d'une image (glisser pour tracer ; glisser dedans pour déplacer ; coins
+    pour redimensionner). result : (x1, y1, x2, y2) en pixels de l'image d'origine, ou None (annulé)."""
+
+    HANDLE = 6     # demi-taille des poignées de coin (px écran)
+    MIN_SIZE = 32  # taille minimale de la zone (px image)
+
+    def __init__(self, parent, image, box=None, title="Sélectionner une zone", hint=""):
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg=CARD)
+        self.transient(parent.winfo_toplevel())
+        self.result = None
+        self.image = image
+        max_w = int(self.winfo_screenwidth() * 0.85)
+        max_h = int(self.winfo_screenheight() * 0.85) - 130
+        self.scale = min(max_w / image.width, max_h / image.height, 1.0)
+        dw, dh = max(1, round(image.width * self.scale)), max(1, round(image.height * self.scale))
+        self.size = (dw, dh)
+
+        body = ttk.Frame(self, padding=14, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        if hint:
+            ttk.Label(body, text=hint, style="Muted.TLabel", justify="left").pack(anchor="w", pady=(0, 8))
+        self.canvas = tk.Canvas(body, width=dw, height=dh, highlightthickness=0, bg="black", cursor="crosshair")
+        self.canvas.pack()
+        self.photo = ImageTk.PhotoImage(image.resize((dw, dh), Image.Resampling.LANCZOS))
+        self.canvas.create_image(0, 0, image=self.photo, anchor="nw")
+        self.shades = [self.canvas.create_rectangle(0, 0, 0, 0, fill="black", stipple="gray50", width=0,
+                                                    state="hidden") for _ in range(4)]
+        self.frame = self.canvas.create_rectangle(0, 0, 0, 0, outline=ACCENT, width=2, state="hidden")
+        self.handles = [self.canvas.create_rectangle(0, 0, 0, 0, fill=ACCENT, outline="white", state="hidden")
+                        for _ in range(4)]
+        self.rect = None   # zone en coordonnées écran [x1, y1, x2, y2]
+        if box:
+            x1, y1, x2, y2 = box
+            self.rect = [x1 * self.scale, y1 * self.scale, x2 * self.scale, y2 * self.scale]
+
+        bottom = ttk.Frame(body, style="Inner.TFrame")
+        bottom.pack(fill="x", pady=(10, 0))
+        self.info = ttk.Label(bottom, text="", style="Muted.TLabel")
+        self.info.pack(side="left")
+        self.ok_btn = ttk.Button(bottom, text="Utiliser cette zone", style="Accent.TButton", command=self._ok)
+        self.ok_btn.pack(side="right")
+        ttk.Button(bottom, text="Annuler", command=self.destroy).pack(side="right", padx=(0, 8))
+        ttk.Button(bottom, text="Tout effacer", command=self._clear).pack(side="right", padx=(0, 8))
+
+        self.drag = None
+        self.canvas.bind("<ButtonPress-1>", self._press)
+        self.canvas.bind("<B1-Motion>", self._motion)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
+        self.canvas.bind("<Double-Button-1>", lambda e: self._ok())
+        self.canvas.bind("<Motion>", self._hover)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._redraw()
+        self.update_idletasks()
+        x = max(0, (self.winfo_screenwidth() - self.winfo_width()) // 2)
+        y = max(0, (self.winfo_screenheight() - self.winfo_height()) // 3)
+        self.geometry(f"+{x}+{y}")
+        self.grab_set()
+        self.focus_set()
+        self.wait_window()
+
+    # ----------------------------------------------------------- géométrie
+    def _clamp(self, x, y):
+        return min(max(x, 0), self.size[0]), min(max(y, 0), self.size[1])
+
+    def _corners(self):
+        x1, y1, x2, y2 = self.rect
+        return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+    def _hit(self, x, y):
+        """« corner » (n°), « move » ou None selon l'endroit cliqué."""
+        if not self.rect:
+            return None
+        for i, (cx, cy) in enumerate(self._corners()):
+            if abs(x - cx) <= self.HANDLE + 3 and abs(y - cy) <= self.HANDLE + 3:
+                return ("corner", i)
+        x1, y1, x2, y2 = self._normalized()
+        if x1 < x < x2 and y1 < y < y2:
+            return ("move", None)
+        return None
+
+    def _normalized(self):
+        x1, y1, x2, y2 = self.rect
+        return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+    def _box(self):
+        """Zone en pixels de l'image d'origine."""
+        x1, y1, x2, y2 = self._normalized()
+        s, (w, h) = self.scale, self.image.size
+        return (max(0, round(x1 / s)), max(0, round(y1 / s)), min(w, round(x2 / s)), min(h, round(y2 / s)))
+
+    # ---------------------------------------------------------- événements
+    def _hover(self, event):
+        hit = self._hit(event.x, event.y)
+        cursor = "crosshair"
+        if hit and hit[0] == "corner":
+            cursor = "size_nw_se" if hit[1] in (0, 2) else "size_ne_sw"
+        elif hit:
+            cursor = "fleur"
+        try:
+            self.canvas.configure(cursor=cursor)
+        except tk.TclError:   # curseurs propres à Windows absents ailleurs
+            self.canvas.configure(cursor="crosshair" if not hit else "fleur")
+
+    def _press(self, event):
+        x, y = self._clamp(event.x, event.y)
+        hit = self._hit(x, y)
+        if hit and hit[0] == "corner":
+            self.rect = list(self._normalized())
+            self.drag = ("corner", hit[1])
+        elif hit:
+            self.rect = list(self._normalized())
+            self.drag = ("move", (x, y, list(self.rect)))
+        else:
+            self.previous = self.rect          # rendue si ce n'était qu'un simple clic
+            self.rect = [x, y, x, y]
+            self.drag = ("corner", 2)
+        self._redraw()
+
+    def _motion(self, event):
+        if not self.drag or not self.rect:
+            return
+        x, y = self._clamp(event.x, event.y)
+        kind, data = self.drag
+        if kind == "corner":
+            xi, yi = ((0, 1), (2, 1), (2, 3), (0, 3))[data]
+            self.rect[xi], self.rect[yi] = x, y
+        else:
+            x0, y0, start = data
+            w, h = start[2] - start[0], start[3] - start[1]
+            nx = min(max(start[0] + x - x0, 0), self.size[0] - w)
+            ny = min(max(start[1] + y - y0, 0), self.size[1] - h)
+            self.rect = [nx, ny, nx + w, ny + h]
+        self._redraw()
+
+    def _release(self, _event):
+        self.drag = None
+        if self.rect:
+            self.rect = list(self._normalized())
+            if self.rect[2] - self.rect[0] < 4 or self.rect[3] - self.rect[1] < 4:   # simple clic : zone gardée
+                self.rect = getattr(self, "previous", None)
+        self._redraw()
+
+    def _clear(self):
+        self.rect = None
+        self._redraw()
+
+    def _redraw(self):
+        dw, dh = self.size
+        items = self.shades + [self.frame] + self.handles
+        if not self.rect:
+            for item in items:
+                self.canvas.itemconfigure(item, state="hidden")
+            self.info.configure(text="Tracez la zone à la souris.")
+            self.ok_btn.configure(state="disabled")
+            return
+        x1, y1, x2, y2 = self._normalized()
+        for item, coords in zip(self.shades, ((0, 0, dw, y1), (0, y2, dw, dh), (0, y1, x1, y2), (x2, y1, dw, y2))):
+            self.canvas.coords(item, *coords)
+        self.canvas.coords(self.frame, x1, y1, x2, y2)
+        h = self.HANDLE
+        for item, (cx, cy) in zip(self.handles, ((x1, y1), (x2, y1), (x2, y2), (x1, y2))):
+            self.canvas.coords(item, cx - h, cy - h, cx + h, cy + h)
+        for item in items:
+            self.canvas.itemconfigure(item, state="normal")
+        bx1, by1, bx2, by2 = self._box()
+        w, h = bx2 - bx1, by2 - by1
+        small = w < self.MIN_SIZE or h < self.MIN_SIZE
+        self.info.configure(text=f"Zone : {w}×{h} px" + ("  — trop petite" if small else "")
+                                 + "   ·   Entrée ou double-clic : valider")
+        self.ok_btn.configure(state="disabled" if small else "normal")
+
+    def _ok(self):
+        if not self.rect:
+            return
+        x1, y1, x2, y2 = self._box()
+        if x2 - x1 < self.MIN_SIZE or y2 - y1 < self.MIN_SIZE:
+            return
+        self.result = (x1, y1, x2, y2)
+        self.destroy()
 
 
 class FaceSwapTab(ttk.Frame):
@@ -3396,6 +4479,9 @@ class FaceSwapTab(ttk.Frame):
         self.events = queue.Queue()
         self.worker = None
         self.source_path = self.target_path = self.last_image = None
+        # source : photo d'origine, zone choisie (x1, y1, x2, y2) ou None = image entière ; source_path est le
+        # fichier réellement envoyé au moteur (la photo, ou la zone découpée dans un fichier temporaire)
+        self.source_full = self.source_image = self.source_roi = None
         self.target_image = self.result_image = None
         self.faces = []
         self.paned, left, self.swap_btn, canvas, right = split_panes(self, "Remplacer le visage", self._swap)
@@ -3419,9 +4505,22 @@ class FaceSwapTab(ttk.Frame):
         return body, label, info
 
     def _build_sidebar(self, left):
-        _, self.source_label, self.source_info = self._image_card(
+        body, self.source_label, self.source_info = self._image_card(
             left, "Visage à mettre (source)", "Cliquez pour choisir la photo du visage\n\nun visage net, de face",
             self._browse_source)
+        roi = ttk.Frame(body, style="Inner.TFrame")
+        roi.pack(fill="x", pady=(6, 0))
+        roi.columnconfigure((0, 1), weight=1, uniform="roi")
+        self.roi_btn = ttk.Button(roi, text="⬚  Sélectionner une zone…", command=self._select_source_roi,
+                                  state="disabled")
+        self.roi_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        Tooltip(self.roi_btn, lambda: "Encadrer une partie de la photo, qui devient la source : par exemple une "
+                                      "personne dans une photo de groupe (le visage le plus grand de la source est "
+                                      "toujours celui utilisé). Encadrez toute la tête, avec un peu de marge.")
+        self.full_btn = ttk.Button(roi, text="⤺  Image entière", command=lambda: self._set_source_roi(None),
+                                   state="disabled")
+        self.full_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+        Tooltip(self.full_btn, lambda: "Revenir à la photo entière comme source (la zone choisie est oubliée).")
         body, self.target_label, self.target_info = self._image_card(
             left, "Image à modifier (cible)", "Cliquez pour choisir l'image\n\nou reprenez un résultat ci-dessous",
             self._browse_target,
@@ -3547,26 +4646,70 @@ class FaceSwapTab(ttk.Frame):
         except Exception as e:
             messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{e}")
             return None
+        self._show_thumb(label, image)
+        return image
+
+    def _show_thumb(self, label, image):
         thumb = image.copy()
         thumb.thumbnail(self.THUMB, Image.Resampling.LANCZOS)
         photo = ImageTk.PhotoImage(thumb)
         label.configure(image=photo, text="")
         label.image = photo
         label.pack_configure(ipady=0)
-        return image
 
     def _browse_source(self):
         path = filedialog.askopenfilename(title="Photo du visage", filetypes=IMAGE_TYPES,
-                                          initialdir=Path(self.source_path).parent if self.source_path else ROOT)
+                                          initialdir=Path(self.source_full).parent if self.source_full else ROOT)
         if path:
             self.load_source(path)
 
-    def load_source(self, path, quiet=False):
+    def load_source(self, path, quiet=False, roi=None):
         image = self._thumb(self.source_label, path)
         if image is None:
             return
-        self.source_path = str(path)
-        self.source_info.configure(text=f"{Path(path).name} · {image.width}×{image.height}")
+        self.source_full, self.source_image = str(path), image
+        self.roi_btn.configure(state="normal")
+        self._set_source_roi(roi)
+
+    def _select_source_roi(self):
+        if self.source_image is None:
+            return
+        dialog = RegionDialog(self, self.source_image, box=self.source_roi, title="Zone de la photo source",
+                              hint="Encadrez la personne dont le visage sera utilisé : toute la tête, avec un peu "
+                                   "de marge.\nGlisser : tracer · glisser dans la zone : déplacer · coins : "
+                                   "redimensionner")
+        if dialog.result:
+            self._set_source_roi(dialog.result)
+
+    def _set_source_roi(self, box):
+        """Zone de la photo source utilisée comme source (None : image entière). La zone est découpée en pleine
+        résolution dans un fichier temporaire, envoyé au moteur à la place de la photo."""
+        image, name = self.source_image, Path(self.source_full).name
+        if box:
+            x1, y1, x2, y2 = (int(v) for v in box)
+            x1, y1 = max(0, min(x1, image.width - 1)), max(0, min(y1, image.height - 1))
+            x2, y2 = max(x1 + 1, min(x2, image.width)), max(y1 + 1, min(y2, image.height))
+            box = (x1, y1, x2, y2)
+        if not box or box == (0, 0, image.width, image.height):
+            self.source_roi, self.source_path = None, self.source_full
+            self._show_thumb(self.source_label, image)
+            self.source_info.configure(text=f"{name} · {image.width}×{image.height}")
+            self.full_btn.configure(state="disabled")
+            return
+        crop = image.crop(box)
+        folder = Path(tempfile.gettempdir()) / "emaki_faceswap"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            out = folder / f"source_zone_{Path(self.source_full).stem}_{x1}_{y1}_{x2}_{y2}.png"
+            crop.save(out)
+        except OSError as e:
+            messagebox.showerror("Face swap", f"Impossible d'enregistrer la zone :\n{e}")
+            return
+        self.source_roi, self.source_path = box, str(out)
+        self._show_thumb(self.source_label, crop)
+        self.source_info.configure(text=f"Zone {crop.width}×{crop.height} de {name} "
+                                        f"(entière : {image.width}×{image.height})")
+        self.full_btn.configure(state="normal")
 
     def _browse_target(self):
         path = filedialog.askopenfilename(title="Image à modifier", filetypes=IMAGE_TYPES,
@@ -3690,6 +4833,9 @@ class FaceSwapTab(ttk.Frame):
                 elif kind == "error":
                     self.swap_btn.configure(state="normal", text="Remplacer le visage")
                     self.status.configure(text=f"Erreur : {payload}", foreground=DANGER)
+                    if self.source_roi and "source" in payload:
+                        payload += ("\n\nLa source est une zone de la photo : agrandissez-la pour encadrer toute "
+                                    "la tête avec un peu de marge, ou revenez à l'image entière.")
                     messagebox.showerror("Face swap", payload)
         except queue.Empty:
             pass
@@ -3728,7 +4874,8 @@ class FaceSwapTab(ttk.Frame):
 
     def get_state(self):
         state = {key: var.get() for key, var in self._vars().items()}
-        state.update(source=self.source_path, target=self.target_path, last_image=self.last_image)
+        state.update(source=self.source_full, source_roi=list(self.source_roi) if self.source_roi else None,
+                     target=self.target_path, last_image=self.last_image)
         return state
 
     def set_state(self, state):
@@ -3740,7 +4887,8 @@ class FaceSwapTab(ttk.Frame):
                     pass
         self._update_labels()
         if state.get("source") and Path(state["source"]).is_file():
-            self.load_source(state["source"])
+            roi = state.get("source_roi")
+            self.load_source(state["source"], roi=roi if isinstance(roi, list) and len(roi) == 4 else None)
         if state.get("target") and Path(state["target"]).is_file():
             self.load_target(state["target"])
         if state.get("last_image") and Path(state["last_image"]).is_file():

@@ -13,13 +13,26 @@ Pensée pour une machine modeste : **8 Go de VRAM, 32 Go de RAM** (testée sur R
 
 | | Onglet | Rôle | Modèles |
 |---|---|---|---|
-| ① | Constructeur de prompt | Construit un prompt Chroma à partir de listes d'options (personnage, morphologie, tenue, armures, équipement, rendu photo). Assistant pas à pas, profils, préréglages, tirage aléatoire, analyse du risque anatomique et du contraste. | — |
+| ① | Constructeur de prompt | Construit un prompt Chroma à partir de listes d'options (personnage, morphologie, tenue, armures, équipement, rendu photo). Assistant pas à pas, profils, préréglages (dont des photos d'époque, années 1910 à 1970, et des études de nu artistique masculin), tirage aléatoire, analyse du risque anatomique et du contraste. | — |
 | ② | Texte → Image | Génère une image depuis le prompt. Retouches simples (température, teinte, luminosité, contraste, gamma, saturation, correction de dominante). | Chroma1-HD / HD-Flash, T5-XXL, VAE Flux |
 | ③ | Face swap | Remplace un visage : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
-| ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). | Chroma ou SDXL (Juggernaut XL…) |
+| ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). Détourage automatique, collage d'une partie d'une autre photo, exports en pleine résolution (voir plus bas). | Chroma ou SDXL (Juggernaut XL…) ; détourage : BiRefNet ou ISNet (.onnx) |
 | ⑤ | Image → Vidéo | Anime une image, avec préréglages de mouvements de caméra et d'actions. MP4 H.264 via NVENC (repli libx264). | Wan 2.2 I2V Rapid AIO (versions I2V et MEGA/VACE) |
 
 Le résultat d'un onglet peut être envoyé vers un autre : prompt → image → face swap → image-à-image → vidéo.
+
+Lecture du prompt (② et ④) : **🔍 Comment le modèle lit ce prompt…** sous le prompt montre les tokens dans
+l'ordre de lecture, les éléments (séparés par virgules, points-virgules, points), les caractères ignorés par
+l'encodeur (emoji, accolades…), la syntaxe de poids `(mot:1.3)` qui n'existe pas ici, un prompt en français,
+le dépassement de 512 tokens. L'option « Lecture du prompt : l'afficher avant chaque génération » ouvre cette
+fenêtre à chaque clic sur Générer. L'option « Carte d'influence des mots » (Chroma) mesure pendant la génération
+à quels mots chaque zone de l'image a porté attention : ensuite, **🔍 Influence des mots sur cette image…** sous
+l'image donne la part de chaque élément ou mot et la carte des zones concernées (enregistrable en PNG).
+
+Face swap ③ : c'est toujours le plus grand visage de la photo source qui est utilisé. Pour prendre une autre
+personne (photo de groupe, visage lointain), **⬚ Sélectionner une zone…** sous la vignette source : la zone
+encadrée devient la source (découpée en pleine résolution) ; **⤺ Image entière** revient à la photo complète.
+La zone est retenue d'une session à l'autre.
 
 ## Optimisations
 
@@ -60,6 +73,9 @@ l'interface.
 | Wan (⑤) | un checkpoint « Wan 2.2 I2V Rapid AIO » `.safetensors` dans `models/` |
 | Configs Wan | `models/wan21-i2v-base/` : copie locale de `Wan-AI/Wan2.1-I2V-14B-480P-Diffusers` (configs, tokenizer, CLIP vision) |
 | SDXL (④, optionnel) | un checkpoint SDXL tout-en-un `.safetensors` ; configs dans `models/sdxl-base/` (copie de `stabilityai/stable-diffusion-xl-base-1.0` sans poids) |
+| Détourage (④, optionnel) | `BiRefNet-general-epoch_244.onnx` (~900 Mo, meilleurs contours) ou `isnet-general-use.onnx` (~170 Mo), page *Releases* v0.0.0 de [rembg](https://github.com/danielgatis/rembg/releases/tag/v0.0.0) ; dans le dossier de modèles ou un sous-dossier `segmentation/` (trouvé automatiquement), ou indiqué avec « … » |
+| Zones de la personne (④, optionnel) | `model.onnx` du dossier `onnx/` de [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes/tree/main/onnx) (~110 Mo), renommé `segformer_b2_clothes.onnx`, dans le dossier de modèles ou `segmentation/` |
+| Description de la référence (④, optionnel) | Ollama avec un modèle de vision, `gemma4:e4b` par défaut |
 | Face swap (③) | `~/.insightface/models/buffalo_l/` ; `face_swap/inswapper_128.onnx` ; `face_swap/experiments/pretrained_models/GFPGANv1.4.pth` |
 
 ## Lancement
@@ -79,16 +95,76 @@ L'image → vidéo est aussi utilisable en ligne de commande :
 Options principales : `--frames` (4k+1, défaut 81), `--steps` (défaut 4), `--fps` (défaut 16), `--sampler`,
 `--scheduler`, `--seed`, `--quality high|balanced|compact`. Liste complète : `python i2v.py -h`.
 
+## Détourage, collage et pleine résolution (onglet ④)
+
+- **✂ Détourer le sujet** : sélection automatique du sujet (BiRefNet ou ISNet, en local, sur le GPU si possible).
+  Le fond devient la zone masquée, à corriger au pinceau ; prompt de fond (ex. *deep black seamless studio
+  backdrop*) et force 1,0 pour le remplacer, le sujet gardant ses pixels d'origine.
+- **⤓ Exporter détouré** : l'image de départ détourée à sa résolution d'origine, en PNG / TIFF transparent ou sur
+  fond noir, blanc, gris neutre ou couleur au choix. Bords affinés en pleine résolution (filtre guidé).
+- **⧉ Portion d'une autre photo** : remplacer une portion de la personne (torse, bras, jambe…) par la même
+  portion prise sur une autre photo.
+  1. Sur l'image de départ (destination), peindre la portion à remplacer.
+  2. Sur la photo source, peindre la portion à prendre (ou partir du détourage automatique et gommer).
+  3. Calage automatique (`portion_fit.py`) : position, rotation, largeur et hauteur indépendantes, puis
+     ajustement souple du contour (spline de plaque mince bornée) ; la portion source ne déborde pas de la
+     portion de destination.
+  4. Fenêtre de placement pré-remplie (portion de destination teintée en bleu) : valider ou ajuster (glisser,
+     molette, Maj + molette ou clic droit, M, flèches). Options :
+     - **Lumière de la destination** : *complète* (défaut en mode calé, peau sur peau : la partie prend le
+       modelé et le niveau de lumière de la portion qu'elle remplace), *relative* (défaut en placement libre,
+       vêtement ou accessoire : seule la direction de la lumière est reprise, la partie garde sa luminosité —
+       un kilt clair posé sur un short noir reste clair) ou *aucune* ;
+     - **Rapprocher les couleurs** (à décocher pour un vêtement : sinon il prend la teinte de ce qu'il couvre) ;
+     - **Garder la forme** : même calage, sans déformation du contour ni découpe sur la portion peinte
+       (vêtements : coupe et plis gardés).
+  5. Montage en pleine résolution, qui devient l'image de départ ; jonction masquée, force 0,42. Chroma
+     harmonise peau, lumière et couture (0,35 : forme gardée ; 0,5 : raccord plus naturel). Pour une couture
+     encore visible : « Repartir du dernier résultat », masque sur la seule bande de jonction, force 0,7-0,8.
+  Chroma ne corrige pas un angle de vue différent (face / trois-quarts) sans réinventer la portion : choisir
+  des photos prises sous le même angle. Rien de peint sur la destination : placement libre de la partie.
+- **🧍 Partir d'une référence** : créer un nouveau personnage en gardant de la photo de référence ce que l'on
+  coche — la pose (toujours), la tenue (*au pixel près*, *réinterprétée* ou non), les cheveux, le visage, le
+  décor, la lumière. Les zones (tenue, cheveux, visage, peau, fond) sont détectées par SegFormer B2 « clothes »
+  (ONNX, local) et corrigeables au pinceau ; ce qui n'est pas gardé devient un mannequin gris redessiné par
+  Chroma. Image de départ, masque, force et prompt sont préparés automatiquement ; la tenue gardée peut être
+  décrite dans le prompt par un modèle de vision local (Ollama, `gemma4:e4b` par défaut, déchargé après usage).
+  Sans le modèle de vêtements : silhouette seule (détourage), zones à peindre.
+- **⤢ Résultat pleine résolution** : Chroma travaille en 768 à 1280 px. Le dernier résultat est recomposé à la
+  taille de l'image de départ (ex. photo de 40 Mpx) : hors masque, pixels d'origine ; dans la zone, résultat
+  agrandi, avec le détail fin de la photo quand la force est basse (≤ 0,65).
+- Les grosses photos s'ouvrent dans les éditeurs sur une copie de travail de 2048 px : rapide, le masque revient
+  à la taille de la photo.
+
+## Données personnelles
+
+Réglages et données propres à l'utilisateur sont rangés dans **`%USERPROFILE%\emaki.data`** (autre
+emplacement possible avec la variable d'environnement `EMAKI_DATA`) : le programme peut être remplacé ou
+recloné sans rien perdre.
+
+| Dans `emaki.data` | Contenu |
+|---|---|
+| `gui_settings.json` | réglages de tous les onglets (rémanence entre deux sessions) |
+| `prompts\builder.json` | constructeur : profils, entrées ajoutées / modifiées / masquées |
+| `prompts\t2i.json`, `i2i.json`, `i2v.json`, `actions.json` | prompts enregistrés, actions vidéo |
+| `prompt_builder_extra.json` | listes complémentaires du constructeur |
+
+Au démarrage, si de ces données se trouvent encore dans le dossier du programme (anciennes versions), une
+fenêtre propose de les **copier** ou de les **déplacer** vers `emaki.data` (copie vérifiée, version déjà
+présente sauvegardée en `.bak-<date>`). « Plus tard » : elles restent utilisées à leur place actuelle.
+Outil relançable à la main : `.venv\Scripts\python.exe user_data.py`. Les images et vidéos restent dans
+`outputs\` (ou le dossier de sortie choisi dans chaque onglet).
+
 ## Dossiers
 
 | Dossier / fichier | Contenu | Versionné |
 |---|---|---|
 | `models/` | modèles et configs | non |
-| `outputs/` | images, vidéos et face swaps produits | non |
+| `outputs/` | images, vidéos et face swaps produits (dont `images/masques/` et `images/montages/`) | non |
 | `inputs/` | images de départ | non |
 | `prompts/` | prompts enregistrés, profils du constructeur (`builder.json`) | non |
 | `face_swap/` | modèles inswapper / GFPGAN | non |
-| `gui_settings.json` | réglages de l'interface (thème, chemins) | non |
+| `gui_settings.json` | ancien emplacement des réglages (voir « Données personnelles ») | non |
 | `prompt_builder_data.json` | listes d'options du constructeur de prompt | oui |
 | `prompt_builder_extra.json` | listes complémentaires (heroic fantasy, armures, équipement, préréglages de tenue), chargées si le fichier est présent | — |
 
@@ -105,6 +181,10 @@ Options principales : `--frames` (4k+1, défaut 81), `--steps` (défaut 4), `--f
 | `samplers.py` | samplers et schedulers |
 | `face_swap_engine.py`, `gfpgan_arch.py` | face swap et réseau GFPGAN |
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
+| `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
+| `paste_editor.py` | collage d'une partie d'une photo source : placement, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
+| `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
+| `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
 
 ## Crédits
 
