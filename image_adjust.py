@@ -1,6 +1,8 @@
 """Retouches simples d'une image avant de l'animer : balance des blancs (température, teinte), luminosité,
 contraste, gamma, saturation ; et correction automatique d'une dominante de couleur."""
 
+from pathlib import Path
+
 import numpy as np
 from PIL import Image, ImageEnhance, PngImagePlugin
 
@@ -107,4 +109,19 @@ def save_adjusted(source_path, params, target_path):
         meta.add_text(key, str(value))
     meta.add_text("retouche", describe(params))
     apply(original, **params).save(target_path, pnginfo=meta)
+    return str(target_path)
+
+
+def save_without_metadata(image, target_path, quality=95):
+    """Copie à partager : les pixels seuls, sans aucune métadonnée (texte PNG avec prompt et seed, EXIF, XMP,
+    profil). PNG ou JPEG selon l'extension. Renvoie le chemin enregistré."""
+    target_path = Path(target_path)
+    jpeg = target_path.suffix.lower() in (".jpg", ".jpeg")
+    mode = "RGB" if jpeg or image.mode not in ("RGB", "RGBA", "L") else image.mode
+    clean = Image.new(mode, image.size)          # image neuve : aucun champ « info » hérité
+    clean.paste(image.convert(mode))
+    if jpeg:
+        clean.save(target_path, "JPEG", quality=quality)
+    else:
+        clean.save(target_path, "PNG")
     return str(target_path)

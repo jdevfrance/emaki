@@ -2674,6 +2674,15 @@ class T2ITab(ttk.Frame):
                                    "porté attention. Ensuite : « 🔍 Influence des mots » sous l'image. Un peu plus "
                                    "lent et un peu plus de mémoire GPU.")
         self.chroma_widgets.append(influence)
+        self.private_var = tk.BooleanVar(value=False)
+        private = ttk.Checkbutton(body, variable=self.private_var,
+                                  text="Images à partager : ne pas écrire le prompt dans le PNG")
+        private.grid(row=19, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        Tooltip(private, lambda: "Par défaut, comme ComfyUI, le PNG garde le prompt, le prompt négatif et les "
+                                 "réglages : quiconque reçoit le fichier peut les lire. Coché : le prompt, le "
+                                 "prompt négatif et le nom de l'image de départ ne sont plus écrits (le seed et les "
+                                 "réglages restent, pour « Reprendre le seed »). Pour une copie sans aucune "
+                                 "métadonnée : « Copie sans métadonnées… » sous l'image.")
         preview.tooltip_detail = lambda: (
             "Rapide : image approchée, floue, sans coût notable.\nNet : chaque step décodé par le VAE comme "
             "l'image finale (en demi-taille au-delà de 900 px : ≈ 0,1 à 0,3 s de plus par step).")
@@ -2790,6 +2799,10 @@ class T2ITab(ttk.Frame):
         Tooltip(auto, lambda: "Corrige une dominante de couleur (jaune, orangée, verte…) : mesure la couleur des zones "
                               "claires et peu saturées (murs, plafond, blancs) et règle Température et Teinte pour "
                               "les ramener au gris. Les deux curseurs restent ajustables ensuite.")
+        clean = ttk.Button(head, text="Copie sans métadonnées…", command=self._export_clean)
+        clean.pack(side="right", padx=(0, 8))
+        Tooltip(clean, lambda: "Enregistre une copie à partager (PNG ou JPEG), retouches comprises, sans aucune "
+                               "métadonnée : ni prompt, ni seed, ni réglages. L'original n'est pas modifié.")
         grid = ttk.Frame(box, style="Inner.TFrame")
         grid.pack(fill="x")
         self.retouch_vars, self.retouch_labels = {}, {}
@@ -3015,6 +3028,29 @@ class T2ITab(ttk.Frame):
         self.retouch_info.configure(text=f"enregistrée : {target.name}")
         return path
 
+    def _export_clean(self):
+        """Copie à partager de l'image affichée (retouches comprises), sans aucune métadonnée."""
+        if not self.last_image or not Path(self.last_image).is_file():
+            messagebox.showinfo("Copie sans métadonnées", "Aucune image affichée.")
+            return
+        source = Path(self.last_image)
+        path = filedialog.asksaveasfilename(
+            title="Copie sans métadonnées", initialdir=str(source.parent), initialfile=f"{source.stem}_partage.png",
+            defaultextension=".png", filetypes=[("Image PNG", "*.png"), ("Image JPEG", "*.jpg *.jpeg")])
+        if not path:
+            return
+        try:
+            with Image.open(source) as im:
+                image = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
+            params = self._retouch_params()
+            if not image_adjust.is_neutral(params):
+                image = image_adjust.apply(image, **params)
+            image_adjust.save_without_metadata(image, path)
+        except OSError as e:
+            messagebox.showerror("Copie sans métadonnées", f"Enregistrement impossible :\n{e}")
+            return
+        self.retouch_info.configure(text=f"copie sans métadonnées : {Path(path).name}")
+
     def _send_to_i2v(self):
         if not self.last_image or not Path(self.last_image).is_file():
             return
@@ -3102,6 +3138,7 @@ class T2ITab(ttk.Frame):
             preview=self.preview_var.get() != PREVIEW_MODES[0],
             preview_full=self.preview_var.get() == PREVIEW_MODES[2],
             influence=bool(self.influence_var.get()) and self._influence_available(),
+            private=bool(self.private_var.get()),
             seed=seed,
         )
 
@@ -3281,6 +3318,7 @@ class T2ITab(ttk.Frame):
                 "random_seed": self.random_seed,
                 "sage_attention": self.sage_var, "apg": self.apg_var, "send_prompt": self.send_prompt_var,
                 "preview": self.preview_var, "analyze_prompt": self.analyze_var, "influence": self.influence_var,
+                "private_png": self.private_var,
                 "transformer": self.transformer, "text_encoder": self.text_encoder, "vae": self.vae,
                 "base_dir": self.base_dir, "output_dir": self.output_dir}
 

@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 import torch
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, ImageOps
 
 import chroma_t2i
 import wan_aio
@@ -271,18 +271,16 @@ def _generate(s, log, progress, status, cancel):
     torch.cuda.empty_cache()
     stage("decode", "done")
 
-    # 4. Export PNG (paramètres enregistrés dans le fichier)
+    # 4. Export PNG (paramètres enregistrés dans le fichier ; sans le prompt si s.private)
     stage("save", "active")
     output_dir = Path(s.output_dir) if s.output_dir else chroma_t2i.IMAGES_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"sdxl_i2i_{time.strftime('%Y%m%d-%H%M%S')}_{seed}.png"
-    meta = PngImagePlugin.PngInfo()
-    for key, value in (("prompt", s.prompt), ("negative_prompt", s.negative_prompt), ("seed", seed),
-                       ("steps", s.steps), ("cfg", s.guidance_scale), ("sampler", SAMPLER_LABEL),
-                       ("scheduler", SCHEDULER_LABEL), ("model", Path(s.transformer).name),
-                       ("init_image", Path(s.init_image).name), ("denoise", s.denoise)):
-        meta.add_text(key, str(value))
-    result.save(output, pnginfo=meta)
+    fields = (("prompt", s.prompt), ("negative_prompt", s.negative_prompt), ("seed", seed),
+              ("steps", s.steps), ("cfg", s.guidance_scale), ("sampler", SAMPLER_LABEL),
+              ("scheduler", SCHEDULER_LABEL), ("model", Path(s.transformer).name),
+              ("init_image", Path(s.init_image).name), ("denoise", s.denoise))
+    result.save(output, pnginfo=chroma_t2i.png_info(fields, s.private))
     stage("save", "done")
     progress(1.0, "Terminé")
     log(f"Image enregistrée : {output} ({time.time() - t0:.0f} s)")

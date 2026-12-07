@@ -71,7 +71,15 @@ manque avec la taille de chaque fichier et sa destination, indique l'espace libr
 s'il ne reste pas 10 Go après le téléchargement, téléchargement bloqué s'il n'y a pas la place), range les fichiers
 comme dans ComfyUI (`diffusion_models`, `unet`, `text_encoders`, `vae`, `loras`, `audio_encoders`, `checkpoints`) puis
 met à jour les chemins de l'onglet. Un téléchargement interrompu reprend là où il s'était arrêté. C'est le seul
-moment où Emaki se connecte (urllib, proxy du système ; variable `HF_TOKEN` utilisée si elle existe).
+moment où Emaki se connecte (urllib, proxy du système ; variable `HF_TOKEN` utilisée si elle existe, envoyée
+seulement à `huggingface.co`, jamais aux serveurs vers lesquels il redirige).
+
+Chaque dépôt Hugging Face est téléchargé à un **commit figé** (et non à la dernière version de `main`, qui peut
+changer), et chaque gros fichier est **vérifié par son empreinte SHA-256** avant d'être installé : un fichier
+modifié sur le serveur ou abîmé en route est supprimé, jamais utilisé. HTTPS seulement. Pour vérifier des modèles
+déjà installés : `.venv\Scripts\python.exe downloads.py --verifier` (ou `telecharger_modeles.ps1 -Verifier`).
+Passer à une version plus récente d'un modèle : mettre à jour son commit (`REVISIONS`) et son empreinte dans
+`downloads.py` et `telecharger_modeles.ps1`.
 
 Sinon, à la main : Ceux de ComfyUI conviennent tels quels : au premier
 lancement, Emaki cherche un dossier organisé comme `ComfyUI/models` (`unet/`, `diffusion_models/`,
@@ -86,14 +94,14 @@ l'interface.
 | Configs Wan | `models/wan21-i2v-base/` : copie locale de `Wan-AI/Wan2.1-I2V-14B-480P-Diffusers` (configs, tokenizer, CLIP vision) |
 | SDXL (④, optionnel) | un checkpoint SDXL tout-en-un `.safetensors` ; configs dans `models/sdxl-base/` (copie de `stabilityai/stable-diffusion-xl-base-1.0` sans poids) |
 | Détourage (④, optionnel) | `BiRefNet-general-epoch_244.onnx` (~900 Mo, meilleurs contours) ou `isnet-general-use.onnx` (~170 Mo), page *Releases* v0.0.0 de [rembg](https://github.com/danielgatis/rembg/releases/tag/v0.0.0) ; dans le dossier de modèles ou un sous-dossier `segmentation/` (trouvé automatiquement), ou indiqué avec « … » |
-| Zones de la personne (④, optionnel) | `model.onnx` du dossier `onnx/` de [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes/tree/main/onnx) (~110 Mo), renommé `segformer_b2_clothes.onnx`, dans le dossier de modèles ou `segmentation/` |
+| Zones de la personne (④, optionnel) | `model.onnx` du dossier `onnx/` de [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes/tree/584abc1e1d260e23c0fc627c5217a09b2b461046/onnx) (~110 Mo), renommé `segformer_b2_clothes.onnx`, dans le dossier de modèles ou `segmentation/` |
 | Description de la référence (④, optionnel) | Ollama avec un modèle de vision, `gemma4:e4b` par défaut |
 | Face swap (③) | `~/.insightface/models/buffalo_l/` ; `face_swap/inswapper_128.onnx` ; `face_swap/experiments/pretrained_models/GFPGANv1.4.pth` |
 | Son → Vidéo (⑥) | `diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors` (ou bf16) ; `audio_encoders/wav2vec2_large_english_fp16.safetensors` ; encodeur de texte et VAE : le checkpoint AIO de ⑤, ou `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` et `vae/wan_2.1_vae.safetensors` ; facultatif : `loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors` (4 steps, CFG 1). Les fichiers GGUF ne sont pas pris en charge. |
 
 
-Pour tout télécharger d'un coup (mêmes sources que les boutons « Télécharger » des onglets, reprise des
-téléchargements interrompus, vérification de la place libre) :
+Pour tout télécharger d'un coup (mêmes sources, commits et empreintes que les boutons « Télécharger » des
+onglets, reprise des téléchargements interrompus, vérification de la place libre) :
 
 ```bat
 powershell -ExecutionPolicy Bypass -File telecharger_modeles.ps1 -Liste
@@ -101,7 +109,8 @@ powershell -ExecutionPolicy Bypass -File telecharger_modeles.ps1
 ```
 
 Par défaut : Chroma, Wan 2.2 Rapid AIO I2V, face swap, détourage (~42 Go). Options : `-S2V`, `-SDXL`,
-`-Video mega|aucun`, `-SansFaceSwap`, `-SansExtras`, `-Ollama`, `-ModelsDir <dossier>`, `-Proxy <url>`.
+`-Video mega|aucun`, `-SansFaceSwap`, `-SansExtras`, `-Ollama`, `-ModelsDir <dossier>`, `-Proxy <url>`,
+`-Verifier` (empreintes des modèles déjà installés).
 
 ## Lancement
 
@@ -182,6 +191,14 @@ fenêtre propose de les **copier** ou de les **déplacer** vers `emaki.data` (co
 présente sauvegardée en `.bak-<date>`). « Plus tard » : elles restent utilisées à leur place actuelle.
 Outil relançable à la main : `.venv\Scripts\python.exe user_data.py`. Les images et vidéos restent dans
 `outputs\` (ou le dossier de sortie choisi dans chaque onglet).
+
+**Images à partager.** Comme ComfyUI, chaque PNG généré contient ses paramètres (prompt, prompt négatif, seed,
+réglages, nom de l'image de départ) : quiconque reçoit le fichier peut les lire. Dans les onglets ② et ④ :
+
+- case **« Images à partager : ne pas écrire le prompt dans le PNG »** (Paramètres) : le prompt, le prompt négatif
+  et le nom de l'image de départ ne sont plus écrits ; le seed et les réglages restent (« Reprendre le seed ») ;
+- bouton **« Copie sans métadonnées… »** (sous l'image) : copie PNG ou JPEG, retouches comprises, sans aucune
+  métadonnée.
 
 ## Son → vidéo en ligne de commande
 

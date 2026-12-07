@@ -121,6 +121,21 @@ class T2ISettings:
     # Carte d'influence des mots : part de l'attention que chaque zone de l'image porte à chaque token du prompt,
     # mesurée dans les blocs doubles à chaque step (événement status type="influence" à la fin).
     influence: bool = False
+    # Image partageable : le PNG ne contient ni le prompt, ni le prompt négatif, ni le nom de l'image de départ
+    # (le seed et les réglages techniques restent, pour « Reprendre le seed »).
+    private: bool = False
+
+
+PRIVATE_FIELDS = ("prompt", "negative_prompt", "init_image")
+
+
+def png_info(fields, private=False):
+    """Métadonnées texte du PNG (comme ComfyUI). `private` : sans les champs de PRIVATE_FIELDS."""
+    meta = PngImagePlugin.PngInfo()
+    for key, value in fields:
+        if not (private and key in PRIVATE_FIELDS):
+            meta.add_text(key, str(value))
+    return meta
 
 
 def recommended(transformer_path):
@@ -803,12 +818,11 @@ def _generate(s, log, progress, status, cancel):
     torch.cuda.empty_cache()
     stage("decode", "done")
 
-    # 5. Export PNG (paramètres enregistrés dans le fichier, comme ComfyUI)
+    # 5. Export PNG (paramètres enregistrés dans le fichier, comme ComfyUI ; sans le prompt si s.private)
     stage("save", "active")
     output_dir = Path(s.output_dir) if s.output_dir else IMAGES_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"{'chroma_i2i' if img2img else 'chroma'}_{time.strftime('%Y%m%d-%H%M%S')}_{seed}.png"
-    meta = PngImagePlugin.PngInfo()
     fields = [("prompt", s.prompt), ("negative_prompt", s.negative_prompt), ("seed", seed),
               ("steps", s.steps), ("cfg", s.guidance_scale), ("shift", s.shift),
               ("sampler", s.sampler), ("scheduler", s.scheduler), ("model", Path(s.transformer).name),
@@ -817,9 +831,7 @@ def _generate(s, log, progress, status, cancel):
         fields += [("init_image", Path(s.init_image).name), ("denoise", s.denoise),
                    ("colorize", "oui" if s.colorize and not inpaint else "non"),
                    ("mask", f"oui, fondu {s.feather} px" if inpaint else "non")]
-    for key, value in fields:
-        meta.add_text(key, str(value))
-    image.save(output, pnginfo=meta)
+    image.save(output, pnginfo=png_info(fields, s.private))
     stage("save", "done")
     progress(1.0, "Terminé")
     log(f"Image enregistrée : {output} ({time.time() - t0:.0f} s)")
