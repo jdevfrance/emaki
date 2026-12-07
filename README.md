@@ -1,6 +1,6 @@
 # Emaki 絵巻
 
-**Texte → Image → Vidéo, 100 % local, sans ComfyUI.**
+**Texte → Image → Vidéo (et Son → Vidéo), 100 % local, sans ComfyUI.**
 
 Emaki est une application de bureau Windows (Python / Tkinter-ttk) qui enchaîne la génération d'images et
 leur animation par IA. Elle réimplémente directement avec PyTorch et diffusers ce que font les workflows
@@ -18,6 +18,7 @@ Pensée pour une machine modeste : **8 Go de VRAM, 32 Go de RAM** (testée sur R
 | ③ | Face swap | Remplace un visage : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
 | ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). Détourage automatique, collage d'une partie d'une autre photo, exports en pleine résolution (voir plus bas). | Chroma ou SDXL (Juggernaut XL…) ; détourage : BiRefNet ou ISNet (.onnx) |
 | ⑤ | Image → Vidéo | Anime une image, avec préréglages de mouvements de caméra et d'actions. MP4 H.264 via NVENC (repli libx264). | Wan 2.2 I2V Rapid AIO (versions I2V et MEGA/VACE) |
+| ⑥ | Son → Vidéo | Fait chanter ou parler le personnage d'une image sur un son (chanson, voix) : lèvres et mouvements synchronisés, extrait choisi au dixième de seconde, segments de 5 s enchaînés (mouvement passé repris d'un segment à l'autre), MP4 avec le son. LoRA d'accélération facultatif (lightx2v 4 steps). | Wan 2.2 S2V 14B, wav2vec2 large, UMT5 et VAE (ceux du checkpoint AIO de ⑤) |
 
 Le résultat d'un onglet peut être envoyé vers un autre : prompt → image → face swap → image-à-image → vidéo.
 
@@ -45,7 +46,10 @@ La zone est retenue d'une session à l'autre.
   tourne non compilé, avec un résultat identique.
 - **SageAttention** quand elle est disponible.
 - **Samplers et schedulers repris de ComfyUI** (`samplers.py`) : euler, euler_ancestral, heun, ipndm,
-  dpmpp_2m, dpmpp_sde ; beta, simple, normal, sgm_uniform, karras, exponential.
+  dpmpp_2m, dpmpp_sde, uni_pc, uni_pc_bh2 ; beta, simple, normal, sgm_uniform, karras, exponential.
+- **Son → Vidéo en 8 Go** : les Linear fp8 des 40 blocs et des 12 injecteurs audio voyagent ensemble vers le GPU
+  (même préchargement que l'AIO) ; FFN calculé par morceaux de jetons ; décodage VAE latent par latent, la vidéo
+  passe en RAM au fur et à mesure (pas de limite de durée côté VRAM).
 
 ## Installation
 
@@ -61,7 +65,15 @@ et onnxruntime-gpu 1.22 (compilé pour CUDA 12, comme PyTorch cu128).
 
 ## Modèles
 
-Les fichiers de modèles ne sont pas dans le dépôt. Ceux de ComfyUI conviennent tels quels : au premier
+Les fichiers de modèles ne sont pas dans le dépôt. **Le plus simple : le bouton « ⬇ Télécharger les modèles
+manquants… »**, qui apparaît dans la carte des modèles de chaque onglet quand un fichier manque. Il liste ce qui
+manque avec la taille de chaque fichier et sa destination, indique l'espace libre sur chaque disque (avertissement
+s'il ne reste pas 10 Go après le téléchargement, téléchargement bloqué s'il n'y a pas la place), range les fichiers
+comme dans ComfyUI (`diffusion_models`, `unet`, `text_encoders`, `vae`, `loras`, `audio_encoders`, `checkpoints`) puis
+met à jour les chemins de l'onglet. Un téléchargement interrompu reprend là où il s'était arrêté. C'est le seul
+moment où Emaki se connecte (urllib, proxy du système ; variable `HF_TOKEN` utilisée si elle existe).
+
+Sinon, à la main : Ceux de ComfyUI conviennent tels quels : au premier
 lancement, Emaki cherche un dossier organisé comme `ComfyUI/models` (`unet/`, `diffusion_models/`,
 `text_encoders/`, `vae/`), puis le dossier `models/` du projet. Chaque chemin reste modifiable dans
 l'interface.
@@ -77,6 +89,7 @@ l'interface.
 | Zones de la personne (④, optionnel) | `model.onnx` du dossier `onnx/` de [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes/tree/main/onnx) (~110 Mo), renommé `segformer_b2_clothes.onnx`, dans le dossier de modèles ou `segmentation/` |
 | Description de la référence (④, optionnel) | Ollama avec un modèle de vision, `gemma4:e4b` par défaut |
 | Face swap (③) | `~/.insightface/models/buffalo_l/` ; `face_swap/inswapper_128.onnx` ; `face_swap/experiments/pretrained_models/GFPGANv1.4.pth` |
+| Son → Vidéo (⑥) | `diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors` (ou bf16) ; `audio_encoders/wav2vec2_large_english_fp16.safetensors` ; encodeur de texte et VAE : le checkpoint AIO de ⑤, ou `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` et `vae/wan_2.1_vae.safetensors` ; facultatif : `loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors` (4 steps, CFG 1). Les fichiers GGUF ne sont pas pris en charge. |
 
 ## Lancement
 
@@ -146,7 +159,7 @@ recloné sans rien perdre.
 |---|---|
 | `gui_settings.json` | réglages de tous les onglets (rémanence entre deux sessions) |
 | `prompts\builder.json` | constructeur : profils, entrées ajoutées / modifiées / masquées |
-| `prompts\t2i.json`, `i2i.json`, `i2v.json`, `actions.json` | prompts enregistrés, actions vidéo |
+| `prompts\t2i.json`, `i2i.json`, `i2v.json`, `s2v.json`, `actions.json` | prompts enregistrés, actions vidéo |
 | `prompt_builder_extra.json` | listes complémentaires du constructeur |
 
 Au démarrage, si de ces données se trouvent encore dans le dossier du programme (anciennes versions), une
@@ -154,6 +167,20 @@ fenêtre propose de les **copier** ou de les **déplacer** vers `emaki.data` (co
 présente sauvegardée en `.bak-<date>`). « Plus tard » : elles restent utilisées à leur place actuelle.
 Outil relançable à la main : `.venv\Scripts\python.exe user_data.py`. Les images et vidéos restent dans
 `outputs\` (ou le dossier de sortie choisi dans chaque onglet).
+
+## Son → vidéo en ligne de commande
+
+Le son → vidéo aussi (ici 15 s à partir de 0:12, avec le LoRA 4 steps) :
+
+```bat
+.venv\Scripts\python.exe s2v.py inputs\guerrier.png chant.mp3 -p "the warrior chants a fierce haka" ^
+    --checkpoint models\wan2.2_s2v_14B_fp8_scaled.safetensors ^
+    --audio-encoder models\wav2vec2_large_english_fp16.safetensors ^
+    --text-encoder models\wan22_aio_v10.safetensors --vae models\wan22_aio_v10.safetensors ^
+    --lora models\wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors --start 12 --duration 15
+```
+
+Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 
 ## Dossiers
 
@@ -178,7 +205,9 @@ Outil relançable à la main : `.venv\Scripts\python.exe user_data.py`. Les imag
 | `chroma_t2i.py` | texte → image et image → image Chroma |
 | `sdxl_i2i.py` | image → image SDXL |
 | `i2v.py`, `wan_aio.py`, `wan_fast.py` | image → vidéo Wan : génération, chargement du checkpoint AIO, noyaux fusionnés |
+| `s2v.py`, `wan_s2v.py` | son → vidéo Wan 2.2 S2V : segments, son, export ; réseau S2V, LoRA, encodeur audio wav2vec2 |
 | `samplers.py` | samplers et schedulers |
+| `downloads.py` | téléchargement des modèles manquants (catalogue, espace disque, reprise) |
 | `face_swap_engine.py`, `gfpgan_arch.py` | face swap et réseau GFPGAN |
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
@@ -191,5 +220,7 @@ Outil relançable à la main : `.venv\Scripts\python.exe user_data.py`. Les imag
 - Étapes d'InsightFace (détection, alignement, empreinte, inswapper) réécrites d'après insightface 0.7.3
   (licence MIT) pour fonctionner avec NumPy 2.
 - Réseau GFPGAN repris de gfpgan 1.3.8 (TencentARC, licence Apache-2.0), sans dépendance à basicsr.
-- Samplers et schedulers repris de ComfyUI v0.28.
+- Samplers et schedulers repris de ComfyUI v0.28 ; UniPC d'après comfy/extra_samplers/uni_pc.py.
+- Réseau Wan 2.2 S2V et préparation du son d'après WanModel_S2V / wan_sound_to_video de ComfyUI et le code officiel
+  Wan-Video/Wan2.2 (Alibaba, licence Apache-2.0).
 - Checkpoints Wan 2.2 Rapid AIO : Phr00t. Chroma : lodestones.

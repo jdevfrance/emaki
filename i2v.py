@@ -321,7 +321,7 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
 
     stage("sample", "active")
     sampler = samplers.canonical(s.sampler)
-    sigmas = samplers.get_sigmas(s.scheduler, s.steps, s.shift)
+    sigmas = samplers.sigmas_for(sampler, s.scheduler, s.steps, s.shift)
     log(f"Sampling {sampler} / {s.scheduler}, {s.steps} steps, CFG {s.guidance_scale}, shift {s.shift}")
 
     # Avancement à l'intérieur d'un step : un hook compte chaque bloc calculé (blocs VACE compris,

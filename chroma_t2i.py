@@ -640,7 +640,7 @@ def _generate(s, log, progress, status, cancel):
     inpaint = bool(s.init_image and s.mask)
     img2img = bool(s.init_image) and (s.denoise < 1.0 or inpaint)
     # Scheduler « beta » : paramètres 0.45 / 0.45 du workflow ComfyUI officiel de Chroma.
-    sigmas = samplers.get_sigmas(s.scheduler, s.steps, s.shift, beta_params=(0.45, 0.45), multiplier=1)
+    sigmas = samplers.sigmas_for(s.sampler, s.scheduler, s.steps, s.shift, beta_params=(0.45, 0.45), multiplier=1)
     if img2img:
         # Planning complet ramené à [force, 0] : la force est exactement la part de bruit au départ. (La méthode
         # ComfyUI, « garder les derniers steps d'un planning plus long », donne avec le scheduler beta un bruit

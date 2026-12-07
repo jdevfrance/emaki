@@ -12,10 +12,12 @@ import scipy.stats
 import torch
 
 SCHEDULERS = ["beta", "simple", "normal", "sgm_uniform", "karras", "exponential"]
-SAMPLERS = ["euler", "euler_ancestral", "heun", "ipndm", "dpmpp_2m", "dpmpp_sde"]
+SAMPLERS = ["euler", "euler_ancestral", "heun", "ipndm", "dpmpp_2m", "dpmpp_sde", "uni_pc", "uni_pc_bh2"]
 ALIASES = {"euler_a": "euler_ancestral"}  # ancien nom utilisé par Emaki
 # Appels du modèle par step (pour la barre d'avancement) : heun et dpmpp_sde évaluent deux fois.
 MODEL_CALLS = {"heun": 2, "dpmpp_sde": 2}
+# Comme ComfyUI : pour ces samplers, la liste de sigmas est calculée pour steps + 1 puis l'avant-dernier est retiré.
+DISCARD_PENULTIMATE_SIGMA = {"uni_pc", "uni_pc_bh2"}
 
 
 SAMPLER_NOTES = {
@@ -25,6 +27,8 @@ SAMPLER_NOTES = {
     "ipndm": "Multi-pas, bon à peu de steps. Recommandé pour Wan Rapid AIO MEGA v1 à v3.",
     "dpmpp_2m": "DPM++ 2M : multi-pas précis et net.",
     "dpmpp_sde": "DPM++ SDE : 2 passages par step, bruit brownien. Recommandé pour Wan Rapid AIO MEGA v12.",
+    "uni_pc": "UniPC (B(h) = h) : multi-pas précis. Workflow officiel ComfyUI de Wan 2.2 S2V.",
+    "uni_pc_bh2": "UniPC, variante B(h) = e^h - 1.",
 }
 SCHEDULER_NOTES = {
     "beta": "Recommandé (Wan Rapid AIO, Chroma).",
@@ -126,6 +130,15 @@ def get_sigmas(scheduler, steps, shift, beta_params=(0.6, 0.6), multiplier=1000)
     if scheduler == "exponential":
         return _exponential(ms, steps)
     raise ValueError(f"Scheduler inconnu : {scheduler}")
+
+
+def sigmas_for(sampler, scheduler, steps, shift, **kwargs):
+    """get_sigmas avec la règle de ComfyUI propre à certains samplers (UniPC) : schedule calculé pour
+    steps + 1, avant-dernier sigma retiré (on garde bien `steps` steps)."""
+    if canonical(sampler) in DISCARD_PENULTIMATE_SIGMA:
+        sigmas = get_sigmas(scheduler, steps + 1, shift, **kwargs)
+        return sigmas[:-2] + sigmas[-1:]
+    return get_sigmas(scheduler, steps, shift, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -307,4 +320,109 @@ def sample(name, model, x, sigmas, generator=None, seed=0, shift=1.0, on_step_st
             step_end(i)
         return x
 
+    if name in ("uni_pc", "uni_pc_bh2"):
+        return _sample_unipc(model, x, sigmas, "bh2" if name == "uni_pc_bh2" else "bh1", step_start, step_end)
+
     raise ValueError(f"Sampler inconnu : {name}")
+
+
+# ---------------------------------------------------------------------------
+# UniPC (comfy/extra_samplers/uni_pc.py : sample_unipc, variante multistep « B(h) », prédiction de x0)
+# ---------------------------------------------------------------------------
+# ComfyUI passe le latent « flow » à UniPC comme s'il était à variance explosive (x = x0 + sigma * bruit) et
+# convertit en variance préservée : alpha = 1 / sqrt(1 + s²), std = s / sqrt(1 + s²), lambda = -log(s).
+# La prédiction de x0 vaut alors exactement la sortie du modèle appelé sur x_vp * sqrt(1 + s²). On reprend ces
+# calculs à l'identique (scalaires en Python, tenseurs seulement pour les latents).
+
+
+def _vp_alpha(s):
+    return 1.0 / math.sqrt(1.0 + s * s)
+
+
+def _vp_std(s):
+    return s / math.sqrt(1.0 + s * s)
+
+
+def _vp_lambda(s):
+    return -math.log(s)
+
+
+def _sample_unipc(model, x, sigmas, variant, step_start, step_end):
+    timesteps = list(sigmas)
+    if timesteps[-1] == 0:
+        timesteps[-1] = 0.001
+    steps = len(timesteps) - 1
+    order = min(3, len(timesteps) - 2)
+    if steps < order or order < 1:
+        raise ValueError("UniPC : il faut au moins 2 steps.")
+
+    def model_fn(x_vp, t):  # prédiction de x0 (data prediction)
+        return model(x_vp * math.sqrt(1.0 + t * t), t)
+
+    def update(x, model_prev, t_prev, t, order, use_corrector):
+        t_prev_0, model_prev_0 = t_prev[-1], model_prev[-1]
+        lambda_prev_0, lambda_t = _vp_lambda(t_prev_0), _vp_lambda(t)
+        sigma_prev_0, sigma_t, alpha_t = _vp_std(t_prev_0), _vp_std(t), _vp_alpha(t)
+        h = lambda_t - lambda_prev_0
+        rks, d1s = [], []
+        for i in range(1, order):
+            rk = (_vp_lambda(t_prev[-(i + 1)]) - lambda_prev_0) / h
+            rks.append(rk)
+            d1s.append((model_prev[-(i + 1)] - model_prev_0) / rk)
+        rks.append(1.0)
+        hh = -h  # prédiction de x0
+        h_phi_1 = math.expm1(hh)
+        h_phi_k = h_phi_1 / hh - 1
+        factorial = 1
+        b_h = hh if variant == "bh1" else math.expm1(hh)
+        R, b = [], []
+        for i in range(1, order + 1):
+            R.append([rk ** (i - 1) for rk in rks])
+            b.append(h_phi_k * factorial / b_h)
+            factorial *= i + 1
+            h_phi_k = h_phi_k / hh - 1 / factorial
+        R = torch.tensor(R, dtype=torch.float64)
+        b = torch.tensor(b, dtype=torch.float64)
+        x_t_ = (sigma_t / sigma_prev_0) * x - (alpha_t * h_phi_1) * model_prev_0
+        pred_res = 0
+        if d1s:
+            rhos_p = [0.5] if order == 2 else torch.linalg.solve(R[:-1, :-1], b[:-1]).tolist()
+            pred_res = sum(r * d for r, d in zip(rhos_p, d1s))
+        x_t = x_t_ - (alpha_t * b_h) * pred_res
+        model_t = None
+        if use_corrector:
+            rhos_c = [0.5] if order == 1 else torch.linalg.solve(R, b).tolist()
+            model_t = model_fn(x_t, t)
+            corr_res = sum(r * d for r, d in zip(rhos_c[:-1], d1s)) if d1s else 0
+            x_t = x_t_ - (alpha_t * b_h) * (corr_res + rhos_c[-1] * (model_t - model_prev_0))
+        return x_t, model_t
+
+    x = x / math.sqrt(1.0 + timesteps[0] ** 2)
+    model_prev, t_prev = [], []
+    for step_index in range(steps):
+        step_start(step_index)
+        if step_index == 0:
+            model_prev, t_prev = [model_fn(x, timesteps[0])], [timesteps[0]]
+        elif step_index < order:
+            t = timesteps[step_index]
+            x, model_x = update(x, model_prev, t_prev, t, step_index, True)
+            if model_x is None:
+                model_x = model_fn(x, t)
+            model_prev.append(model_x)
+            t_prev.append(t)
+        else:
+            extra_final_step = 1 if step_index == steps - 1 else 0
+            for step in range(step_index, step_index + 1 + extra_final_step):
+                t = timesteps[step]
+                step_order = min(order, steps + 1 - step)
+                use_corrector = step != steps
+                x, model_x = update(x, model_prev, t_prev, t, step_order, use_corrector)
+                for i in range(order - 1):
+                    t_prev[i], model_prev[i] = t_prev[i + 1], model_prev[i + 1]
+                t_prev[-1] = t
+                if step < steps:
+                    if model_x is None:
+                        model_x = model_fn(x, t)
+                    model_prev[-1] = model_x
+        step_end(step_index)
+    return x / _vp_alpha(timesteps[-1])

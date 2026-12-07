@@ -46,6 +46,7 @@ LOADING_STEPS = [
     ("diffusers", "Chargement de diffusers…"),
     ("wan_aio", "Préparation du moteur Wan…"),
     ("chroma_t2i", "Préparation du moteur Chroma…"),
+    ("s2v", "Préparation du moteur son → vidéo…"),
     ("gui_app", "Construction de l'interface…"),
 ]
 

@@ -1,10 +1,12 @@
-"""Emaki 絵巻 — interface ttk : texte -> image (Chroma) et image -> vidéo (Wan 2.2 Rapid AIO), sans ComfyUI.
+"""Emaki 絵巻 — interface ttk : texte -> image (Chroma), image -> vidéo (Wan 2.2 Rapid AIO) et son -> vidéo
+(Wan 2.2 S2V), sans ComfyUI.
 
 Lancement : Emaki.bat  (gui.py affiche le splash screen puis ouvre cette fenêtre)
 """
 
 import copy
 import json
+import math
 import os
 import queue
 import re
@@ -22,6 +24,16 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 from i2v import BASE_DIR, MODELS_DIR, OUTPUTS_DIR, STAGES, VIDEO_QUALITY, Settings, check_models, fit_size
+from i2v import CLIP_FILES as WAN_CLIP_FILES
+from i2v import REQUIRED_BASE_FILES as WAN_BASE_FILES
+from s2v import AUDIO_TYPES as S2V_AUDIO_TYPES
+from s2v import CHUNK_FRAMES as S2V_CHUNK_FRAMES
+from s2v import DEFAULT_NEGATIVE as S2V_NEGATIVE
+from s2v import STAGES as STAGES_S2V
+from s2v import S2VSettings, audio_duration
+from s2v import check_models as check_s2v_models
+from s2v import fit_size as s2v_fit_size
+from s2v import BASE_FILES as S2V_BASE_FILES
 from wan_aio import KIND_LABELS, Cancelled, free_memory, sage_available
 from prompts_lib import (
     ACTION_PRESETS,
@@ -48,8 +60,10 @@ import prompt_analysis
 import portion_fit
 import reference
 import prompt_builder as pb
+import downloads
 import samplers
 import sdxl_i2i
+from chroma_t2i import REQUIRED_BASE_FILES as CHROMA_BASE_FILES
 from chroma_t2i import (
     CHROMA_BASE,
     DEFAULT_NEGATIVE,
@@ -2694,6 +2708,7 @@ class T2ITab(ttk.Frame):
                                        justify="left")
         self.models_status.pack(anchor="w")
         body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        self.download_bar = DownloadButton(body, self.app, "② Texte → Image", self._download_needs, self._check_models)
         for var in (self.transformer, self.text_encoder, self.vae, self.base_dir):
             var.trace_add("write", lambda *a: self._check_models())
 
@@ -2846,6 +2861,22 @@ class T2ITab(ttk.Frame):
             self.models_status.configure(text="✗ " + "\n".join(missing), foreground=DANGER)
         else:
             self.models_status.configure(text="✓ Tous les modèles sont présents", foreground=SUCCESS)
+        if getattr(self, "download_bar", None):
+            self.download_bar.refresh()
+
+    def _download_needs(self):
+        """Composants Chroma manquants que le téléchargeur sait récupérer."""
+        needs = []
+        for title, var, source in (("Transformer Chroma", self.transformer, downloads.CHROMA_Q8),
+                                   ("Encodeur de texte T5-XXL", self.text_encoder, downloads.T5_FP8),
+                                   ("VAE Flux", self.vae, downloads.FLUX_VAE)):
+            if not file_ok(var):
+                needs.append(downloads.Need(title, [source], apply=setter(var)))
+        base = Path(self.base_dir.get().strip() or CHROMA_BASE)
+        if any(not (base / f).is_file() for f in CHROMA_BASE_FILES):
+            needs.append(downloads.Need("Configs Chroma", [downloads.CHROMA_CONFIGS], target=lambda s, r, b=base: b,
+                                        apply=setter(self.base_dir)))
+        return needs
 
     def _browse_file(self, var, title, types):
         current = Path(var.get())
@@ -3430,6 +3461,7 @@ class I2ITab(T2ITab):
                                        wraplength=SIDEBAR_WIDTH - 60)
         self.models_status.pack(anchor="w", pady=(6, 0))
         body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        self.download_bar = DownloadButton(body, self.app, "④ Image → Image", self._download_needs, self._check_models)
         t2i.transformer.trace_add("write", lambda *a: self._sync_model())
         for var in (self.transformer, self.text_encoder, self.vae, self.base_dir):
             var.trace_add("write", lambda *a: self._check_models())
@@ -3450,6 +3482,19 @@ class I2ITab(T2ITab):
 
     def _generator(self, settings):
         return sdxl_i2i.generate if sdxl_i2i.is_sdxl(settings.transformer) else generate_t2i
+
+    def _download_needs(self):
+        if self._is_sdxl():  # checkpoint SDXL choisi : seules ses configs se téléchargent (le checkpoint est le vôtre)
+            if any(not (sdxl_i2i.SDXL_BASE / f).is_file() for f in sdxl_i2i.REQUIRED_BASE_FILES):
+                return [downloads.Need("Configs SDXL", [downloads.SDXL_CONFIGS],
+                                       target=lambda s, r: sdxl_i2i.SDXL_BASE)]
+            return []
+        needs = super()._download_needs()
+        if self.same_model.get():  # « même transformer » : c'est le champ de l'onglet ② qui reçoit le fichier
+            for need in needs:
+                if need.title == "Transformer Chroma":
+                    need.apply = setter(self.app.t2i.transformer)
+        return needs
 
     def _collect(self):
         settings = super()._collect()
@@ -4577,6 +4622,7 @@ class FaceSwapTab(ttk.Frame):
         self.models_status = ttk.Label(body, text="", style="Muted.TLabel", justify="left",
                                        wraplength=SIDEBAR_WIDTH - 60)
         self.models_status.pack(anchor="w")
+        self.download_bar = DownloadButton(body, self.app, "③ Face swap", self._download_needs, self._check_models)
         for var in (self.detector_dir, self.swapper_path, self.gfpgan_path):
             var.trace_add("write", lambda *a: self._check_models())
         self._check_models()
@@ -4626,6 +4672,22 @@ class FaceSwapTab(ttk.Frame):
         missing = face_swap_engine.check_models(s)
         self.models_status.configure(text=("✗ " + "\n".join(missing)) if missing else "✓ Tous les modèles sont présents",
                                      foreground=DANGER if missing else SUCCESS)
+        if getattr(self, "download_bar", None):
+            self.download_bar.refresh()
+
+    def _download_needs(self):
+        needs = []
+        det = Path(self.detector_dir.get().strip() or face_swap_engine.DEFAULT_DETECTOR_DIR)
+        if any(not (det / f).is_file() for f in ("det_10g.onnx", "w600k_r50.onnx")):
+            needs.append(downloads.Need("Détection + empreinte des visages", [downloads.BUFFALO_L],
+                                        target=lambda s, r, d=det: d, apply=setter(self.detector_dir)))
+        for title, var, default, source in (
+                ("Remplacement du visage", self.swapper_path, face_swap_engine.DEFAULT_SWAPPER, downloads.INSWAPPER),
+                ("Restauration du visage", self.gfpgan_path, face_swap_engine.DEFAULT_GFPGAN, downloads.GFPGAN)):
+            path = Path(var.get().strip() or default)
+            if not path.is_file():
+                needs.append(downloads.Need(title, [source], target=lambda s, r, p=path: p, apply=setter(var)))
+        return needs
 
     def _browse_file(self, var, types):
         current = Path(var.get())
@@ -4898,6 +4960,961 @@ class FaceSwapTab(ttk.Frame):
         self.after_cancel(self._poll_job)
 
 
+# ---------------------------------------------------------------------------
+# Téléchargement des modèles manquants
+# ---------------------------------------------------------------------------
+
+
+def file_ok(var):
+    path = var.get().strip()
+    return bool(path) and Path(path).is_file()
+
+
+def setter(var, then=None):
+    """Fonction qui place le chemin téléchargé dans le champ `var` (puis appelle `then`)."""
+    def apply(path):
+        var.set(str(path))
+        if then:
+            then()
+    return apply
+
+
+def bundle_missing(source, folder):
+    """True si un fichier du groupe (configs) manque dans `folder`."""
+    return any(not (Path(folder) / rel).is_file() for _, rel in source.files)
+
+
+class DownloadButton:
+    """Bouton « Télécharger les modèles manquants » d'une carte de modèles : visible seulement quand un composant
+    obligatoire manque et que le téléchargeur sait le récupérer. `needs()` renvoie la liste des downloads.Need."""
+
+    def __init__(self, parent, app, title, needs, on_done):
+        self.app, self.title, self.needs, self.on_done = app, title, needs, on_done
+        self.frame = ttk.Frame(parent, style="Inner.TFrame")
+        ttk.Button(self.frame, text="⬇  Télécharger les modèles manquants…", style="Accent.TButton",
+                   command=self.open).pack(fill="x")
+        self.info = ttk.Label(self.frame, text="", style="Muted.TLabel")
+        self.info.pack(anchor="w", pady=(4, 0))
+        self.shown = False
+
+    def _current(self):
+        try:
+            return self.needs()
+        except Exception:
+            traceback.print_exc()
+            return []
+
+    def refresh(self):
+        needs = [n for n in self._current() if not n.optional]
+        if needs:
+            size = sum(n.source.size for n in needs)
+            self.info.configure(text=f"{len(needs)} élément(s) manquant(s) · environ {downloads.fmt_size(size)}")
+            if not self.shown:
+                self.frame.pack(fill="x", pady=(10, 0))
+        elif self.shown:
+            self.frame.pack_forget()
+        self.shown = bool(needs)
+
+    def open(self):
+        needs = self._current()
+        if needs:
+            DownloadDialog(self.app, self.title, needs, self.on_done)
+
+
+class DownloadDialog:
+    """Liste des modèles à télécharger, avec leur taille, leur dossier de destination et l'espace disque ;
+    puis téléchargement (un fichier à la fois, reprise possible) et mise à jour des chemins de l'onglet."""
+
+    def __init__(self, app, title, needs, on_done):
+        self.app, self.needs, self.on_done = app, needs, on_done
+        self.events = queue.Queue()
+        self.cancel = threading.Event()
+        self.worker = None
+        self.win, body = modal(app, f"Télécharger les modèles — {title}")
+        self.win.protocol("WM_DELETE_WINDOW", self._close)
+        self.win.bind("<Escape>", lambda e: self._close())
+        body.columnconfigure(0, weight=1)
+
+        ttk.Label(body, text="Modèles manquants", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(body, text="Rangés comme dans ComfyUI (diffusion_models, text_encoders, vae, loras…) dans le "
+                             "dossier des modèles ; les configs vont dans le dossier d'Emaki. Un téléchargement "
+                             "interrompu reprend là où il s'était arrêté.",
+                  style="Muted.TLabel", wraplength=720, justify="left").grid(row=1, column=0, sticky="w", pady=(2, 10))
+
+        self.root_var = tk.StringVar(value=str(app.models_root()))
+        row = 2
+        if any(n.uses_models_root() for n in needs):
+            ttk.Label(body, text="Dossier des modèles", style="Muted.TLabel").grid(row=row, column=0, sticky="w")
+            line = ttk.Frame(body, style="Inner.TFrame")
+            line.grid(row=row + 1, column=0, sticky="ew", pady=(2, 10))
+            ttk.Entry(line, textvariable=self.root_var).pack(side="left", fill="x", expand=True)
+            ttk.Button(line, text="…", width=3, command=self._browse_root).pack(side="left", padx=(6, 0))
+            self.root_var.trace_add("write", lambda *a: self._update())
+            row += 2
+
+        table = ttk.Frame(body, style="Inner.TFrame")
+        table.grid(row=row, column=0, sticky="ew")
+        table.columnconfigure(1, weight=1)
+        self.rows = []
+        for i, need in enumerate(needs):
+            enabled = tk.BooleanVar(value=need.enabled)
+            check = ttk.Checkbutton(table, variable=enabled, command=self._update)
+            check.grid(row=i * 2, column=0, sticky="nw", padx=(0, 6), pady=(6, 0))
+            head = ttk.Frame(table, style="Inner.TFrame")
+            head.grid(row=i * 2, column=1, sticky="ew", pady=(6, 0))
+            title_text = need.title + ("  (facultatif)" if need.optional else "")
+            ttk.Label(head, text=title_text, style="TLabel").pack(side="left")
+            choice = tk.StringVar(value=need.source.label)
+            if len(need.choices) > 1:
+                combo = ttk.Combobox(head, textvariable=choice, state="readonly", width=34,
+                                     values=[s.label for s in need.choices])
+                combo.pack(side="left", padx=(10, 0))
+                combo.bind("<<ComboboxSelected>>", lambda e: self._update())
+            else:
+                ttk.Label(head, text="· " + need.source.label, style="Muted.TLabel").pack(side="left", padx=(6, 0))
+            size = ttk.Label(head, text="", style="TLabel", font=("Segoe UI Semibold", 10))
+            size.pack(side="right")
+            detail = ttk.Label(table, text="", style="Muted.TLabel", wraplength=700, justify="left")
+            detail.grid(row=i * 2 + 1, column=1, sticky="w")
+            self.rows.append(dict(need=need, enabled=enabled, choice=choice, size=size, detail=detail, check=check))
+
+        tk.Frame(body, height=1, bg=BORDER).grid(row=row + 1, column=0, sticky="ew", pady=12)
+        self.disk_label = ttk.Label(body, text="", style="TLabel", justify="left", wraplength=720)
+        self.disk_label.grid(row=row + 2, column=0, sticky="w")
+
+        # Progression (affichée pendant le téléchargement)
+        self.progress_box = ttk.Frame(body, style="Inner.TFrame")
+        self.progress_box.grid(row=row + 3, column=0, sticky="ew", pady=(12, 0))
+        self.progress_box.columnconfigure(0, weight=1)
+        self.current_label = ttk.Label(self.progress_box, text="", style="Muted.TLabel")
+        self.current_label.grid(row=0, column=0, sticky="w")
+        self.current_bar = ttk.Progressbar(self.progress_box, maximum=1.0, style="Horizontal.TProgressbar")
+        self.current_bar.grid(row=1, column=0, sticky="ew", pady=(4, 8))
+        self.total_label = ttk.Label(self.progress_box, text="", style="Muted.TLabel")
+        self.total_label.grid(row=2, column=0, sticky="w")
+        self.total_bar = ttk.Progressbar(self.progress_box, maximum=1.0, style="Horizontal.TProgressbar")
+        self.total_bar.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        self.progress_box.grid_remove()
+
+        buttons = ttk.Frame(body, style="Inner.TFrame")
+        buttons.grid(row=row + 4, column=0, sticky="ew", pady=(16, 0))
+        self.go_btn = ttk.Button(buttons, text="Télécharger", style="Accent.TButton", command=self._start)
+        self.go_btn.pack(side="right")
+        self.close_btn = ttk.Button(buttons, text="Fermer", command=self._close)
+        self.close_btn.pack(side="right", padx=8)
+
+        self._update()
+        show_modal(self.win, app)
+        # Tailles exactes demandées au serveur en arrière-plan (celles du catalogue s'affichent d'abord).
+        sources = [s for n in needs for s in n.choices]
+        threading.Thread(target=self._refresh_sizes, args=(sources,), daemon=True).start()
+        self._poll_job = self.win.after(100, self._poll)
+
+    # -- affichage
+    def _browse_root(self):
+        path = filedialog.askdirectory(title="Dossier des modèles (organisé comme ComfyUI/models)",
+                                       initialdir=self.root_var.get() if Path(self.root_var.get()).is_dir() else ROOT,
+                                       parent=self.win)
+        if path:
+            self.root_var.set(str(Path(path)))
+
+    def _selected(self):
+        """[(need, destination)] des lignes cochées ; met à jour le choix de chaque besoin."""
+        root = self.root_var.get().strip() or str(MODELS_DIR)
+        items = []
+        for r in self.rows:
+            need = r["need"]
+            labels = [s.label for s in need.choices]
+            if r["choice"].get() in labels:
+                need.choice = labels.index(r["choice"].get())
+            need.enabled = bool(r["enabled"].get())
+            r["dest"] = need.destination(root)
+            if need.enabled:
+                items.append((need, r["dest"]))
+        return items
+
+    def _update(self):
+        items = self._selected()
+        plan = downloads.Plan(items)
+        for r in self.rows:
+            need = r["need"]
+            remaining = plan.remaining(need, r["dest"])
+            size = downloads.fmt_size(need.source.size)
+            if remaining < need.source.size:
+                size += f"  (reste {downloads.fmt_size(remaining)})"
+            r["size"].configure(text=size, foreground=TEXT if need.enabled else MUTED)
+            detail = f"→ {r['dest']}"
+            if need.source.note:
+                detail += f"\n{need.source.note}"
+            r["detail"].configure(text=detail)
+        lines, blocked = [], False
+        total = sum(plan.remaining(n, d) for n, d in items)
+        for disk in plan.by_disk().values():
+            text = (f"{disk['label']} : {downloads.fmt_size(disk['free'])} libres, {downloads.fmt_size(disk['needed'])} "
+                    f"à télécharger")
+            if disk["status"] == "insufficient":
+                text = f"✗ {text} : il manque {downloads.fmt_size(-disk['after'])}. Libérez de la place ou choisissez " \
+                       f"un autre dossier des modèles."
+                blocked = True
+            elif disk["status"] == "low":
+                text = f"⚠ {text} : il ne restera que {downloads.fmt_size(disk['after'])}."
+            else:
+                text = f"✓ {text} : il restera {downloads.fmt_size(disk['after'])}."
+            lines.append((text, disk["status"]))
+        worst = "insufficient" if blocked else ("low" if any(s == "low" for _, s in lines) else "ok")
+        self.disk_label.configure(text="\n".join(t for t, _ in lines) or "Rien à télécharger.",
+                                  foreground={"insufficient": DANGER, "low": WARNING, "ok": SUCCESS}[worst])
+        running = self.worker is not None and self.worker.is_alive()
+        if not running:
+            self.go_btn.configure(text=f"Télécharger ({downloads.fmt_size(total)})" if items else "Télécharger",
+                                  state="normal" if items and not blocked else "disabled")
+
+    # -- tailles
+    def _refresh_sizes(self, sources):
+        downloads.refresh_sizes(sources, stop=self.cancel.is_set)
+        self.events.put(("sizes", None))
+
+    # -- téléchargement
+    def _start(self):
+        items = self._selected()
+        if not items:
+            return
+        for r in self.rows:
+            r["check"].configure(state="disabled")
+        if any(n.uses_models_root() for n, _ in items):  # dossier retenu pour les prochains téléchargements
+            self.app.models_root_var.set(self.root_var.get().strip())
+        self.cancel.clear()
+        self.go_btn.configure(state="disabled", text="Téléchargement…")
+        self.close_btn.configure(text="Arrêter")
+        self.progress_box.grid()
+        self.total_size = sum(downloads.Plan().remaining(n, d) or 1 for n, d in items)
+        self.done_before, self.t0, self.received = 0, time.time(), 0
+        self.worker = threading.Thread(target=self._run, args=(items,), daemon=True)
+        self.worker.start()
+
+    def _run(self, items):
+        base = 0
+        for k, (need, dest) in enumerate(items, 1):
+            start = downloads.Plan().remaining(need, dest)
+            already = need.source.size - start
+
+            def progress(done, total, k=k, need=need, base=base, already=already):
+                self.events.put(("progress", (k, len(items), need.source.label, done, total, base + done - already)))
+
+            try:
+                path = downloads.fetch(need, dest, progress=progress, cancel=self.cancel,
+                                       log=lambda m: self.events.put(("log", m)))
+            except downloads.Cancelled:
+                self.events.put(("cancelled", None))
+                return
+            except Exception as e:
+                traceback.print_exc()
+                self.events.put(("error", f"{need.source.label} : {e}"))
+                return
+            self.events.put(("item_done", (need, path)))
+            base += start
+        self.events.put(("done", None))
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "sizes":
+                    if not (self.worker and self.worker.is_alive()):
+                        self._update()
+                elif kind == "progress":
+                    k, n, label, done, total, overall = payload
+                    self.current_bar["value"] = done / total if total else 0
+                    self.current_label.configure(text=f"{k}/{n} · {label} : {downloads.fmt_size(done)} / "
+                                                      f"{downloads.fmt_size(total or 0)}")
+                    elapsed = max(time.time() - self.t0, 1e-3)
+                    speed = max(overall, 0) / elapsed
+                    left = (self.total_size - overall) / speed if speed > 0 else None
+                    self.total_bar["value"] = min(1.0, overall / self.total_size)
+                    self.total_label.configure(
+                        text=f"Total : {downloads.fmt_size(max(overall, 0))} / {downloads.fmt_size(self.total_size)}"
+                             f" · {downloads.fmt_size(speed)}/s" + (f" · reste ≈ {fmt_duration(left)}" if left else ""))
+                elif kind == "item_done":
+                    need, path = payload
+                    if need.apply:
+                        need.apply(path)
+                elif kind == "done":
+                    self._finish("✓ Téléchargement terminé : les chemins de l'onglet ont été mis à jour.", SUCCESS)
+                elif kind == "cancelled":
+                    self._finish("Téléchargement arrêté. Il reprendra là où il s'est arrêté au prochain essai.",
+                                 WARNING)
+                elif kind == "error":
+                    self._finish(f"✗ {payload}\nVérifiez la connexion (ou le proxy), puis relancez : le "
+                                 f"téléchargement reprendra là où il s'est arrêté.", DANGER)
+        except queue.Empty:
+            pass
+        if self.win.winfo_exists():
+            self._poll_job = self.win.after(150, self._poll)
+
+    def _finish(self, text, color):
+        self.current_label.configure(text=text, foreground=color)
+        self.close_btn.configure(text="Fermer")
+        self.go_btn.configure(state="disabled", text="Télécharger")
+        if self.on_done:
+            self.on_done()
+
+    def _close(self):
+        if self.worker and self.worker.is_alive():
+            if not messagebox.askyesno("Téléchargement en cours", "Arrêter le téléchargement ?\n\nIl reprendra là "
+                                       "où il s'est arrêté au prochain essai.", parent=self.win):
+                return
+            self.cancel.set()
+            return  # la fenêtre reste ouverte jusqu'à l'arrêt effectif (message « arrêté »)
+        self.cancel.set()
+        self.win.destroy()
+
+
+# ---------------------------------------------------------------------------
+# Onglet ⑥ : son -> vidéo (Wan 2.2 S2V)
+# ---------------------------------------------------------------------------
+
+S2V_RESOLUTIONS = {
+    "480p (~832×480)": 832 * 480,
+    "Rapide (~512×512)": 512 * 512,
+    "640×640 (workflow ComfyUI)": 640 * 640,
+    "720p (~1280×720, lent)": 1280 * 720,
+}
+# Recherche automatique dans un dossier « models » organisé comme ComfyUI (ou celui du projet).
+S2V_SEARCH = {
+    "checkpoint": ["diffusion_models/*s2v*fp8*.safetensors", "diffusion_models/*s2v*.safetensors",
+                   "unet/*s2v*.safetensors", "*s2v*.safetensors"],
+    "audio_encoder": ["audio_encoders/wav2vec2*large*.safetensors", "audio_encoders/wav2vec2*.safetensors",
+                      "wav2vec2*.safetensors"],
+    "lora": ["loras/*lightx2v*4step*.safetensors", "loras/*lightx2v*.safetensors", "loras/*[Ll]ightning*.safetensors"],
+}
+AUDIO_FILE_TYPES = [("Sons et vidéos", S2V_AUDIO_TYPES), ("Tous les fichiers", "*.*")]
+# Le lecteur garde chaque frame en image Tk à la taille de l'écran (~2,5 Mo) : aperçu limité aux 10 premières
+# secondes ; la vidéo enregistrée est complète (« Lire avec le son »).
+S2V_PREVIEW_FRAMES = 160
+
+
+def auto_detect_s2v(hint):
+    found = {}
+    for key, patterns in S2V_SEARCH.items():
+        for root in find_models_dirs(hint):
+            matches = [m for p in patterns for m in sorted(root.glob(p))]
+            if matches:
+                found[key] = str(matches[0])
+                break
+    return found
+
+
+class S2VTab(ttk.Frame):
+    """Onglet ⑥ Son → Vidéo : le personnage de l'image chante ou parle sur un son (Wan 2.2 S2V, voir s2v.py)."""
+
+    GENERATE_TEXT = "Générer la vidéo chantée"
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=20)
+        self.app = app
+        self.events = queue.Queue()
+        self.worker = None
+        self.cancel_event = threading.Event()
+        self.image_path = self.image_size = None
+        self.audio_length = None
+        self.last_video = None
+        self.paned, left, self.generate_btn, canvas, right = split_panes(self, self.GENERATE_TEXT, self._generate)
+        self.paned.pack(fill="both", expand=True)
+        app._scroll_canvases.append(canvas)
+        self._build_sidebar(left)
+        self._build_preview(right)
+        self._poll_job = self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ UI
+    def _note(self, body, text):
+        label = ttk.Label(body, text=text, style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60, justify="left")
+        label.pack(anchor="w", fill="x", pady=(8, 0))
+        body.bind("<Configure>", lambda e: label.configure(wraplength=max(e.width - 10, 150)), add="+")
+        return label
+
+    def _build_sidebar(self, left):
+        gap = dict(fill="x", pady=(0, 14))
+
+        # Personnage
+        outer, body = card(left, "Personnage (image de référence)")
+        outer.pack(**gap)
+        self.image_label = ttk.Label(body, style="Drop.TLabel", text="Cliquez pour choisir une image\n\nPNG, JPG, WEBP",
+                                     cursor="hand2")
+        self.image_label.pack(fill="x", ipady=50)
+        self.image_label.bind("<Button-1>", lambda e: self._browse_image())
+        self.image_info = ttk.Label(body, text="", style="Muted.TLabel")
+        self.image_info.pack(fill="x", pady=(8, 0))
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="↳  Dernière image de ②", command=self._use_last_t2i).pack(side="left", fill="x",
+                                                                                      expand=True)
+        ttk.Button(row, text="↳  Image de ⑤", command=self._use_i2v_image).pack(side="left", fill="x", expand=True,
+                                                                              padx=(6, 0))
+        self._note(body, "Visage net et bouche visible, de face ou de trois-quarts : la synchronisation des lèvres "
+                         "en dépend. Un personnage seul donne les meilleurs résultats.")
+
+        # Son
+        outer, body = card(left, "Son")
+        outer.pack(**gap)
+        self.audio_var = tk.StringVar()
+        path_row(body, "Chanson ou voix (MP3, WAV, FLAC, M4A… ou une vidéo)", self.audio_var, self._browse_audio)
+        self.audio_info = ttk.Label(body, text="", style="Muted.TLabel")
+        self.audio_info.pack(anchor="w")
+        times = ttk.Frame(body, style="Inner.TFrame")
+        times.pack(fill="x", pady=(8, 0))
+        times.columnconfigure(0, weight=1)
+        times.columnconfigure(1, weight=1)
+        self.start_var, self.duration_var = tk.DoubleVar(value=0.0), tk.DoubleVar(value=10.0)
+        self.to_end_var = tk.BooleanVar(value=False)
+        ttk.Label(times, text="Début (s)", style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 3))
+        ttk.Label(times, text="Durée (s)", style="Muted.TLabel").grid(row=0, column=1, sticky="w", pady=(0, 3),
+                                                                     padx=(12, 0))
+        ttk.Spinbox(times, from_=0, to=36000, increment=0.5, textvariable=self.start_var).grid(row=1, column=0,
+                                                                                            sticky="ew")
+        self.duration_spin = ttk.Spinbox(times, from_=0.5, to=36000, increment=0.5, textvariable=self.duration_var)
+        self.duration_spin.grid(row=1, column=1, sticky="ew", padx=(12, 0))
+        ttk.Checkbutton(body, text="Jusqu'à la fin du son", variable=self.to_end_var,
+                        command=self._update_plan).pack(anchor="w", pady=(8, 0))
+        self.plan_label = self._note(body, "")
+        self.audio_var.trace_add("write", lambda *a: self._on_audio_changed())
+        for var in (self.start_var, self.duration_var):
+            var.trace_add("write", lambda *a: self._update_plan())
+
+        # Prompt
+        outer, body = card(left, "Prompt")
+        prompt_font_buttons(outer.winfo_children()[0])
+        outer.pack(**gap)
+        library = PromptLibraryBar(body, "s2v")
+        library.pack(fill="x", pady=(0, 10))
+        ttk.Label(body, text="Décrivez l'action et la scène (chante, danse, gestes, décor, caméra). Le mouvement des "
+                             "lèvres vient du son, pas du texte.", style="Muted.TLabel",
+                  wraplength=SIDEBAR_WIDTH - 60, justify="left").pack(anchor="w", pady=(0, 6))
+        self.prompt = text_area(body, 6)
+        self.prompt.pack(fill="x")
+        self.token_counter = TokenCounter(self.prompt, body,
+                                          lambda: Path(self.base_dir.get().strip() or BASE_DIR) / "tokenizer")
+        ttk.Label(body, text="Prompt négatif · utilisé seulement si CFG > 1", style="Muted.TLabel").pack(
+            anchor="w", pady=(12, 6))
+        self.negative = text_area(body, 3)
+        self.negative.pack(fill="x")
+        library.attach(self.prompt, self.negative)
+
+        # Paramètres
+        outer, body = card(left, "Paramètres")
+        outer.pack(**gap)
+        self.badge = ttk.Label(outer.winfo_children()[0], text="", style="Badge.TLabel")
+        self.badge.pack(side="right")
+        self.resolution = tk.StringVar(value=next(iter(S2V_RESOLUTIONS)))
+        self.width_var, self.height_var = tk.IntVar(value=832), tk.IntVar(value=448)
+        self.steps_var, self.cfg_var = tk.IntVar(value=4), tk.DoubleVar(value=1.0)
+        self.shift_var, self.sampler_var = tk.DoubleVar(value=8.0), tk.StringVar(value="uni_pc")
+        self.scheduler_var = tk.StringVar(value="simple")
+        self.quality_var = tk.StringVar(value=VIDEO_QUALITY["balanced"][0])
+        self.sage_var = tk.BooleanVar(value=True)
+        self.seed_var, self.random_seed = tk.StringVar(value=""), tk.BooleanVar(value=True)
+        body.columnconfigure(1, weight=1)
+        body.columnconfigure(3, weight=1)
+
+        def field(r, c, label, widget, span=2):
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=r, column=c, sticky="w", pady=(0, 3),
+                                                                   padx=(0 if c == 0 else 12, 0))
+            widget.grid(row=r + 1, column=c, columnspan=span, sticky="ew", pady=(0, 10),
+                        padx=(0 if c == 0 else 12, 0))
+
+        res = ttk.Combobox(body, textvariable=self.resolution, values=list(S2V_RESOLUTIONS), state="readonly")
+        res.bind("<<ComboboxSelected>>", lambda e: self._update_size())
+        field(0, 0, "Résolution (au format de l'image, multiples de 64)", res, span=4)
+        field(2, 0, "Largeur", ttk.Spinbox(body, from_=256, to=1920, increment=64, textvariable=self.width_var))
+        field(2, 2, "Hauteur", ttk.Spinbox(body, from_=256, to=1920, increment=64, textvariable=self.height_var))
+        field(4, 0, "Steps", ttk.Spinbox(body, from_=1, to=60, textvariable=self.steps_var))
+        field(4, 2, "CFG", ttk.Spinbox(body, from_=1.0, to=10.0, increment=0.5, textvariable=self.cfg_var))
+        field(6, 0, "Sampler", sampler_combo(body, self.sampler_var))
+        field(6, 2, "Scheduler", scheduler_combo(body, self.scheduler_var))
+        field(8, 0, "Shift", ttk.Spinbox(body, from_=1.0, to=20.0, increment=0.5, textvariable=self.shift_var))
+        field(8, 2, "Qualité H.264", ttk.Combobox(body, textvariable=self.quality_var, state="readonly",
+                                                  values=[label for label, _, _ in VIDEO_QUALITY.values()]))
+        ttk.Label(body, text="Seed", style="Muted.TLabel").grid(row=10, column=0, sticky="w", pady=(0, 3))
+        seed = ttk.Frame(body, style="Inner.TFrame")
+        seed.grid(row=11, column=0, columnspan=4, sticky="ew")
+        self.seed_entry = ttk.Entry(seed, textvariable=self.seed_var, state="disabled")
+        self.seed_entry.pack(side="left", fill="x", expand=True)
+        ttk.Checkbutton(seed, text="Aléatoire", variable=self.random_seed, command=self._toggle_seed).pack(
+            side="left", padx=(12, 0))
+        sage_ok = sage_available()
+        ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
+                        text="SageAttention : attention plus rapide" if sage_ok
+                        else "SageAttention : paquet non installé").grid(row=12, column=0, columnspan=4, sticky="w",
+                                                                         pady=(12, 0))
+        recommended = ttk.Button(body, text="Réglages du workflow ComfyUI", command=self._apply_recommended)
+        recommended.grid(row=13, column=0, columnspan=4, sticky="ew", pady=(12, 0))
+        Tooltip(recommended, lambda: "uni_pc / simple, shift 8 ; avec un LoRA : 4 steps, CFG 1 ; sans LoRA : "
+                                     "20 steps, CFG 6.")
+
+        # LoRA
+        outer, body = card(left, "LoRA d'accélération (facultatif)")
+        outer.pack(**gap)
+        self.lora_var, self.lora_strength = tk.StringVar(), tk.DoubleVar(value=1.0)
+        path_row(body, "LoRA lightx2v 4 steps (.safetensors)", self.lora_var, self._browse_lora)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="Force", style="Muted.TLabel").pack(side="left")
+        ttk.Spinbox(row, from_=0.0, to=2.0, increment=0.05, textvariable=self.lora_strength, width=8).pack(
+            side="left", padx=(8, 0))
+        self._note(body, "Avec le LoRA (ex. wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise) : 4 steps, CFG 1. "
+                         "Sans LoRA : 20 steps, CFG 6, environ 10 fois plus long.")
+        self.lora_var.trace_add("write", lambda *a: self._update_badge())
+        for var in (self.steps_var, self.cfg_var):
+            var.trace_add("write", lambda *a: self._update_badge())
+
+        # Chemins des modèles
+        outer, body = card(left, "Chemins des modèles")
+        outer.pack(**gap)
+        self.checkpoint, self.audio_encoder = tk.StringVar(), tk.StringVar()
+        self.text_encoder, self.vae = tk.StringVar(), tk.StringVar()
+        self.base_dir, self.output_dir = tk.StringVar(value=str(BASE_DIR)), tk.StringVar(value=str(OUTPUTS_DIR))
+        st = [("safetensors", "*.safetensors")]
+        path_row(body, "Transformer S2V (wan2.2_s2v_14B_fp8_scaled.safetensors)", self.checkpoint,
+                 lambda: self._browse_file(self.checkpoint, "Transformer Wan 2.2 S2V", st))
+        path_row(body, "Encodeur audio (wav2vec2_large_english_fp16.safetensors)", self.audio_encoder,
+                 lambda: self._browse_file(self.audio_encoder, "Encodeur audio wav2vec2", st))
+        path_row(body, "Encodeur de texte UMT5 : checkpoint AIO de ⑤, ou umt5_xxl_fp8…", self.text_encoder,
+                 lambda: self._browse_file(self.text_encoder, "Encodeur de texte", st))
+        path_row(body, "VAE Wan 2.1 : checkpoint AIO de ⑤, ou wan_2.1_vae.safetensors", self.vae,
+                 lambda: self._browse_file(self.vae, "VAE Wan 2.1", st))
+        path_row(body, "Composants : configs, tokenizer (dossier, comme ⑤)", self.base_dir,
+                 lambda: self._browse_dir(self.base_dir, "Dossier des composants"))
+        path_row(body, "Dossier de sortie des vidéos", self.output_dir,
+                 lambda: self._browse_dir(self.output_dir, "Dossier de sortie"))
+        self.models_status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
+                                       justify="left")
+        self.models_status.pack(anchor="w")
+        body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        self.download_bar = DownloadButton(body, self.app, "⑥ Son → Vidéo", self._download_needs, self._check_models)
+        for var in (self.checkpoint, self.audio_encoder, self.text_encoder, self.vae, self.base_dir, self.lora_var):
+            var.trace_add("write", lambda *a: self._check_models())
+
+    def _build_preview(self, right):
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+        outer, body = card(right)
+        outer.grid(row=0, column=0, sticky="nsew")
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="Prévisualisation", style="CardTitle.TLabel").pack(side="left")
+        self.listen_btn = ttk.Button(head, text="🔊  Lire avec le son", style="Accent.TButton", state="disabled",
+                                     command=self._play_with_sound)
+        self.listen_btn.pack(side="right")
+        Tooltip(self.listen_btn, lambda: "Ouvre la vidéo dans le lecteur de Windows (l'aperçu ci-dessous est muet).")
+        ttk.Button(head, text="Dossier des vidéos", command=self._open_outputs).pack(side="right", padx=8)
+        ttk.Button(head, text="Ouvrir une vidéo…", command=self._open_video).pack(side="right")
+        self.video_name = ttk.Label(head, text="", style="Muted.TLabel")
+        self.video_name.pack(side="right", padx=8)
+        self.player = VideoPlayer(body)
+        self.player.pack(fill="both", expand=True)
+
+        outer, body = card(right)
+        outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
+        self.panel = ProgressPanel(body, stages=STAGES_S2V)
+        self.panel.pack(fill="x")
+
+    # ------------------------------------------------------------ image
+    def _browse_image(self):
+        current = Path(self.image_path).parent if self.image_path else ROOT / "inputs"
+        path = filedialog.askopenfilename(title="Image du personnage", filetypes=IMAGE_TYPES, initialdir=current)
+        if path:
+            self._load_image(path)
+
+    def _load_image(self, path, quiet=False):
+        try:
+            image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{e}")
+            return
+        self.image_path, self.image_size = str(path), image.size
+        thumb = image.copy()
+        thumb.thumbnail((SIDEBAR_WIDTH - 50, 260), Image.Resampling.LANCZOS)
+        self._image_photo = ImageTk.PhotoImage(thumb)
+        self.image_label.configure(image=self._image_photo, text="")
+        self.image_label.pack_configure(ipady=0)
+        self.image_info.configure(text=f"{Path(path).name}  ·  {image.size[0]}×{image.size[1]}  ·  cliquez pour "
+                                       f"changer")
+        if not quiet:
+            self._update_size()
+
+    def _use_last_t2i(self):
+        path = self.app.t2i.last_image
+        if path and Path(path).is_file():
+            self._load_image(path)
+        else:
+            messagebox.showinfo("Texte → Image", "Aucune image générée pour l'instant dans « ② Texte → Image ».")
+
+    def _use_i2v_image(self):
+        if self.app.image_path and Path(self.app.image_path).is_file():
+            self._load_image(self.app.image_path)
+        else:
+            messagebox.showinfo("Image → Vidéo", "Aucune image de départ dans « ⑤ Image → Vidéo ».")
+
+    def use_image(self, path):
+        """Reçoit une image d'un autre onglet et affiche cet onglet."""
+        self._load_image(path)
+        self.app.notebook.select(self)
+
+    def _update_size(self):
+        if self.image_size:
+            w, h = s2v_fit_size(*self.image_size, S2V_RESOLUTIONS.get(self.resolution.get(), 832 * 480))
+            self.width_var.set(w)
+            self.height_var.set(h)
+
+    # ------------------------------------------------------------- son
+    def _browse_audio(self):
+        current = Path(self.audio_var.get())
+        path = filedialog.askopenfilename(title="Son", filetypes=AUDIO_FILE_TYPES,
+                                          initialdir=current.parent if current.parent.is_dir() else ROOT)
+        if path:
+            self.audio_var.set(str(Path(path)))
+
+    def _on_audio_changed(self):
+        path = self.audio_var.get().strip()
+        self.audio_length = None
+        if path and Path(path).is_file():
+            try:
+                self.audio_length = audio_duration(path)
+            except Exception:
+                self.audio_info.configure(text="⚠ Son illisible", foreground=WARNING)
+            else:
+                self.audio_info.configure(text=f"Durée du son : {fmt_duration(self.audio_length)}  "
+                                               f"({self.audio_length:.1f} s)", foreground=MUTED)
+        else:
+            self.audio_info.configure(text="", foreground=MUTED)
+        self._update_plan()
+
+    def _excerpt(self):
+        """(début, durée) de l'extrait, durée None : jusqu'à la fin ; lève ValueError si invalide."""
+        try:
+            start = max(0.0, float(self.start_var.get()))
+            duration = None if self.to_end_var.get() else float(self.duration_var.get())
+        except (tk.TclError, ValueError):
+            raise ValueError("Début et durée : des nombres de secondes (ex. 12.5).")
+        if duration is not None and duration <= 0:
+            raise ValueError("La durée doit être positive.")
+        return start, duration
+
+    def _update_plan(self):
+        self.duration_spin.configure(state="disabled" if self.to_end_var.get() else "normal")
+        try:
+            start, duration = self._excerpt()
+        except ValueError as e:
+            self.plan_label.configure(text=f"⚠ {e}", foreground=WARNING)
+            return
+        if self.audio_length is not None:
+            if start >= self.audio_length:
+                self.plan_label.configure(text=f"⚠ Le son ne dure que {self.audio_length:.1f} s.", foreground=WARNING)
+                return
+            duration = self.audio_length - start if duration is None else min(duration, self.audio_length - start)
+        if duration is None:
+            self.plan_label.configure(text="Extrait : jusqu'à la fin du son.", foreground=MUTED)
+            return
+        frames = math.ceil(duration * 16)
+        chunks = math.ceil(frames / S2V_CHUNK_FRAMES)
+        self.plan_label.configure(
+            text=f"Extrait {start:.1f} → {start + duration:.1f} s : {frames} frames, {chunks} segment(s) de 5 s "
+                 f"générés l'un après l'autre.", foreground=MUTED)
+
+    # ---------------------------------------------------------- réglages
+    def _toggle_seed(self):
+        self.seed_entry.configure(state="disabled" if self.random_seed.get() else "normal")
+
+    def _apply_recommended(self):
+        has_lora = bool(self.lora_var.get().strip())
+        self.sampler_var.set("uni_pc")
+        self.scheduler_var.set("simple")
+        self.shift_var.set(8.0)
+        self.steps_var.set(4 if has_lora else 20)
+        self.cfg_var.set(1.0 if has_lora else 6.0)
+
+    def _update_badge(self):
+        try:
+            text = f"{int(self.steps_var.get())} steps · CFG {float(self.cfg_var.get()):g}"
+        except (tk.TclError, ValueError):
+            text = ""
+        if self.lora_var.get().strip():
+            text += " · LoRA"
+        self.badge.configure(text=text)
+
+    def _browse_file(self, var, title, types):
+        current = Path(var.get())
+        path = filedialog.askopenfilename(title=title, filetypes=types,
+                                          initialdir=current.parent if current.parent.is_dir() else MODELS_DIR)
+        if path:
+            var.set(str(Path(path)))
+
+    def _browse_lora(self):
+        self._browse_file(self.lora_var, "LoRA (facultatif)", [("safetensors", "*.safetensors")])
+
+    def _browse_dir(self, var, title):
+        path = filedialog.askdirectory(title=title, initialdir=var.get() if Path(var.get()).is_dir() else ROOT)
+        if path:
+            var.set(str(Path(path)))
+
+    def _settings_for_check(self):
+        lora = self.lora_var.get().strip()
+        return S2VSettings(image="", audio="", prompt="", checkpoint=self.checkpoint.get().strip(),
+                           audio_encoder=self.audio_encoder.get().strip(), text_encoder=self.text_encoder.get().strip(),
+                           vae=self.vae.get().strip(), base_dir=self.base_dir.get().strip() or None,
+                           loras=[(lora, 1.0)] if lora else [])
+
+    def _check_models(self):
+        problems = check_s2v_models(self._settings_for_check())
+        if problems:
+            self.models_status.configure(text="✗ " + "\n✗ ".join(problems), foreground=DANGER)
+        else:
+            self.models_status.configure(text="✓ Tous les fichiers sont présents", foreground=SUCCESS)
+        if getattr(self, "download_bar", None):
+            self.download_bar.refresh()
+
+    def _download_needs(self):
+        needs = []
+        for title, var, source in (("Transformer S2V", self.checkpoint, downloads.S2V_FP8),
+                                   ("Encodeur audio", self.audio_encoder, downloads.WAV2VEC2)):
+            if not file_ok(var):
+                needs.append(downloads.Need(title, [source], apply=setter(var)))
+        # Encodeur de texte et VAE : le checkpoint AIO de ⑤ les contient ; sinon, les fichiers séparés de ComfyUI.
+        aio = self.app.checkpoint.get().strip()
+        for title, var, source in (("Encodeur de texte UMT5", self.text_encoder, downloads.UMT5_FP8),
+                                   ("VAE Wan 2.1", self.vae, downloads.WAN_VAE)):
+            if not file_ok(var):
+                if aio and Path(aio).is_file() and not var.get().strip():
+                    continue  # champ vide : rempli avec l'AIO (set_state)
+                needs.append(downloads.Need(title, [source], apply=setter(var)))
+        base = Path(self.base_dir.get().strip() or BASE_DIR)
+        if any(not (base / f).is_file() for f in S2V_BASE_FILES):
+            needs.append(downloads.Need("Configs Wan 2.1", [downloads.WAN_CONFIGS], target=lambda s, r, b=base: b,
+                                        apply=setter(self.base_dir)))
+        if not file_ok(self.lora_var):
+            needs.append(downloads.Need("LoRA d'accélération", [downloads.LIGHTX2V], optional=True,
+                                        apply=setter(self.lora_var, self._apply_recommended)))
+        return needs
+
+    # ------------------------------------------------------------ vidéos
+    def _outputs(self):
+        return Path(self.output_dir.get().strip() or OUTPUTS_DIR)
+
+    def _open_outputs(self):
+        self._outputs().mkdir(parents=True, exist_ok=True)
+        os.startfile(self._outputs())
+
+    def _open_video(self):
+        path = filedialog.askopenfilename(title="Ouvrir une vidéo", filetypes=VIDEO_TYPES, initialdir=self._outputs())
+        if path:
+            self._load_video(path)
+
+    def _load_video(self, path, quiet=False):
+        try:
+            reader = imageio.get_reader(path)
+            fps = reader.get_meta_data().get("fps", 16)
+            frames = []
+            for f in reader:
+                frames.append(Image.fromarray(f))
+                if len(frames) >= S2V_PREVIEW_FRAMES:
+                    break
+            reader.close()
+        except Exception as e:
+            if not quiet:
+                messagebox.showerror("Vidéo", f"Impossible de lire la vidéo :\n{e}")
+            return
+        self._show_video(path, frames, fps)
+
+    def _show_video(self, path, frames, fps):
+        self.last_video = str(path)
+        cut = len(frames) >= S2V_PREVIEW_FRAMES
+        self.video_name.configure(text=Path(path).name + ("  ·  aperçu : 10 premières secondes" if cut else ""))
+        self.player.load(frames[:S2V_PREVIEW_FRAMES], fps)
+        self.listen_btn.configure(state="normal")
+
+    def _play_with_sound(self):
+        if self.last_video and Path(self.last_video).is_file():
+            os.startfile(self.last_video)
+
+    # -------------------------------------------------------- génération
+    def _collect(self):
+        if not self.image_path:
+            raise ValueError("Choisissez l'image du personnage.")
+        audio = self.audio_var.get().strip()
+        if not audio or not Path(audio).is_file():
+            raise ValueError("Choisissez le son (chanson ou voix).")
+        start, duration = self._excerpt()
+        settings = self._settings_for_check()
+        problems = check_s2v_models(settings)
+        if problems:
+            raise ValueError("Modèle indisponible :\n" + "\n".join(problems))
+        seed = None
+        if not self.random_seed.get():
+            try:
+                seed = int(self.seed_var.get())
+            except ValueError:
+                raise ValueError("Seed invalide : entrez un nombre entier ou cochez « Aléatoire ».")
+        lora = self.lora_var.get().strip()
+        settings.loras = [(lora, float(self.lora_strength.get()))] if lora else []
+        settings.image, settings.audio = self.image_path, audio
+        settings.prompt = self.prompt.get("1.0", "end").strip()
+        settings.negative_prompt = self.negative.get("1.0", "end").strip()
+        settings.start, settings.duration = start, duration
+        settings.width, settings.height = int(self.width_var.get()), int(self.height_var.get())
+        settings.steps, settings.guidance_scale = int(self.steps_var.get()), float(self.cfg_var.get())
+        settings.shift, settings.sampler = float(self.shift_var.get()), self.sampler_var.get()
+        settings.scheduler, settings.seed = self.scheduler_var.get(), seed
+        settings.sage_attention = bool(self.sage_var.get())
+        settings.output_dir = self.output_dir.get().strip() or None
+        settings.video_quality = next((k for k, (label, _, _) in VIDEO_QUALITY.items()
+                                       if label == self.quality_var.get()), "balanced")
+        if settings.width % 64 or settings.height % 64:
+            raise ValueError("Largeur et hauteur : des multiples de 64 (ex. 832 × 448).")
+        if settings.sampler.startswith("uni_pc") and settings.steps < 2:
+            raise ValueError("UniPC demande au moins 2 steps.")
+        return settings
+
+    def _generate(self):
+        if self.worker and self.worker.is_alive():  # le bouton sert alors à annuler
+            self._request_cancel()
+            return
+        if self.app.is_busy():
+            return
+        try:
+            settings = self._collect()
+        except (ValueError, tk.TclError) as e:
+            messagebox.showwarning("Paramètres", str(e))
+            return
+        self.app._save_state()
+        self.cancel_event.clear()
+        self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
+        self.panel.start(settings)
+        self.worker = threading.Thread(target=self._run, args=(settings,), daemon=True)
+        self.worker.start()
+
+    def _run(self, settings):
+        face_swap_engine.release()  # VRAM des modèles de face swap rendue avant Wan
+        try:
+            import chroma_t2i
+            import s2v
+
+            chroma_t2i.release_cache()  # le S2V a besoin de toute la mémoire
+            sdxl_i2i.release()
+            frames, output = s2v.generate(
+                settings,
+                log=lambda msg: self.events.put(("log", msg)),
+                progress=lambda frac, text: self.events.put(("progress", (frac, text))),
+                status=lambda **event: self.events.put(("status", event)),
+                cancel=self.cancel_event,
+            )
+            self.events.put(("done", (frames, output)))
+        except Cancelled:
+            self.events.put(("log", "Génération annulée."))
+            self.events.put(("cancelled", None))
+        except Exception as e:
+            self.events.put(("log", traceback.format_exc()))
+            self.events.put(("error", str(e)))
+        finally:
+            free_memory()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "log":
+                    self.panel.write(payload)
+                elif kind == "progress":
+                    self.panel.set_progress(*payload)
+                elif kind == "status":
+                    self.panel.on_event(payload)
+                elif kind == "done":
+                    frames, output = payload
+                    self._show_video(output, frames, 16)
+                    self._finish(True, "Terminé")
+                elif kind == "cancelled":
+                    self._finish(None, "Annulé")
+                elif kind == "error":
+                    self._finish(False, "Erreur")
+                    messagebox.showerror("Erreur de génération", payload)
+        except queue.Empty:
+            pass
+        self._poll_job = self.after(100, self._poll)
+
+    def _request_cancel(self):
+        if not self.cancel_event.is_set():
+            self.cancel_event.set()
+            self.generate_btn.configure(state="disabled", text="Annulation…")
+            self.panel.show_cancelling()
+
+    def _finish(self, ok, status):
+        self.panel.finish(ok, status)
+        self.generate_btn.configure(state="normal", text=self.GENERATE_TEXT, style="Accent.TButton")
+
+    # --------------------------------------------------------- persistance
+    def _vars(self):
+        return {"audio": self.audio_var, "start": self.start_var, "duration": self.duration_var,
+                "to_end": self.to_end_var, "resolution": self.resolution, "width": self.width_var,
+                "height": self.height_var, "steps": self.steps_var, "cfg": self.cfg_var, "shift": self.shift_var,
+                "sampler": self.sampler_var, "scheduler": self.scheduler_var, "video_quality": self.quality_var,
+                "sage_attention": self.sage_var, "seed": self.seed_var, "random_seed": self.random_seed,
+                "lora": self.lora_var, "lora_strength": self.lora_strength, "checkpoint": self.checkpoint,
+                "audio_encoder": self.audio_encoder, "text_encoder": self.text_encoder, "vae": self.vae,
+                "base_dir": self.base_dir, "output_dir": self.output_dir}
+
+    def get_state(self):
+        state = {}
+        for key, var in self._vars().items():
+            try:
+                state[key] = var.get()
+            except tk.TclError:
+                pass
+        state.update(prompt=self.prompt.get("1.0", "end-1c"), negative_prompt=self.negative.get("1.0", "end-1c"),
+                     image=self.image_path, last_video=self.last_video)
+        return state
+
+    def set_state(self, state, hint=None):
+        for key, var in self._vars().items():
+            if key in state and state[key] not in (None, ""):
+                try:
+                    var.set(state[key])
+                except tk.TclError:
+                    pass
+        self.sampler_var.set(samplers.canonical(self.sampler_var.get()))
+        # Premier lancement : modèles cherchés dans le dossier « models » de ComfyUI (déduit du checkpoint vidéo),
+        # encodeur de texte et VAE pris dans le checkpoint AIO de l'onglet ⑤.
+        detected = auto_detect_s2v(hint)
+        for key, var in (("checkpoint", self.checkpoint), ("audio_encoder", self.audio_encoder)):
+            if not var.get() and key in detected:
+                var.set(detected[key])
+        if "lora" not in state and "lora" in detected:  # premier lancement seulement : le LoRA reste facultatif
+            self.lora_var.set(detected["lora"])
+        for var in (self.text_encoder, self.vae):
+            if not var.get() and hint:
+                var.set(hint)
+        if "steps" not in state:  # premier lancement : réglages du workflow, selon la présence du LoRA
+            self._apply_recommended()
+        if not self.base_dir.get():
+            self.base_dir.set(str(BASE_DIR))
+        if not self.output_dir.get():
+            self.output_dir.set(str(OUTPUTS_DIR))
+        self.prompt.insert("1.0", state.get("prompt", ""))
+        self.negative.insert("1.0", state.get("negative_prompt", S2V_NEGATIVE))
+        self._toggle_seed()
+        self._update_badge()
+        self._check_models()
+        if state.get("image") and Path(state["image"]).is_file():
+            self._load_image(state["image"], quiet=True)
+        self._on_audio_changed()
+        if state.get("last_video") and Path(state["last_video"]).is_file():
+            self.after(400, lambda: self._load_video(state["last_video"], quiet=True))
+
+    def close(self):
+        self.cancel_event.set()
+        self.player.stop()
+        self.after_cancel(self._poll_job)
+
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -4918,6 +5935,7 @@ class App(tk.Tk):
         self.image_path = None
         self.image_size = None
         self.last_video = None
+        self.models_root_var = tk.StringVar()
 
         self._build()
         self._restore_state()
@@ -4963,6 +5981,10 @@ class App(tk.Tk):
         self._scroll_canvases.append(canvas)
         self._build_sidebar(left)
         self._build_preview(right)
+
+        # Onglet 6 : son -> vidéo (Wan 2.2 S2V) : le personnage d'une image chante ou parle sur un son.
+        self.s2v = S2VTab(self.notebook, self)
+        self.notebook.add(self.s2v, text="⑥  Son → Vidéo")
 
         # Onglet 3 : remplacement de visage (InsightFace + GFPGAN), résultat envoyé vers la vidéo ou l'onglet 4.
         self.faceswap = FaceSwapTab(self.notebook, self)
@@ -5120,6 +6142,7 @@ class App(tk.Tk):
                                        justify="left")
         self.models_status.pack(anchor="w")
         body.bind("<Configure>", lambda e: self.models_status.configure(wraplength=max(e.width - 10, 150)), add="+")
+        self.download_bar = DownloadButton(body, self, "⑤ Image → Vidéo", self._download_needs, self._check_models)
         for var in (self.checkpoint, self.base_dir):
             var.trace_add("write", lambda *a: self._check_models())
 
@@ -5162,7 +6185,7 @@ class App(tk.Tk):
     def is_busy(self):
         """Une seule génération à la fois (le GPU est partagé entre les onglets)."""
         busy = (self.worker and self.worker.is_alive()) or any(
-            tab.worker and tab.worker.is_alive() for tab in (self.t2i, self.i2i, self.faceswap))
+            tab.worker and tab.worker.is_alive() for tab in (self.t2i, self.i2i, self.faceswap, self.s2v))
         if busy:
             messagebox.showinfo("Génération en cours", "Une génération est déjà en cours, attendez qu'elle se termine.")
         return busy
@@ -5404,6 +6427,36 @@ class App(tk.Tk):
         else:
             self.models_status.configure(text=f"✓ {KIND_LABELS[kind]}\n✓ Tous les fichiers sont présents",
                                          foreground=SUCCESS)
+        if getattr(self, "download_bar", None):
+            self.download_bar.refresh()
+
+    def _download_needs(self):
+        needs = []
+        kind = None
+        if file_ok(self.checkpoint):
+            kind, _ = check_models(self.checkpoint.get().strip(), BASE_DIR)
+        else:
+            needs.append(downloads.Need("Checkpoint Wan 2.2 Rapid AIO", [downloads.AIO_I2V, downloads.AIO_MEGA],
+                                        apply=setter(self.checkpoint)))
+        base = Path(self.base_dir.get().strip() or BASE_DIR)
+        required = WAN_BASE_FILES + (WAN_CLIP_FILES if kind != "vace" else [])
+        if any(not (base / f).is_file() for f in required):
+            choices = [downloads.WAN_CONFIGS] if kind == "vace" else [downloads.WAN_CONFIGS_CLIP, downloads.WAN_CONFIGS]
+            needs.append(downloads.Need("Configs Wan 2.1", choices, target=lambda s, r, b=base: b,
+                                        apply=setter(self.base_dir)))
+        return needs
+
+    def models_root(self):
+        """Dossier où ranger les modèles téléchargés : celui choisi la dernière fois, sinon le dossier « models »
+        de ComfyUI déduit des chemins déjà connus, sinon le dossier models d'Emaki."""
+        saved = self.models_root_var.get().strip()
+        if saved and Path(saved).is_dir():
+            return Path(saved)
+        for hint in (self.checkpoint.get(), self.t2i.transformer.get(), self.s2v.checkpoint.get()):
+            dirs = find_models_dirs(hint.strip())
+            if len(dirs) > 1:
+                return dirs[0]
+        return MODELS_DIR
 
     def _browse_checkpoint(self):
         current = Path(self.checkpoint.get())
@@ -5504,17 +6557,19 @@ class App(tk.Tk):
             image=self.image_path,
             last_video=self.last_video,
             tab={str(self.i2v_tab): "i2v", str(self.builder_tab): "builder", str(self.i2i): "i2i",
-                 str(self.faceswap): "faceswap"}.get(
+                 str(self.faceswap): "faceswap", str(self.s2v): "s2v"}.get(
                 self.notebook.select(), "t2i"),
             theme=THEME,
             prompt_font=int(prompt_font().cget("size")),
             sidebar={"builder": pane_width(self.builder_tab.paned), "t2i": pane_width(self.t2i.paned),
                      "i2i": pane_width(self.i2i.paned), "faceswap": pane_width(self.faceswap.paned),
-                     "i2v": pane_width(self.paned)},
+                     "i2v": pane_width(self.paned), "s2v": pane_width(self.s2v.paned)},
             t2i=self.t2i.get_state(),
             i2i=self.i2i.get_state(),
             faceswap=self.faceswap.get_state(),
             builder=self.builder_tab.get_state(),
+            s2v=self.s2v.get_state(),
+            models_root=self.models_root_var.get(),
         )
         try:
             CONFIG_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -5552,24 +6607,29 @@ class App(tk.Tk):
         self.i2i.set_state(state.get("i2i", {}), hint=self.checkpoint.get())
         self.faceswap.set_state(state.get("faceswap", {}))
         self.builder_tab.set_state(state.get("builder", {}))
+        self.models_root_var.set(state.get("models_root", ""))
+        self.s2v.set_state(state.get("s2v", {}), hint=self.checkpoint.get())
         self.notebook.select({"i2v": self.i2v_tab, "builder": self.builder_tab, "i2i": self.i2i,
-                             "faceswap": self.faceswap}.get(state.get("tab"), self.t2i))
+                             "faceswap": self.faceswap, "s2v": self.s2v}.get(state.get("tab"), self.t2i))
         widths = state.get("sidebar") or {}
         self.builder_tab.paned.wanted_width = widths.get("builder") or 460
         self.t2i.paned.wanted_width = widths.get("t2i")
         self.i2i.paned.wanted_width = widths.get("i2i")
         self.faceswap.paned.wanted_width = widths.get("faceswap")
         self.paned.wanted_width = widths.get("i2v")
+        self.s2v.paned.wanted_width = widths.get("s2v")
 
     def _on_close(self):
         self.cancel_event.set()  # arrête proprement une génération en cours
         self.t2i.cancel_event.set()
         self.i2i.cancel_event.set()
+        self.s2v.cancel_event.set()
         self._save_state()
         self.player.stop()
         self.t2i.close()
         self.i2i.close()
         self.faceswap.close()
+        self.s2v.close()
         self.builder_tab.close()
         self.after_cancel(self._poll_job)
         self.destroy()

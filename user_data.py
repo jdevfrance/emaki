@@ -2,7 +2,7 @@
 
     emaki.data\\gui_settings.json          réglages de tous les onglets (rémanence entre deux sessions)
     emaki.data\\prompts\\builder.json       constructeur de prompt : profils, entrées ajoutées / modifiées / masquées
-    emaki.data\\prompts\\t2i.json, i2i.json, i2v.json    prompts enregistrés sous un nom
+    emaki.data\\prompts\\t2i.json, i2i.json, i2v.json, s2v.json    prompts enregistrés sous un nom
     emaki.data\\prompts\\actions.json       actions personnalisées (vidéo)
     emaki.data\\prompt_builder_extra.json   listes complémentaires du constructeur
 
@@ -35,7 +35,7 @@ LABELS = {
     "prompts": "Constructeur ① (profils, entrées ajoutées) et prompts enregistrés",
 }
 PROMPT_NAMES = {"builder.json": "constructeur", "t2i.json": "prompts ②", "i2i.json": "prompts ④",
-                "i2v.json": "prompts ⑤", "actions.json": "actions vidéo"}
+                "i2v.json": "prompts ⑤", "s2v.json": "prompts ⑥", "actions.json": "actions vidéo"}
 
 
 def _candidates():

@@ -52,7 +52,8 @@ IMAGE_CONTEXT_TOKENS = 257  # jetons d'image CLIP placés avant le texte (modèl
 
 
 class _Ops:
-    rope, adaln, norm_affine, gate_add = _rope, _adaln, _norm_affine, _gate_add
+    # staticmethod : sinon, appelées sur l'instance OPS, elles recevraient OPS en 1er argument (version non compilée)
+    rope, adaln, norm_affine, gate_add = map(staticmethod, (_rope, _adaln, _norm_affine, _gate_add))
     compiled = False
 
 
