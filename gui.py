@@ -74,6 +74,12 @@ class Splash(tk.Tk):
 
         tk.Label(card, text="Emaki  絵巻", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 20)).pack()
         tk.Label(card, text="Texte → Image → Vidéo · 100 % local", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack()
+        try:
+            import version  # léger : aucune dépendance
+
+            tk.Label(card, text=f"version {version.label()}", bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(pady=(2, 0))
+        except Exception:
+            pass
         self.status = tk.Label(card, text="Démarrage…", bg=BG, fg=MUTED, font=("Segoe UI", 9))
         self.status.pack(pady=(22, 8))
 

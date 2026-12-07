@@ -108,6 +108,9 @@ L'image → vidéo est aussi utilisable en ligne de commande :
 Options principales : `--frames` (4k+1, défaut 81), `--steps` (défaut 4), `--fps` (défaut 16), `--sampler`,
 `--scheduler`, `--seed`, `--quality high|balanced|compact`. Liste complète : `python i2v.py -h`.
 
+La version (date de la version, plus le commit dans un dossier cloné avec git) s'affiche dans la barre de
+titre et sur l'écran de démarrage ; elle est définie dans `version.py`.
+
 ## Détourage, collage et pleine résolution (onglet ④)
 
 - **✂ Détourer le sujet** : sélection automatique du sujet (BiRefNet ou ISNet, en local, sur le GPU si possible).

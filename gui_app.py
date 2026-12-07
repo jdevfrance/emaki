@@ -52,6 +52,7 @@ from prompts_lib import (
 )
 import detourage
 import user_data
+import version
 import image_adjust
 import face_swap_engine
 import mask_editor
@@ -2348,7 +2349,7 @@ class PromptAnalysisDialog(tk.Toplevel):
         ttk.Label(body, text="Tokens, dans l'ordre de lecture (survolez pour le détail)", style="Muted.TLabel"
                   ).pack(anchor="w", pady=(14, 4))
         prompt = a.get("prompt", "")
-        view = tk.Text(body, height=min(12, max(3, len(prompt) // 85 + 2)), width=96, wrap="word",
+        view = tk.Text(body, height=min(12, max(3, len(prompt) // 105 + 2)), width=96, wrap="word",
                        font=prompt_font(), relief="flat", bg=SOFT_BG, fg=TEXT, padx=10, pady=8,
                        highlightthickness=1, highlightbackground=BORDER, cursor="arrow")
         view.pack(fill="x")
@@ -2378,10 +2379,16 @@ class PromptAnalysisDialog(tk.Toplevel):
 
         ttk.Label(body, text="Éléments, dans l'ordre (le début et les éléments clairs pèsent le plus)",
                   style="Muted.TLabel").pack(anchor="w", pady=(12, 4))
-        items = tk.Text(body, height=min(8, max(2, len(a["segments"]))), width=96, wrap="word", relief="flat",
+        box = ttk.Frame(body, style="Inner.TFrame")
+        box.pack(fill="x")
+        items = tk.Text(box, height=min(10, max(2, len(a["segments"]))), width=96, wrap="word", relief="flat",
                         bg=SOFT_BG, fg=TEXT, padx=10, pady=6, highlightthickness=1, highlightbackground=BORDER,
                         font=("Segoe UI", 10))
-        items.pack(fill="x")
+        items.pack(side="left", fill="x", expand=True)
+        if len(a["segments"]) > 10:
+            bar = ttk.Scrollbar(box, orient="vertical", command=items.yview)
+            items.configure(yscrollcommand=bar.set)
+            bar.pack(side="left", fill="y")
         for i, seg in enumerate(a["segments"]):
             toks = seg["tokens"]
             where = f"tokens {toks[0] + 1}–{toks[-1] + 1}" if toks else "—"
@@ -5918,7 +5925,7 @@ class S2VTab(ttk.Frame):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Emaki 絵巻 — Texte → Image → Vidéo, 100 % local")
+        self.title(f"Emaki 絵巻 {version.label()} — Texte → Image → Vidéo, 100 % local")
         self.minsize(1200, 760)
         try:
             self.state("zoomed")  # plein écran fenêtré (Windows)

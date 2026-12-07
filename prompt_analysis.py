@@ -115,11 +115,14 @@ def analyze(tokenizer, prompt, negative="", cfg=True, max_tokens=MAX_TOKENS, chu
         if parts > 1:
             warnings.append(("info", f"Encodeur CLIP (SDXL) : lu en {parts} morceaux de {chunk} tokens, chacun "
                                      "compris séparément."))
-    split = [w for w in words if len(w["tokens"]) >= 4 and re.fullmatch(r"[A-Za-zÀ-ÿœ'’-]{4,}", w["text"])]
+    def pieces(word):   # morceaux de lettres (sans l'espace « ▁ » seul ni la ponctuation)
+        return sum(1 for i in word["tokens"] if re.search(r"[A-Za-zÀ-ÿ]", tokens[i]["piece"]))
+
+    split = [w for w in words if pieces(w) >= 4 and re.fullmatch(r"[A-Za-zÀ-ÿœ'’]{4,}", w["text"])]
     if split:
-        warnings.append(("info", "Mots découpés en nombreux morceaux (rares, mal orthographiés ou dans une autre "
-                                 "langue) : " + ", ".join(w["text"] for w in split[:12])
-                         + ("…" if len(split) > 12 else "")))
+        warnings.append(("info", "Mots découpés en nombreux morceaux : " + ", ".join(w["text"] for w in split[:12])
+                         + ("…" if len(split) > 12 else "") + ". Souvent compris quand même ; à vérifier si c'est "
+                         "un mot rare, un nom propre, une faute de frappe ou un mot d'une autre langue."))
     negative_tokens = tokenize(tokenizer, negative) if negative.strip() else []
     if negative.strip() and not cfg:
         warnings.append(("info", "CFG = 1 : le prompt négatif n'est pas utilisé."))
