@@ -91,6 +91,18 @@ l'interface.
 | Face swap (③) | `~/.insightface/models/buffalo_l/` ; `face_swap/inswapper_128.onnx` ; `face_swap/experiments/pretrained_models/GFPGANv1.4.pth` |
 | Son → Vidéo (⑥) | `diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors` (ou bf16) ; `audio_encoders/wav2vec2_large_english_fp16.safetensors` ; encodeur de texte et VAE : le checkpoint AIO de ⑤, ou `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` et `vae/wan_2.1_vae.safetensors` ; facultatif : `loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors` (4 steps, CFG 1). Les fichiers GGUF ne sont pas pris en charge. |
 
+
+Pour tout télécharger d'un coup (mêmes sources que les boutons « Télécharger » des onglets, reprise des
+téléchargements interrompus, vérification de la place libre) :
+
+```bat
+powershell -ExecutionPolicy Bypass -File telecharger_modeles.ps1 -Liste
+powershell -ExecutionPolicy Bypass -File telecharger_modeles.ps1
+```
+
+Par défaut : Chroma, Wan 2.2 Rapid AIO I2V, face swap, détourage (~42 Go). Options : `-S2V`, `-SDXL`,
+`-Video mega|aucun`, `-SansFaceSwap`, `-SansExtras`, `-Ollama`, `-ModelsDir <dossier>`, `-Proxy <url>`.
+
 ## Lancement
 
 Double-cliquer sur `Emaki.bat`, qui ouvre un splash screen pendant le chargement de PyTorch puis l'interface :
