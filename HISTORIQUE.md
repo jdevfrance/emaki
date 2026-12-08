@@ -1,0 +1,528 @@
+# Historique d'Emaki 絵巻
+
+Emaki a été développé avec Claude (Claude Code puis Claude), en partant d'outils écrits autour de ComfyUI.
+Ce fichier garde la trace de la **préversion locale** (avant l'envoi sur GitHub), dont l'historique Git n'est
+pas dans ce dépôt, et résume les étapes suivantes.
+
+## Chronologie
+
+| Période | Étape |
+|---|---|
+| mai → nov. 2026 | Outils autour de ComfyUI : lanceur de vidéos Wan par lots, constructeur de prompts (Tkinter puis HTML), optimiseur de prompts Chroma (Ollama), workflows Chroma HD et Wan 2.2 |
+| 29 sept. → 9 oct. 2026 | **Préversion locale d'Emaki** avec Claude Code : 37 commits en 11 jours (détail plus bas) |
+| 9 oct. → 28 nov. 2026 | Versions locales (pas d'historique Git conservé) |
+| 28 nov. 2026 | Premier envoi sur GitHub (`jdevfrance/emaki`) |
+| 7 déc. 2026 | Version de référence, Son → Vidéo, téléchargeur, lecture du prompt, sécurité (version 2026.12.07-2) |
+
+## Repères
+
+- Environ 14 100 lignes de Python utiles (hors commentaires et lignes vides) dans 25 modules ; 20 300 lignes en
+  comptant les données du constructeur, le script PowerShell et le README (décembre 2026).
+- Tout est recodé en natif (diffusers, PyTorch), sans ComfyUI : chargement GGUF de Chroma, transfert des blocs
+  vers le GPU pour tenir dans 8 Go de VRAM, samplers de ComfyUI, Wan 2.2 AIO et S2V, face swap, masques,
+  détourage, constructeur de prompt, téléchargeur vérifié.
+- Estimation de l'effort pour un développeur expérimenté seul, sans IA : 8 à 12 mois à plein temps (dont 2 à 3
+  mois pour ce que contient la préversion de 11 jours). Il s'agit d'un ordre de grandeur, pas d'une mesure.
+
+## Depuis GitHub
+
+| Date | Commit | Changement |
+|---|---|---|
+| 2026-11-28 | `dee1e42` | Emaki 絵巻 : texte → image → vidéo, 100 % local (premier envoi sur GitHub) |
+| 2026-11-28 | `1f2ccbb` | Ajout du README |
+| 2026-12-07 | `c907c59` | Version locale de référence + onglet ⑥ Son → Vidéo (S2V) + téléchargement des modèles manquants |
+| 2026-12-07 | `3cae632` | Version locale de Jose (emaki_lecture_prompt_v1) |
+| 2026-12-07 | `ef3d139` | Version dans la barre de titre, correctifs de la lecture du prompt |
+| 2026-12-07 | `e864596` | Script PowerShell de téléchargement de tous les modèles |
+| 2026-12-07 | `befb8d1` | Sécurité : modèles figés et vérifiés (SHA-256), jeton HF protégé, images sans prompt |
+
+## Préversion locale (29 septembre → 9 octobre 2026)
+
+Commits de la préversion, du plus ancien au plus récent, tels qu'écrits à l'époque. Les numéros d'onglets
+sont ceux de l'époque : ils ont changé depuis (aujourd'hui ① Constructeur, ② Texte → Image, ③ Face swap,
+④ Image → Image, ⑤ Image → Vidéo, ⑥ Son → Vidéo). Tous co-écrits avec Claude Code (Claude Opus 5.5).
+
+### 2026-09-29 21:53 — Emaki : T2I Chroma + I2V Wan 2.2 en local, sans ComfyUI
+
+`9277468` · `.gitignore` (ajouté), `Emaki.bat` (ajouté), `chroma_t2i.py` (ajouté), `gui.py` (ajouté), `gui_app.py` (ajouté), `i2v.py` (ajouté), `requirements.txt` (ajouté), `wan_aio.py` (ajouté), `wan_fast.py` (ajouté)
+
+Application ttk (splash animé, deux onglets, réglages mémorisés) :
+- Texte -> Image avec Chroma (GGUF ou safetensors ComfyUI), texte réduit
+  aux tokens utiles, attention sans le masque flottant de diffusers,
+  option anti-saturation (APG) et préréglage « Rendu naturel ».
+- Image -> Vidéo avec les checkpoints Wan 2.2 Rapid AIO (I2V et MEGA/VACE),
+  export H.264 NVENC.
+
+Performances sur 8 Go de VRAM : poids lus en mmap et préchargés pendant le
+calcul (mémoire épinglée, streams CUDA), blocs résidents, SageAttention,
+opérations Wan fusionnées via torch.compile, caches prompt/image, VAE sans
+tuiles quand la VRAM suffit. Annulation de la génération en cours.
+
+### 2026-09-29 22:00 — Lancement silencieux : plus de consoles qui clignotent
+
+`6557890` · `.gitignore` (modifié), `gui.py` (modifié)
+
+Sans console (pythonw.exe), chaque outil lancé par Triton / torch.compile
+(ptxas.exe, compilateur C) ouvrait une fenêtre Windows Terminal : 12 fenêtres
+mesurées pendant une compilation. Les sous-programmes démarrent désormais
+avec CREATE_NO_WINDOW (0 fenêtre), et les fenêtres d'erreur système des
+sous-programmes sont désactivées (l'échec remonte comme une erreur gérée).
+
+### 2026-09-30 07:14 — Prompts : bibliothèque, reprise T2I -> I2V et mouvements de caméra
+
+`19c39d3` · `.gitignore` (modifié), `gui_app.py` (modifié), `prompts_lib.py` (ajouté)
+
+- Bibliothèque de prompts par onglet (prompts/t2i.json, prompts/i2v.json) :
+  charger depuis la liste, enregistrer sous un nom, supprimer.
+- Onglet vidéo : bouton pour reprendre le prompt de l'onglet Texte -> Image.
+- Onglet vidéo : 16 mouvements de caméra x 3 vitesses, ajoutés au prompt
+  sous forme de phrase anglaise (mieux comprise par Wan), sans doublon.
+- Le dossier prompts/ (données personnelles) est exclu de git.
+
+### 2026-09-30 07:50 — Retouche avant envoi, envoi du prompt et presets d'actions I2V
+
+`f75d1c2` · `gui_app.py` (modifié), `image_adjust.py` (ajouté), `prompts_lib.py` (modifié)
+
+- Onglet Texte -> Image : retouche de l'image (luminosité, contraste, gamma,
+  saturation) avec aperçu en direct ; à l'envoi vers la vidéo, une copie
+  _retouche.png pleine résolution est créée (métadonnées conservées),
+  l'original n'est jamais modifié.
+- Envoi du prompt vers l'onglet vidéo : case « avec le prompt » près du
+  bouton d'envoi, et bouton pour envoyer le prompt seul.
+- Onglet vidéo : 12 presets « Action du personnage » (texte anglais accordé
+  au sujet choisi), avec proposition d'allonger la vidéo pour les actions
+  enchaînées.
+
+### 2026-09-30 20:25 — Thème sombre (par défaut) / clair et infobulles des listes déroulantes
+
+`5badff0` · `gui.py` (modifié), `gui_app.py` (modifié)
+
+- Deux palettes complètes (sombre par défaut, clair), bascule en direct par
+  un bouton dans l'en-tête, choix mémorisé ; le splash suit le thème.
+  Plus aucune couleur écrite en dur dans l'interface.
+- Infobulle sur toutes les listes déroulantes : valeur complète, et texte
+  anglais ajouté au prompt pour les actions et mouvements de caméra.
+- Listes déroulantes élargies au plus long choix à l'ouverture.
+
+### 2026-09-30 20:40 — Samplers et schedulers de ComfyUI dans les deux onglets
+
+`6fa4ced` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié), `i2v.py` (modifié), `requirements.txt` (modifié), `samplers.py` (ajouté), `wan_aio.py` (modifié)
+
+- Nouveau module samplers.py, repris de ComfyUI 0.28 pour les modèles
+  flow : samplers euler, euler_ancestral (version RF), heun, ipndm,
+  dpmpp_2m, dpmpp_sde (bruit brownien via torchsde) ; schedulers beta,
+  simple, normal, sgm_uniform, karras, exponential.
+- Wan et Chroma passent par ce module ; listes Sampler et Scheduler dans
+  les deux onglets, avec infobulles (combinaisons recommandées par version,
+  avertissement karras/exponential sur les modèles flow).
+- Défauts inchangés ; l'ancien nom « euler_a » est converti automatiquement.
+- requirements : torchsde.
+
+### 2026-09-30 21:14 — Constructeur de prompt (onglet 1), colonne redimensionnable, thème anthracite
+
+`e6ee835` · `gui.py` (modifié), `gui_app.py` (modifié), `prompt_builder.py` (ajouté), `prompt_builder_data.json` (ajouté)
+
+- Nouvel onglet ① Constructeur de prompt : portage de chroma-prompt-builder.html
+  (listes, risque anatomique, contraste, remarques, Simplifier / Aplatir /
+  Aléatoire, profils, entrées personnalisées, import / export, JSON), envoi du
+  prompt vers ② Texte → Image. Logique vérifiée identique au JS d'origine.
+- Profils et options dans prompts/builder.json (non suivi).
+- Onglets renumérotés : ② Texte → Image, ③ Image → Vidéo.
+- Colonne de gauche redimensionnable à la souris (largeur mémorisée).
+- Thème sombre gris anthracite.
+
+### 2026-10-01 07:39 — I2V : step 1 aussi rapide que les suivants, étape texte débloquée
+
+`d05b988` · `i2v.py` (modifié), `wan_aio.py` (modifié)
+
+- Préchargement des blocs dès le premier passage (ordre d'exécution connu :
+  blocs VACE puis blocs principaux), premier bloc chargé avant le step 1 ;
+  une anticipation erronée est abandonnée et l'ordre réel la remplace.
+- Lecture anticipée du transformer en arrière-plan (lecture séquentielle +
+  rattachement des pages de la projection mémoire), lancée seulement après
+  l'étape texte pour ne pas lui disputer le disque, limitée aux plages
+  réelles du transformer dans le fichier.
+- Mesures (v10 sur disque USB, cache vide) : étape texte 67 s -> 25 s ;
+  step 1 à froid 21 s -> 14 s.
+
+### 2026-10-01 07:39 — Aperçu vidéo : mode ping-pong en plus de la boucle
+
+`b1d10fc` · `gui_app.py` (modifié)
+
+### 2026-10-01 18:37 — Constructeur de prompt : heroic fantasy, équipement détaillé ; plein écran de l'aperçu T2I
+
+`b954ce9` · `gui_app.py` (modifié), `prompt_builder.py` (modifié), `prompt_builder_extra.json` (ajouté)
+
+- prompt_builder_extra.json (fusionné aux listes d'origine) : personnages de
+  heroic fantasy (style Kratos, Soulcalibur…), armures et tenues minimales,
+  coiffures, barbes, poses de combat, lieux (arène, forêt, village, cascade…).
+- Sous-onglet Équipement : tête, épaules, bras, pieds, cape, arme, état ;
+  préréglages de tenue en un clic ; pièces hors cadre non décrites ;
+  remarques, Simplifier et Aplatir adaptés ; Aléatoire garde l'équipement.
+- Comportement d'origine inchangé (identique au JS sur 2 x 3000 scènes).
+- Onglet ② : double-clic sur l'aperçu = plein écran (pleine résolution,
+  retouches comprises) ; Échap, double-clic ou clic droit pour fermer.
+
+### 2026-10-02 13:10 — Plein écran vidéo, militaires, physique réglable, préréglages de rendu
+
+`c0c1f82` · `gui_app.py` (modifié), `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Onglet ③ : double-clic sur la vidéo = plein écran synchronisé avec le
+  lecteur (boucle, ping-pong), Espace lecture/pause, flèches image par image ;
+  frames agrandies d'avance en arrière-plan, cadence du lecteur tenue.
+- Constructeur : personnages militaires (US Marine, infanterie, commando,
+  marin, instructeur), uniformes et camouflages, emplacement Gilet / harnais,
+  lieux et poses militaires, 7 préréglages de tenue ; un préréglage vide les
+  emplacements qu'il ne cite pas.
+- Physique réglable à part (taille, carrure, musculature, masse grasse,
+  pilosité), conservé par les préréglages et Aléatoire ; personnage
+  « Homme (physique réglé à part) » ; remarques sur les contradictions.
+- Préréglages de rendu (sous-onglet Photographie) : photo smartphone en pied
+  (salle de lutte, gymnase, lieu conservé), documentaire, studio, film ;
+  cadrage « En pied », lumière de gymnase, couleurs de smartphone, lieux.
+- Comportement d'origine inchangé (identique au JS sur 2 x 3000 scènes).
+
+### 2026-10-02 13:18 — Rendu smartphone : lumière LED neutre, décor moins jaune
+
+`f4b9125` · `prompt_builder_extra.json` (modifié)
+
+Lumière de gymnase en blanc neutre, balance des blancs neutre précisée,
+tapis de lutte à cercles blancs (un seul anneau jaune), parquet clair.
+Mesuré sur 4 images (même seed) : pixels jaune vif divisés par 2 à 10,
+dominante des blancs réduite sauf sur un cas.
+
+### 2026-10-02 13:20 — Retouche : température, teinte et blancs neutres automatiques
+
+`797e532` · `gui_app.py` (modifié), `image_adjust.py` (modifié)
+
+- image_adjust : balance des blancs (gains par canal, appliquée en premier),
+  mesure de la dominante sur les zones claires et peu saturées, correction
+  automatique affinée en 3 passes (dominante résiduelle < 1,5 sur 8 images).
+- Onglet ② : curseurs Température et Teinte, bouton « Blancs neutres auto » ;
+  la correction s'applique à l'aperçu, au plein écran, à l'image enregistrée
+  (métadonnée « retouche ») et à l'image envoyée vers la vidéo.
+
+### 2026-10-02 14:18 — Physique réglé : adjectifs dans la phrase du sujet, morphologie réduite au rôle
+
+`fe671b5` · `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Le physique (taille, carrure, musculature, masse grasse) s'écrit aussi en
+  adjectifs devant le personnage (« a short, stocky, heavily muscled and
+  chubby navy sailor … and a rounded belly ») : mesuré sur images, sans cela
+  le modèle ignorait ventre et carrure. Phrases détaillées ensuite, une par
+  élément.
+- Quand le physique décrit le corps, la morphologie se réduit au rôle
+  (morphoRole) : plus de double description contradictoire. La taille seule
+  garde la description complète.
+- Tailles formulées en proportions ; remarques : taille peu lisible seule,
+  photo « sur le vif » + pose réglementaire ; état « poussiéreux » formulé
+  pour tous les vêtements.
+- Comportement d'origine inchangé (identique au JS sur 2 x 3000 scènes).
+
+### 2026-10-02 19:31 — Onglet ③ Image → Image (dessin → photo) ; aperçus agrandis
+
+`8dd53bc` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié)
+
+- chroma_t2i : image → image (init_image, denoise) : image encodée par le VAE,
+  bruit partiel x = σ·bruit + (1−σ)·image, planning de steps / force dont on
+  garde les derniers (comme ComfyUI) ; fit_init_size garde le format.
+- Onglet ③ Image → Image (sous-classe de l'onglet ②, mêmes modèles) : image
+  de départ, force de transformation (repères : 0,85-0,9 pour crayon / noir
+  et blanc), taille au format du dessin, prompt « dessin → photo », voir
+  l'original, retouche et envoi vers la vidéo ; réglages recommandés
+  réappliqués quand le modèle change (Flash ↔ HD). Vidéo renumérotée ④.
+- Progression repliable (détails à la demande, dépliés en cas d'erreur) :
+  aperçus +88 % de hauteur (②, ③), +72 % (④) en 1920×1200.
+
+### 2026-10-02 20:07 — Image → Image : force exacte, colorisation, modèle au choix
+
+`aeb0d31` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié)
+
+- Force = part de bruit exacte au départ (planning ramené à [force, 0]) :
+  avec le scheduler beta, l'ancienne méthode ComfyUI donnait 0,96 de bruit
+  réel pour 0,85 affiché, d'où une personne réinventée. Force enregistrée
+  avec l'ancien calcul ignorée.
+- Colorisation des dessins noir et blanc (teintes de peau) avant
+  transformation, cochée d'office pour une image sans couleur : mesuré avec
+  Chroma HD, photo ressemblante dès 0,88-0,91 (0,94 sans colorisation).
+- Force par défaut 0,90 ; repères du curseur recalibrés ; prompt de départ
+  sans tournure négative et prompt négatif « anti-dessin » par défaut.
+- Transformer au choix dans l'onglet ③ (case « même transformer que ② »
+  cochée par défaut), mémorisé.
+
+### 2026-10-02 20:15 — Image → Image : avertissement modèle Flash, colorisation notée ; molette
+
+`af5dc11` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié)
+
+- Onglet ③ : avertissement quand le transformer est un modèle Flash (sans CFG,
+  le négatif anti-dessin est sans effet, le crayon reste crayonné), avec la
+  marche à suivre pour choisir Chroma HD.
+- La colorisation est enregistrée dans les métadonnées de l'image.
+- Molette au-dessus d'une liste déroulante ouverte : plus d'exception
+  (KeyError « popdown »).
+
+### 2026-10-02 20:20 — Image → Image : prompt par défaut sans « same person », négatif anti-diptyque
+
+`52ad8c4` · `gui_app.py` (modifié)
+
+« A real photograph of the same person in the same pose » est une tournure
+de légende avant/après : à forte force, Chroma HD en a fait un diptyque
+(deux visages, couture au milieu). Prompt par défaut reformulé (une seule
+image continue), négatif complété (split image, diptych, side by side…),
+et le bouton « Prompt dessin → photo » remplit aussi le négatif.
+
+### 2026-10-02 20:20 — Image → Image : le bouton « Prompt dessin → photo » remplit aussi le négatif anti-dessin
+
+`d062108` · `gui_app.py` (modifié)
+
+### 2026-10-02 22:21 — Image → Image : retouche par zone avec éditeur de masque
+
+`35dfb90` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié), `mask_editor.py` (ajouté)
+
+- chroma_t2i : masque (blanc = zone redessinée) ; à chaque step, hors du
+  masque, l'image d'origine bruitée au niveau du step remplace l'état
+  courant (le modèle voit toute l'image et raccorde la zone), masque adouci
+  (fondu en px) ; après décodage, pixels d'origine exacts hors de la zone.
+  Mesuré : écart moyen 0,11 / 255 hors du masque.
+- mask_editor.py : zoom à la molette centré sur la souris, déplacement de la
+  vue, pinceau, gomme, polygone, baguette magique (sur image adoucie, trous
+  bouchés), modes ajouter / retirer (Maj / Ctrl), annuler, inverser,
+  agrandir / réduire, boucher les trous, fondu des bords.
+- Onglet ③ : bouton Masque, masque rouge sur la vignette, force passée à
+  0,95 à la création d'un masque, masque enregistré (dossier masques) et
+  rechargé, « Repartir du dernier résultat » pour enchaîner les retouches.
+
+### 2026-10-03 07:49 — Couleur du bas, vêtements en tête du prompt, taille du texte des prompts
+
+`b23cfdb` · `gui_app.py` (modifié), `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Constructeur : liste « Couleur du bas » (même palette que le haut, blanc et
+  noir formulés plus fermement) ; chaque bas sait quel mot de couleur
+  remplacer ; couleur choisie -> vêtements placés juste après le sujet (le
+  modèle suit surtout le début du prompt). Remarque quand le prompt cite 4
+  couleurs ou plus (le modèle les échange d'un objet à l'autre).
+  Comportement d'origine inchangé (identique au JS).
+- Onglets ②, ③, ④ : boutons A− / A+ dans la carte Prompt et Ctrl + molette
+  sur un prompt ; une police partagée par tous les prompts, mémorisée.
+
+### 2026-10-03 07:51 — Physique : ventre, poitrine, bras, cuisses et cou réglables à part ; taille des prompts mémorisée
+
+`601dc82` · `gui_app.py` (modifié), `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Masse grasse ne décrit plus de ventre (« Enrobé » = graisse et taille
+  large) ; nouvelles listes Ventre, Poitrine / pectoraux, Bras, Cuisses /
+  jambes, Cou, avec adjectifs dans la phrase du sujet (pot-bellied,
+  barrel-chested, bull-necked) ; zones hors cadre non décrites ; remarques
+  ventre plat + gros, gros ventre + corps sec.
+- « Lourd, gros ventre » renommé « Lourd » : anciens profils convertis en
+  « Lourd » + « Gros ventre rond » (règles de migration du fichier d'ajouts).
+- Taille du texte des prompts réellement mémorisée (l'objet police était
+  libéré, ce qui supprimait la police nommée).
+
+### 2026-10-03 08:12 — Onglet ⑤ Face swap (InsightFace + inswapper + GFPGAN), inspiré de face_swap/
+
+`5481d65` · `.gitignore` (modifié), `face_swap_engine.py` (ajouté), `gfpgan_arch.py` (ajouté), `gui_app.py` (modifié), `requirements.txt` (modifié)
+
+- face_swap_engine.py : détection SCRFD et empreinte ArcFace (buffalo_l),
+  inswapper_128, recollage adouci, restauration GFPGAN v1.4 dosable, accord
+  de la couleur de peau, mesure de ressemblance ; étapes d'InsightFace
+  réécrites (le paquet compilé pour NumPy 1.x ne marche pas avec NumPy 2).
+- gfpgan_arch.py : réseau GFPGAN « clean » repris de gfpgan 1.3.8 (Apache-2.0)
+  sans basicsr.
+- Onglet ⑤ : source / cible (dernière image de ② ou de ③), visages numérotés,
+  réglages, modèles du dossier face_swap, envoi vers ④ Image → Vidéo et
+  vers ③ Image → Image ; VRAM rendue entre face swap et Chroma / Wan.
+- Dépendances (venv d'Emaki seulement) : onnxruntime-gpu 1.22 (CUDA 12),
+  onnx, opencv-python-headless ; dossier face_swap/ ignoré par git.
+
+### 2026-10-03 08:17 — Face swap en 3e onglet (③), Image → Image en ④, Image → Vidéo en ⑤ ; aperçu : pas de rafraîchissement après fermeture
+
+`c82432a` · `face_swap_engine.py` (modifié), `gui_app.py` (modifié), `prompt_builder.py` (modifié)
+
+### 2026-10-03 08:22 — Texte → Image : aperçu de l'image à chaque step
+
+`05f8483` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié)
+
+- chroma_t2i : option preview ; à la fin de chaque step, la prédiction de
+  l'image finale (x0) est convertie en couleurs par une projection linéaire
+  latent -> RVB (16 x 3 + biais), ajustée sur 33 images encodées par le VAE
+  Flux (corrélation 0,95 sur des images de contrôle) ; résolution 1/8,
+  sans coût notable. Événement status type « preview ».
+- Onglets ② et ④ : case « Aperçu de l'image à chaque step » (cochée par
+  défaut, mémorisée) ; l'aperçu s'affiche avec « step i / n », l'image nette
+  le remplace à la fin ; annulation / erreur : l'image précédente revient.
+
+### 2026-10-03 08:42 — Aperçu net à chaque step (vrai décodage VAE) et « Revoir les steps »
+
+`2763253` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié)
+
+- Aperçu à chaque step : Aucun / Rapide (approché) / Net (par défaut) ; le
+  mode Net décode la prédiction de chaque step avec le VAE, en demi-taille
+  au-delà de ~800 000 px (en pleine taille pendant le sampling le VAE manque
+  de VRAM : 6-8 s par step ; demi-taille : 0,1 s). Coût mesuré : +3 s sur
+  une génération 1024 px de 12 steps. Repli automatique sur l'aperçu rapide
+  en cas de mémoire insuffisante.
+- Réglette « Revoir les steps » sous l'aperçu après la génération (dernière
+  position = image finale), pour juger le nombre de steps utile.
+
+### 2026-10-03 19:58 — Vidéo : consignes de mouvement en tête du prompt ; compteur de tokens
+
+`3305e5b` · `gui_app.py` (modifié)
+
+Régression : les prompts envoyés de ② vers la vidéo, allongés par les ajouts
+du constructeur, repoussaient l'action ajoutée en fin de prompt au-delà des
+512 tokens lus par l'encodeur UMT5 de Wan (consigne « se retourne » au token
+515 : jamais vue). Les actions et mouvements de caméra sont désormais placés
+en tête du prompt vidéo.
+
+Compteur de tokens sous les prompts (②, ④ : tokenizer T5 de Chroma ;
+⑤ : UMT5 de Wan), en rouge au-delà de 512 avec le dernier mot lu ;
+tokenizer chargé en arrière-plan sans toucher à l'interface depuis ce fil.
+
+### 2026-10-03 20:09 — Prompts de plus de 512 tokens lus en entier (Wan et Chroma), comme ComfyUI
+
+`a12d84e` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié), `wan_aio.py` (modifié), `wan_fast.py` (modifié)
+
+- wan_aio.encode_prompt : complété jusqu'à 512 tokens comme avant (identique
+  au bit près pour un prompt court), mais plus de coupure au-delà.
+- chroma_t2i : longueur commune prompt / négatif, au moins 512, sans coupure.
+- wan_fast : le contexte [image CLIP | texte] des modèles I2V est séparé avec
+  la vraie taille de l'image (257 jetons) ; diffusers supposait un texte de
+  512 tokens exactement (faux au-delà). Vérifié : 868 = 257 + 611, vidéo v10
+  générée avec un prompt de 611 tokens.
+- Compteur : au-delà de 512, avertissement (lu, mais au-delà de la longueur
+  d'entraînement) au lieu de « ignoré ».
+
+### 2026-10-04 10:51 — Constructeur : liste « Mains », plus de strap ni de mains écartées tirés au hasard
+
+`8a334e5` · `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Les cases « Doigts strappés » et « Mains écartées » étaient tirées au
+  hasard (1 fois sur 2) dans l'état de départ et par « Aléatoire » (repris du
+  fichier HTML) : décochées par défaut désormais.
+- Liste « Mains » (Pose & tenue) : nues et détendues, poings serrés, dans les
+  poches, derrière le dos, pouces dans la ceinture, bandages de boxe, gants
+  de musculation, tenant une serviette / une bouteille / un ballon ; non
+  décrite hors cadre ; remarques (pose qui place déjà les mains, poches sur
+  un sous-vêtement, mains cachées + mains écartées).
+- Comportement d'origine inchangé (identique au JS).
+
+### 2026-10-04 10:54 — Douche : action vidéo « se lave / se frotte le corps », pose, lieu et état dans le constructeur
+
+`ef6ee83` · `prompt_builder_extra.json` (modifié), `prompts_lib.py` (modifié)
+
+- Actions vidéo : « Se lave sous la douche (se frotte le corps) » et « Se
+  sèche avec une serviette ».
+- Constructeur (image) : pose « Se lave sous la douche (se frotte le
+  torse) », lieu « Douches du vestiaire », état « Mouillé, mousse de savon »
+  (reflets : remarque de contraste) ; la pose occupe les mains.
+
+### 2026-10-04 12:15 — Préréglages « Photo smartphone » : couleurs naturelles au lieu de vives
+
+`47d3a71` · `prompt_builder_extra.json` (modifié)
+
+Le préréglage demandait lui-même « vivid saturated smartphone colours,
+punchy blues » et « crisp detail, vivid colours » : images trop saturées,
+surtout avec Flash (sans CFG). Nouvelle colorimétrie « Couleurs naturelles
+de téléphone » (balance neutre, saturation légèrement retenue), rendu
+« photo de téléphone non retouchée », contraste doux. L'entrée « Couleurs
+vives de smartphone » reste disponible dans la liste.
+
+### 2026-10-04 12:21 — Constructeur : contradictions corrigées et signalées
+
+`eb32296` · `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- « Masse grasse » Sec / Normal ne décrivent plus le ventre (doublon
+  contradictoire avec la liste Ventre : « slightly soft stomach » + « flat
+  stomach »).
+- Remarques : pose de douche avec un état sec (« clean and dry ») ;
+  colorimétrie vive avec un contraste plat / mat.
+
+### 2026-10-06 08:34 — Constructeur : préréglages « Nu sous la douche », personnage nettement adulte
+
+`a72edf6` · `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Bas « Nu (aucun vêtement) » : anatomie masculine adulte décrite de façon
+  réaliste et non sexuelle (sinon le modèle rend un nu « en poupée »).
+- Poses « Se rince sous le jet, tête en arrière », « Se savonne les bras »,
+  « Appuyé au mur de la douche » ; état « Mouillé, ruisselant » ; lieux
+  douche à l'italienne, douche extérieure, douches de caserne, douche
+  industrielle rouillée.
+- 5 préréglages « Nu… » : torse nu, nu, pieds nus, équipement retiré ; âge
+  relevé à la trentaine s'il était plus jeune (valeur « ≥ » des préréglages).
+- Personnage nu : phrase « clearly a grown adult man », négatif proposé
+  (Builder.negative) avec exclusion de tout air juvénile et de l'anatomie
+  lissée ; remarques si âge en vingtaine ou haut porté avec « Nu ».
+- « Au hasard » ne tire jamais de personnage nu.
+- Remarque peau mouillée : « Pluie » -> « Peau mouillée (pluie, douche) ».
+
+### 2026-10-06 08:34 — Image → Image : affinage SDXL, envoi depuis ②, steps selon la force
+
+`5713022` · `chroma_t2i.py` (modifié), `gui_app.py` (modifié), `sdxl_i2i.py` (ajouté)
+
+- Checkpoints SDXL (Juggernaut, Lustify, BadBoysPhoto…) utilisables dans ④
+  (sdxl_i2i.py, configs locales models/sdxl-base) : pipeline image → image
+  diffusers, DPM++ 2M Karras, Chroma libéré avant, SDXL gardé en RAM et
+  libéré avant une vidéo. Réglages auto (30 steps, CFG 5, force 0,3),
+  réglages propres à Chroma grisés, indications de force propres à SDXL,
+  « Rendu naturel » adapté. Modèles d'inpainting SDXL refusés clairement.
+- Prompt SDXL de longueur quelconque : morceaux de 75 tokens coupés aux
+  virgules / points et mis bout à bout (comme ComfyUI) ; identique à
+  diffusers pour un prompt court. Compteur de tokens en morceaux.
+- Modèle non Chroma choisi comme transformer : message clair au lieu de
+  l'IndexError de diffusers (lecture de l'en-tête seulement).
+- ② : bouton « Vers ④ Image → Image » (image retouchée comprise, prompt
+  avec « avec le prompt ») ; dans ④ « Reprendre comme départ ».
+- ④ Chroma : steps réduits selon la force (le planning ne couvre que cette
+  part du débruitage), recalculés tant qu'on ne les modifie pas à la main.
+- Constructeur : négatif envoyé selon la scène (Builder.negative).
+
+### 2026-10-09 13:04 — Constructeur : rendus « anime » et « 3D de film d'animation (Disney / Pixar) »
+
+`2ba2ab8` · `prompt_builder.py` (modifié), `prompt_builder_extra.json` (modifié)
+
+- Types d'image « Illustration anime » et « Rendu 3D de film d'animation » et
+  préréglages de rendu associés.
+- Rendu stylisé : ni objectif, ni texture de peau, ni phrase de réalisme, ni
+  traitement photo, ni ancrage « vraie photographie » (qui ramèneraient vers
+  la photo) ; phrase de rendu propre au style et négatif propre au style (le
+  négatif minimal repousse justement dessin et 3D), partie « adulte » gardée
+  pour un personnage nu.
+- « Au hasard » ne tire pas de rendu stylisé ; pas de remarque « smartphone »
+  en rendu stylisé.
+- Scènes photo inchangées (300 scènes comparées : prompt, remarques, négatif).
+
+### 2026-10-09 13:04 — Assistant de description, lecteur vidéo (ralenti, boucle A-B), actions vidéo modifiables
+
+`2fcb29f` · `gui_app.py` (modifié), `prompts_lib.py` (modifié)
+
+- Assistant pas à pas (① et ②) : style, personnage, physique, tenue, action,
+  lieu, récapitulatif avec le prompt ; sur une copie de la scène, préréglages
+  en point de départ, appliqué au constructeur ou envoyé directement vers ②.
+- Lecteur vidéo : vitesse ×1 à ×0,1 et boucle entre deux repères A et B
+  (boucle et ping-pong dans l'intervalle, touches A / B en plein écran).
+- Actions vidéo : demi-tours « reste de dos » dérivés de « Marche vers la
+  caméra, se retourne et repart » (les demi-tours « sur place » ne se
+  retournaient pas ou faisaient du morphing) ; éditeur des actions (modifier,
+  rétablir l'original, ajouter, supprimer) dans prompts/actions.json.
+- Action qui finit de dos : propose de retirer « He faces the camera
+  directly » et l'anatomie vue de face, que le modèle essaie sinon de
+  montrer pendant le demi-tour.
+
+### 2026-10-09 14:52 — Assistant : textes propres à l'image, envoi et génération, envois vers ② fiabilisés
+
+`16ea5d4` · `gui_app.py` (modifié), `prompt_builder.py` (modifié)
+
+- Assistant : « … » à droite de chaque liste change le texte anglais du
+  choix pour cette image seulement (état « overrides » de la scène) ; listes
+  et préréglages inchangés. Gardé avec la scène et les profils, signalé
+  « texte modifié », « ↺ » par liste et « Rétablir les textes initiaux » au
+  récapitulatif ; un autre choix repart de son propre texte.
+- Dernière étape : « Envoyer dans le prompt de ② » et « Envoyer et générer
+  l'image » (sans annuler un rendu en cours).
+- Constructeur : une morphologie au texte modifié (✎ ou assistant) est
+  utilisée telle quelle, sans réduction au rôle ni au cadrage serré.
+- Envoi vers ② / ④ / vidéo : question de remplacement rattachée à la
+  fenêtre d'Emaki (elle pouvait s'ouvrir derrière), message « envoyé » ou
+  « non envoyé » dans le constructeur, zone de prompt ramenée au début.
+- Scènes sans texte modifié : prompt et remarques identiques (300 scènes).

@@ -247,6 +247,11 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
 
+## Historique
+
+Emaki est développé avec Claude depuis le 29 septembre 2026 : préversion locale de 37 commits en 11 jours, puis
+dépôt GitHub depuis le 28 novembre. Chronologie, repères et détail de la préversion : [HISTORIQUE.md](HISTORIQUE.md).
+
 ## Crédits
 
 - Étapes d'InsightFace (détection, alignement, empreinte, inswapper) réécrites d'après insightface 0.7.3
