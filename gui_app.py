@@ -21,7 +21,7 @@ from tkinter import colorchooser, filedialog, font, messagebox, simpledialog, tt
 
 import imageio
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from i2v import BASE_DIR, MODELS_DIR, OUTPUTS_DIR, STAGES, VIDEO_QUALITY, Settings, check_models, fit_size
 from i2v import CLIP_FILES as WAN_CLIP_FILES
@@ -1407,6 +1407,17 @@ class ImageViewer(ttk.Frame):
     def show(self, image):
         self.image = image
         self._render()
+
+    def image_xy(self, x, y):
+        """Point de l'image (en pixels de l'image) sous le point (x, y) de l'aperçu, ou None hors de l'image."""
+        if self.image is None or self._photo is None:
+            return None
+        w, h = self.screen.winfo_width(), self.screen.winfo_height()
+        dw, dh = self._photo.width(), self._photo.height()
+        left, top = (w - dw) / 2, (h - dh) / 2          # image centrée dans l'aperçu
+        if not (left <= x < left + dw and top <= y < top + dh):
+            return None
+        return (x - left) * self.image.width / dw, (y - top) * self.image.height / dh
 
     def clear(self):
         """Plus d'image : aperçu vide, comme au lancement."""
@@ -4698,6 +4709,11 @@ class FaceSwapTab(ttk.Frame):
         self.source_full = self.source_image = self.source_roi = None
         self.target_image = self.result_image = None
         self.faces = []
+        # Plusieurs visages sur une image : chaque résultat devient l'image à modifier (si « Enchaîner »), on clique
+        # le visage suivant dans l'aperçu. replaced : cadres des visages déjà remplacés ; history : retours arrière ;
+        # origin : image de départ de la série (« Voir l'original »).
+        self.replaced, self.history = [], []
+        self.origin_path = self.origin_image = None
         self.paned, left, self.swap_btn, canvas, right = split_panes(self, "Remplacer le visage", self._swap)
         self.paned.pack(fill="both", expand=True)
         app._scroll_canvases.append(canvas)
@@ -4741,14 +4757,29 @@ class FaceSwapTab(ttk.Frame):
             left, "Image à modifier (cible)", "Cliquez pour choisir l'image\n\nou reprenez un résultat ci-dessous",
             self._browse_target,
             (("↳  Dernière image de ② Texte → Image", lambda: self._use_tab_image(self.app.t2i)),
-             ("↳  Dernier résultat de ④ Image → Image", lambda: self._use_tab_image(self.app.i2i))),
+             ("↳  Dernier résultat de ④ Image → Image", lambda: self._use_tab_image(self.app.i2i)),
+             ("↳  Continuer sur le résultat affiché", self._continue_on_result)),
             clear=self.clear_target)
-        ttk.Label(body, text="Visage à remplacer", style="Muted.TLabel").pack(anchor="w", pady=(10, 3))
+        ttk.Label(body, text="Visage à remplacer : cliquez-le dans l'aperçu, ou choisissez", style="Muted.TLabel",
+                  wraplength=SIDEBAR_WIDTH - 60, justify="left").pack(anchor="w", pady=(10, 3))
         self.face_var = tk.StringVar(value="n° 1 (le plus grand)")
         self.face_combo = ttk.Combobox(body, textvariable=self.face_var, state="readonly",
                                        values=["n° 1 (le plus grand)"])
         self.face_combo.pack(fill="x")
         self.face_combo.bind("<<ComboboxSelected>>", lambda e: self._show_target())
+        self.chain_var = tk.BooleanVar(value=True)
+        chain = ttk.Checkbutton(body, variable=self.chain_var,
+                                text="Enchaîner : le résultat devient l'image à modifier")
+        chain.pack(anchor="w", pady=(10, 0))
+        Tooltip(chain, lambda: "Pour remplacer plusieurs visages d'une même image : après chaque remplacement, "
+                               "l'image modifiée revient à gauche, ses visages sont recherchés à nouveau, et vous "
+                               "cliquez le suivant dans l'aperçu (changez la photo du visage ou sa zone si besoin). "
+                               "Les visages déjà remplacés sont marqués ✓.")
+        self.undo_btn = ttk.Button(body, text="↶  Annuler le dernier remplacement", command=self._undo,
+                                   state="disabled")
+        self.undo_btn.pack(fill="x", pady=(6, 0))
+        Tooltip(self.undo_btn, lambda: "Revient à l'image d'avant le dernier remplacement de la série (le fichier "
+                                       "produit reste sur le disque).")
 
         outer, body = card(left, "Réglages")
         outer.pack(fill="x", pady=(0, 14))
@@ -4818,9 +4849,12 @@ class FaceSwapTab(ttk.Frame):
         ttk.Checkbutton(head, text="Voir l'original", variable=self.compare_var,
                         command=self._refresh_view).pack(side="right", padx=10)
         self.viewer = ImageViewer(body, "Choisissez la photo du visage et l'image à modifier,\n"
-                                        "puis « Remplacer le visage »\n\n(double-clic : plein écran)")
+                                        "cliquez le visage à remplacer, puis « Remplacer le visage »\n\n"
+                                        "(double-clic : plein écran)")
         self.viewer.pack(fill="both", expand=True)
         preview_clear_button(self.viewer, self.clear_output)
+        self.viewer.screen.bind("<Button-1>", self._click_face)
+        self.viewer.screen.bind("<Motion>", self._hover_face)
         self.status = ttk.Label(body, text="", style="Muted.TLabel")
         self.status.pack(anchor="w", pady=(10, 0))
 
@@ -4912,6 +4946,7 @@ class FaceSwapTab(ttk.Frame):
             return False
         self.target_path = self.target_image = None
         self.faces = []
+        self._reset_series()
         self.face_combo.configure(values=["n° 1 (le plus grand)"])
         self.face_var.set("n° 1 (le plus grand)")
         reset_drop(self.target_label, self.TARGET_HINT, 40)
@@ -4999,16 +5034,107 @@ class FaceSwapTab(ttk.Frame):
         if path:
             self.load_target(path)
 
-    def load_target(self, path, quiet=False):
+    def load_target(self, path, quiet=False, chained=False):
+        """Image à modifier. chained : image produite par le remplacement précédent (la série continue) ;
+        sinon, nouvelle image : nouvelle série."""
         image = self._thumb(self.target_label, path)
         if image is None:
             return
+        if not chained:
+            self._reset_series()
+            self.origin_path, self.origin_image = str(path), image
         self.target_path, self.target_image = str(path), image
+        self.faces = []
         self.result_image = None
         self.compare_var.set(False)
         self.target_info.configure(text=f"{Path(path).name} · {image.width}×{image.height} · recherche des visages…")
         self._show_target()
         self._detect_faces()
+
+    # ---------------------------------------------------- plusieurs visages
+    def _reset_series(self):
+        self.replaced, self.history = [], []
+        self.origin_path = self.origin_image = None
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.configure(state="disabled")
+
+    @staticmethod
+    def _overlap(a, b):
+        """Recouvrement (IoU) de deux cadres (x1, y1, x2, y2)."""
+        ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+        iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+        inter = ix * iy
+        union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+        return inter / union if union > 0 else 0.0
+
+    def _is_replaced(self, face):
+        box = [float(v) for v in face.bbox]
+        return any(self._overlap(box, r) > 0.35 for r in self.replaced)
+
+    def _face_names(self):
+        return [f"n° {i + 1}" + (" (le plus grand)" if i == 0 else "") + (" ✓ remplacé" if self._is_replaced(f) else "")
+                for i, f in enumerate(self.faces)]
+
+    def _face_at(self, event):
+        """Indice du visage sous la souris dans l'aperçu (le plus petit cadre qui contient le point), ou None."""
+        if not self.faces or self.target_image is None or self.viewer.image is None:
+            return None
+        if self.result_image is not None and not self.compare_var.get():
+            return None   # le résultat est affiché : pas de cadres
+        point = self.viewer.image_xy(event.x, event.y)
+        if point is None:
+            return None
+        x, y = point
+        hits = [(float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])), i) for i, f in enumerate(self.faces)
+                if f.bbox[0] <= x <= f.bbox[2] and f.bbox[1] <= y <= f.bbox[3]]
+        return min(hits)[1] if hits else None
+
+    def _hover_face(self, event):
+        self.viewer.screen.configure(cursor="hand2" if self._face_at(event) is not None else "")
+
+    def _click_face(self, event):
+        index = self._face_at(event)
+        if index is None:
+            return
+        self.face_combo.current(index)
+        self._show_target()
+        face = self.faces[index]
+        self.status.configure(text=f"Visage n° {index + 1} choisi" + (" (déjà remplacé)" if self._is_replaced(face)
+                                                                    else "") + " : « Remplacer le visage ».",
+                              foreground=MUTED)
+
+    def _continue_on_result(self):
+        """Le résultat affiché devient l'image à modifier (même série) : on clique ensuite le visage suivant."""
+        if not (self.last_image and Path(self.last_image).is_file()):
+            messagebox.showinfo("Face swap", "Pas encore de résultat dans cet onglet.")
+            return
+        if self.last_image == self.target_path:
+            return
+        last = getattr(self, "_last_swap", None)   # (résultat, cadre du visage remplacé) du dernier remplacement
+        self._chain_to(self.last_image, last[1] if last and last[0] == self.last_image else None)
+
+    def _chain_to(self, path, bbox):
+        """La série continue sur `path` (image produite) ; bbox : cadre du visage qui vient d'être remplacé."""
+        self.history.append((self.target_path, list(self.replaced)))
+        if self.origin_path is None:
+            self.origin_path, self.origin_image = self.target_path, self.target_image
+        if bbox is not None:
+            self.replaced.append([float(v) for v in bbox])
+        self.load_target(path, chained=True)
+        self.undo_btn.configure(state="normal")
+
+    def _undo(self):
+        if not self.history or (self.worker and self.worker.is_alive()):
+            return
+        path, replaced = self.history.pop()
+        if not (path and Path(path).is_file()):
+            messagebox.showwarning("Face swap", "L'image d'avant ce remplacement n'existe plus sur le disque.")
+            return
+        self.replaced = replaced
+        self.load_target(path, chained=True)
+        self.last_image = path
+        self.undo_btn.configure(state="normal" if self.history else "disabled")
+        self.status.configure(text="Dernier remplacement annulé.", foreground=MUTED)
 
     def _use_tab_image(self, tab):
         path = tab.last_image
@@ -5035,16 +5161,39 @@ class FaceSwapTab(ttk.Frame):
         """Image cible avec les visages trouvés numérotés (le visage choisi en couleur d'accent)."""
         if self.target_image is None or (self.result_image is not None and not self.compare_var.get()):
             return
+        if self.compare_var.get() and self.origin_image is not None and self.history:
+            self.viewer.show(self.origin_image)   # « Voir l'original » : l'image de départ de la série
+            return
         image = self.target_image.copy()
         if self.faces:
             draw = ImageDraw.Draw(image)
             chosen = max(0, self.face_combo.current())
             width = max(2, image.width // 300)
+            size = max(16, min(image.width, image.height) // 40)
+            font = None
+            for name in ("arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf"):
+                try:
+                    font = ImageFont.truetype(name, size)
+                    break
+                except OSError:
+                    pass
+            font = font or ImageFont.load_default()
             for i, face in enumerate(self.faces):
                 x1, y1, x2, y2 = [float(v) for v in face.bbox]
-                color = ACCENT if i == chosen else "#9a9ca0"
-                draw.rectangle((x1, y1, x2, y2), outline=color, width=width)
-                draw.text((x1 + 4, y1 + 2), str(i + 1), fill=color)
+                done = self._is_replaced(face)
+                color = ACCENT if i == chosen else (SUCCESS if done else "#9a9ca0")
+                draw.rectangle((x1, y1, x2, y2), outline=color, width=width * (2 if i == chosen else 1))
+                # étiquette lisible : numéro sur fond de couleur, coche dessinée si le visage est déjà remplacé
+                tw = draw.textlength(str(i + 1), font=font)
+                pad = size // 4
+                lw = tw + 2 * pad + (size if done else 0)
+                ly = y1 - size - 2 * pad if y1 - size - 2 * pad >= 0 else y1
+                draw.rectangle((x1, ly, x1 + lw, ly + size + 2 * pad), fill=color)
+                draw.text((x1 + pad, ly + pad // 2), str(i + 1), fill="white", font=font)
+                if done:
+                    cx = x1 + tw + 2 * pad
+                    draw.line([(cx + size * 0.1, ly + pad + size * 0.55), (cx + size * 0.4, ly + pad + size * 0.85),
+                               (cx + size * 0.85, ly + pad + size * 0.15)], fill="white", width=max(2, size // 7))
         self.viewer.show(image)
 
     def _refresh_view(self):
@@ -5093,25 +5242,42 @@ class FaceSwapTab(ttk.Frame):
                     if path != self.target_path:
                         continue
                     self.faces = faces
-                    names = [f"n° {i + 1}" + (" (le plus grand)" if i == 0 else "") for i in range(len(faces))]
+                    names = self._face_names()
                     self.face_combo.configure(values=names or ["aucun visage trouvé"])
-                    self.face_combo.current(0)
+                    todo = [i for i, f in enumerate(faces) if not self._is_replaced(f)]
+                    self.face_combo.current(todo[0] if todo else 0)
                     image = self.target_image
+                    done = len(faces) - len(todo)
                     self.target_info.configure(text=f"{Path(path).name} · {image.width}×{image.height} · "
-                                                    f"{len(faces)} visage(s)")
+                                                    f"{len(faces)} visage(s)" + (f", {done} remplacé(s)" if done
+                                                                                else ""))
                     self._show_target()
+                    if self.history:
+                        note, self._swap_note = getattr(self, "_swap_note", ""), ""
+                        hint = ("tous les visages trouvés sont remplacés." if not todo else
+                                "cliquez le visage suivant dans l'aperçu (changez la photo du visage ou sa zone si "
+                                "besoin), puis « Remplacer le visage ».")
+                        self.status.configure(text=(note + "\n→ " + hint) if note else hint[0].upper() + hint[1:],
+                                              foreground=SUCCESS if note else MUTED)
                 elif kind == "faces_error" and self.target_path:   # cible vidée entre-temps : rien à dire
                     self.target_info.configure(text=f"Recherche des visages impossible : {payload}")
                 elif kind == "done":
                     path, info, duration = payload
                     self.swap_btn.configure(state="normal", text="Remplacer le visage")
                     self._show_result(path)
+                    self._last_swap = (path, info.get("bbox"))
+                    if self.chain_var.get():   # la série continue sur l'image modifiée
+                        if self.worker:
+                            self.worker.join(1)
+                        self._chain_to(path, info.get("bbox"))
                     sim = info.get("similarity")
-                    text = f"Terminé en {duration:.1f} s · {Path(path).name}"
+                    text = (f"Visage remplacé en {duration:.1f} s · {Path(path).name}" if self.chain_var.get()
+                            else f"Terminé en {duration:.1f} s · {Path(path).name}")
                     if sim is not None:
                         text += f" · ressemblance avec la source {sim:.2f}" + (" (bonne)" if sim >= 0.5 else
                                                                                " (faible : visage peu reconnu)")
                     self.status.configure(text=text, foreground=SUCCESS)
+                    self._swap_note = text if self.chain_var.get() else ""
                 elif kind == "error":
                     self.swap_btn.configure(state="normal", text="Remplacer le visage")
                     self.status.configure(text=f"Erreur : {payload}", foreground=DANGER)
@@ -5151,6 +5317,7 @@ class FaceSwapTab(ttk.Frame):
     # --------------------------------------------------------- persistance
     def _vars(self):
         return {"restore": self.restore_var, "blend": self.blend_var, "color_match": self.color_var,
+                "chain": self.chain_var,
                 "det_size": self.det_var, "detector_dir": self.detector_dir, "swapper": self.swapper_path,
                 "gfpgan": self.gfpgan_path}
 

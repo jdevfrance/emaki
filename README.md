@@ -16,7 +16,7 @@ Pensée pour une machine modeste : **8 Go de VRAM, 32 Go de RAM** (testée sur R
 | ① | Constructeur de prompt | Construit un prompt Chroma à partir de listes d'options (personnage, morphologie, tenue, armures, équipement, rendu photo). Assistant pas à pas, profils, préréglages (dont des photos d'époque, années 1910 à 1970, et des études de nu artistique masculin), tirage aléatoire, analyse du risque anatomique et du contraste. | — |
 | ✍ | Prompt IA | Un modèle de langage local (Ollama, Gemma 4 débridé par défaut) écrit un prompt Chroma complet (prompt, négatif, format) à partir d'une demande en français et, si on veut, d'une photo de référence dont il reprend la pose. Styles inspirés des photographes du nu (Mapplethorpe, Platt Lynes, von Gloeden, Plüschow, Ritts, Freeman). Réponse affichée en direct, historique, envoi vers ② avec le format. | Ollama + `huihui_ai/gemma-4-abliterated:12b-qat` (ou tout modèle de vision) |
 | ② | Texte → Image | Génère une image depuis le prompt. Retouches simples (température, teinte, luminosité, contraste, gamma, saturation, correction de dominante). | Chroma1-HD / HD-Flash, T5-XXL, VAE Flux |
-| ③ | Face swap | Remplace un visage : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
+| ③ | Face swap | Remplace un ou plusieurs visages : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. Visage à remplacer choisi d'un clic dans l'aperçu ; « Enchaîner » : chaque résultat devient l'image à modifier (visages faits marqués ✓, retour arrière). | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
 | ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). Détourage automatique, collage d'une partie d'une autre photo, exports en pleine résolution (voir plus bas). | Chroma ou SDXL (Juggernaut XL…) ; détourage : BiRefNet ou ISNet (.onnx) |
 | ⑤ | Image → Vidéo | Anime une image, avec préréglages de mouvements de caméra et d'actions. MP4 H.264 via NVENC (repli libx264). | Wan 2.2 I2V Rapid AIO (versions I2V et MEGA/VACE) |
 | ⑥ | Son → Vidéo | Fait chanter ou parler le personnage d'une image sur un son (chanson, voix) : lèvres et mouvements synchronisés, extrait choisi au dixième de seconde, segments de 5 s enchaînés (mouvement passé repris d'un segment à l'autre), MP4 avec le son. LoRA d'accélération facultatif (lightx2v 4 steps). | Wan 2.2 S2V 14B, wav2vec2 large, UMT5 et VAE (ceux du checkpoint AIO de ⑤) |
@@ -35,6 +35,13 @@ Face swap ③ : c'est toujours le plus grand visage de la photo source qui est u
 personne (photo de groupe, visage lointain), **⬚ Sélectionner une zone…** sous la vignette source : la zone
 encadrée devient la source (découpée en pleine résolution) ; **⤺ Image entière** revient à la photo complète.
 La zone est retenue d'une session à l'autre.
+
+Plusieurs visages sur une image (③) : chargez l'image, **cliquez le visage à remplacer** dans l'aperçu, puis
+« Remplacer le visage ». Avec « Enchaîner » (coché par défaut), l'image modifiée devient l'image à modifier : ses
+visages sont recherchés à nouveau, ceux déjà remplacés sont marqués ✓ et le suivant est présélectionné. Changez si
+besoin la photo du visage ou sa zone (« Sélectionner une zone… »), cliquez le visage suivant, et ainsi de suite.
+« ↶ Annuler le dernier remplacement » revient en arrière ; « Voir l'original » montre l'image de départ de la série.
+Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la même chose à la demande.
 
 ## Vider les onglets
 

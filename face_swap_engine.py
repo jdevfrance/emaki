@@ -373,4 +373,5 @@ def swap(s, log=print):
 
     path = out_dir / f"faceswap_{time.strftime('%Y%m%d-%H%M%S')}.png"
     cv2.imencode(".png", swapped)[1].tofile(str(path))
-    return swapped, str(path), dict(similarity=similarity, faces=len(targets))
+    return swapped, str(path), dict(similarity=similarity, faces=len(targets),
+                                    bbox=[float(v) for v in target.bbox])   # cadre du visage remplacé
