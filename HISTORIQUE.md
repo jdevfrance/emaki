@@ -41,6 +41,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-12 | — | Boutons « ✕ Vider » rétablis (faits le 7 déc., jamais envoyés sur GitHub) : cartes d'entrée, coin de l'aperçu, « Vider les onglets… » (version 2026.12.12-3) |
 | 2026-12-12 | — | « Vider » aligné sur la v5 du 7 déc. : ④ outil en cours respecté et retour au résultat, ③ message d'état effacé et détection tardive ignorée (version 2026.12.12-4) |
 | 2026-12-12 | — | Face swap : plusieurs visages par image, visage choisi d'un clic, « Enchaîner », visages faits marqués ✓, annuler (version 2026.12.12-5) |
+| 2026-12-12 | — | Prompt IA : avec une photo de référence, la demande est une liste de modifications prioritaires (« chemise rouge ») (version 2026.12.12-6) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

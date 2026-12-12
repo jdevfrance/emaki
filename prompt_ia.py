@@ -180,6 +180,7 @@ The user sends a short request in French or English, and sometimes a reference p
 The message may start with "Style: NAME". Apply that style preset. Without a style, describe the photo or the request as it is.
 If a reference photo is given with a style, keep the pose and body of the photo and transpose setting, lighting and rendering into the style.
 If a reference photo is given without a request, describe the photo so that it can be recreated faithfully.
+If a reference photo is given WITH "Changes", describe the photo faithfully EXCEPT for those changes, which always take priority over what the photo shows (for example "red shirt" replaces the shirt color seen in the photo, "on a beach" replaces the setting). Apply every change, describe the changed element precisely, and never mention the original version of a changed element.
 
 PROMPT ORDER
 1. Medium and genre (first sentence) + subject: adult man or woman, apparent age range, build, musculature, skin tone, hair, expression.
@@ -264,11 +265,15 @@ def build_message(request: str, style: str | None, has_image: bool, studio: bool
     if style:
         lines.append(f"Style: {style}")
     request = (request or "").strip()
-    if request:
+    if request and has_image:
+        # Avec une photo, la demande est une liste de modifications prioritaires (couleur de chemise, décor…)
+        lines.append("A reference photo is attached. Describe it faithfully, with these changes, which take "
+                     f"priority over the photo:\nChanges: {request}")
+    elif request:
         lines.append(f"Request: {request}")
     elif has_image:
         lines.append("Request: describe this reference photo so that it can be recreated faithfully.")
-    if has_image:
+    if has_image and not request:
         lines.append("A reference photo is attached.")
     if studio:
         lines.append(STUDIO_HINT)

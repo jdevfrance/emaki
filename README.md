@@ -62,6 +62,8 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
 2. Dans l'onglet : choisir un **style** (ou « Aucun »), décrire la photo voulue en français (sujet, âge, pose, ce
    qui est montré ou caché, lieu) et, si on veut, choisir une **photo de référence** : la pose est reprise, le
    décor et la lumière transposés dans le style. Option « Pose et lumière faciles à refaire en studio ».
+   Avec une photo, la demande sert à **modifier** : écrivez seulement ce qui change (« chemise rouge »,
+   « sur une plage ») ; ces changements passent avant ce que montre la photo, le reste en est repris.
 3. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
 4. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG

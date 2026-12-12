@@ -6381,8 +6381,9 @@ class PromptIATab(ttk.Frame):
         style = ttk.Combobox(body, textvariable=self.style_var, values=list(prompt_ia.STYLES), state="readonly")
         style.pack(fill="x", pady=(0, 10))
         ttk.Label(body, text="Décrivez la photo voulue (français ou anglais) : sujet, âge, pose, ce qui est montré "
-                             "ou caché, lieu…", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
-                  justify="left").pack(anchor="w", pady=(0, 6))
+                             "ou caché, lieu… Avec une photo de référence : écrivez seulement ce qu'il faut changer "
+                             "(« chemise rouge », « sur une plage »), le reste est repris de la photo.",
+                  style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60, justify="left").pack(anchor="w", pady=(0, 6))
         self.request = text_area(body, 6)
         self.request.pack(fill="x")
         self.studio_var = tk.BooleanVar(value=False)
