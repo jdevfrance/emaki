@@ -6378,8 +6378,10 @@ class PromptIATab(ttk.Frame):
         outer.pack(**gap)
         ttk.Label(body, text="Style", style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
         self.style_var = tk.StringVar(value=next(iter(prompt_ia.STYLES)))
-        style = ttk.Combobox(body, textvariable=self.style_var, values=list(prompt_ia.STYLES), state="readonly")
-        style.pack(fill="x", pady=(0, 10))
+        # styles : valeurs du code, ou styles.json du dossier des consignes (relu à chaque ouverture de la liste)
+        self.style_combo = ttk.Combobox(body, textvariable=self.style_var, state="readonly",
+                                        postcommand=self._refresh_styles)
+        self.style_combo.pack(fill="x", pady=(0, 10))
         ttk.Label(body, text="Décrivez la photo voulue (français ou anglais) : sujet, âge, pose, ce qui est montré "
                              "ou caché, lieu… Avec une photo de référence : écrivez seulement ce qu'il faut changer "
                              "(« chemise rouge », « sur une plage »), le reste est repris de la photo.",
@@ -6424,7 +6426,7 @@ class PromptIATab(ttk.Frame):
         temp = ttk.Frame(body, style="Inner.TFrame")
         temp.pack(fill="x", pady=(10, 0))
         ttk.Label(temp, text="Créativité (température)", style="Muted.TLabel").pack(side="left")
-        self.temperature_var = tk.DoubleVar(value=prompt_ia.OPTIONS["temperature"])
+        self.temperature_var = tk.DoubleVar(value=self._data()["options"].get("temperature", 0.8))
         ttk.Spinbox(temp, from_=0.1, to=1.5, increment=0.05, width=6,
                     textvariable=self.temperature_var).pack(side="right")
         self.free_chroma_var = tk.BooleanVar(value=True)
@@ -6439,6 +6441,18 @@ class PromptIATab(ttk.Frame):
         Tooltip(keep, lambda: "Décoché (conseillé) : Ollama décharge le modèle dès le prompt écrit, la VRAM revient "
                               "à Chroma. Coché : il reste chargé 10 min (prompts suivants plus rapides), et il "
                               "est déchargé avant d'envoyer une image à générer.")
+        data_row = ttk.Frame(body, style="Inner.TFrame")
+        data_row.pack(fill="x", pady=(12, 0))
+        data_btn = ttk.Button(data_row, text="📁  Consignes…", command=self._open_data_dir)
+        data_btn.pack(side="left")
+        Tooltip(data_btn, lambda: "Consignes du modèle modifiables (consigne principale, styles, réglages, mesure du "
+                                  f"cadrage) : fichiers JSON dans {prompt_ia.DATA_DIR}.\nDossier vide : valeurs "
+                                  "par défaut d'Emaki. Un fichier présent remplace les valeurs correspondantes ; "
+                                  "supprimez-le pour revenir aux valeurs par défaut. Relu à chaque prompt.")
+        self.data_status = ttk.Label(data_row, text="", style="Muted.TLabel", justify="left",
+                                     wraplength=SIDEBAR_WIDTH - 180)
+        self.data_status.pack(side="left", padx=(8, 0))
+        self._refresh_styles()
 
     def _build_result(self, right):
         right.rowconfigure(0, weight=1)
@@ -6491,6 +6505,53 @@ class PromptIATab(ttk.Frame):
         self.raw = text_area(body, 6)
         self.raw.pack(fill="both", expand=True)
         self.raw.configure(state="disabled")
+
+    # ------------------------------------------------------------------ consignes (prompt_ia_data)
+    def _data(self):
+        """Consignes en vigueur (code + fichiers de emaki.data\\prompt_ia) ; ne lève jamais."""
+        try:
+            return prompt_ia.load_data()
+        except Exception as e:   # par sécurité : load_data ne doit pas lever
+            return dict(styles={k: (v, "") for k, v in prompt_ia.STYLES.items()}, options=dict(prompt_ia.OPTIONS),
+                        used=[], warnings=[f"consignes illisibles : {e}"])
+
+    def _refresh_styles(self):
+        data = self._data()
+        labels = list(data["styles"])
+        self.style_combo.configure(values=labels)
+        if self.style_var.get() not in labels:
+            self.style_var.set(labels[0])
+        self._show_data_status(data)
+        return data
+
+    def _show_data_status(self, data):
+        if data.get("warnings"):
+            text, color = "Consignes : " + " ; ".join(data["warnings"]), WARNING
+        elif data.get("used"):
+            text, color = "Consignes personnalisées : " + ", ".join(data["used"]), SUCCESS
+        else:
+            text, color = "Consignes par défaut", MUTED
+        self.data_status.configure(text=text, foreground=color)
+
+    def _open_data_dir(self):
+        folder = prompt_ia.DATA_DIR
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if not any(folder.glob("*.json")) and messagebox.askyesno(
+                    "Consignes de Prompt IA",
+                    f"Le dossier des consignes est vide :\n{folder}\n\nEmaki utilise donc les valeurs par défaut.\n\n"
+                    "Créer les fichiers avec ces valeurs, pour les modifier ?\n(system.json, styles.json, "
+                    "options.json, cadrage.json ; supprimez un fichier pour revenir aux valeurs par défaut)",
+                    parent=self.winfo_toplevel()):
+                prompt_ia.export_defaults(folder)
+        except OSError as e:
+            messagebox.showerror("Consignes de Prompt IA", f"Dossier inaccessible :\n{folder}\n\n{e}")
+            return
+        self._refresh_styles()
+        if hasattr(os, "startfile"):
+            os.startfile(folder)
+        else:
+            messagebox.showinfo("Consignes de Prompt IA", str(folder))
 
     # ------------------------------------------------------------------ Ollama
     def check_ollama(self):
@@ -6578,13 +6639,16 @@ class PromptIATab(ttk.Frame):
                 chroma_t2i.release_cache()
             except Exception as e:   # jamais bloquant
                 print(f"Libération de Chroma impossible : {e}")
+        data = self._refresh_styles()   # consignes relues : un fichier modifié s'applique tout de suite
         try:
             temperature = float(self.temperature_var.get())
         except (tk.TclError, ValueError):
-            temperature = prompt_ia.OPTIONS["temperature"]
+            temperature = data["options"].get("temperature", 0.8)
         style_label = self.style_var.get()
-        self.job = prompt_ia.Job(self.model_var.get(), request, prompt_ia.STYLES.get(style_label),
-                                 self.image_path, self.studio_var.get(), temperature, self.keep_loaded_var.get())
+        style_key = data["styles"].get(style_label, (None, ""))[0]
+        self.job = prompt_ia.Job(self.model_var.get(), request, style_key, self.image_path, self.studio_var.get(),
+                                 temperature, self.keep_loaded_var.get(), data=data if "system_full" in data
+                                 else None)
         job, events = self.job, self.events
         meta = dict(style=style_label, request=request, image=self.image_path, model=job.model)
 
@@ -6743,7 +6807,7 @@ class PromptIATab(ttk.Frame):
         try:
             temperature = float(self.temperature_var.get())
         except (tk.TclError, ValueError):
-            temperature = prompt_ia.OPTIONS["temperature"]
+            temperature = 0.8
         return dict(model=self.model_var.get(), style=self.style_var.get(), studio=self.studio_var.get(),
                     temperature=temperature, free_chroma=self.free_chroma_var.get(),
                     keep_loaded=self.keep_loaded_var.get(), recommended=self.recommended_var.get(),
@@ -6758,8 +6822,7 @@ class PromptIATab(ttk.Frame):
             for var, key in ((self.model_var, "model"), (self.style_var, "style"), (self.format_var, "format")):
                 if state.get(key):
                     var.set(state[key])
-            if self.style_var.get() not in prompt_ia.STYLES:
-                self.style_var.set(next(iter(prompt_ia.STYLES)))
+            self._refresh_styles()   # style enregistré absent des consignes actuelles : premier de la liste
             for var, key in ((self.studio_var, "studio"), (self.free_chroma_var, "free_chroma"),
                              (self.keep_loaded_var, "keep_loaded"), (self.recommended_var, "recommended")):
                 if key in state:

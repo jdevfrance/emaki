@@ -80,6 +80,14 @@ Chroma sont libérés avant l'appel et Ollama décharge son modèle dès le prom
 génération d'image pendant que le modèle écrit. « Garder le modèle chargé » accélère une série de prompts ; il est
 alors déchargé avant l'envoi vers ②. La réflexion de Gemma 4 est désactivée (réponse plus rapide, jamais coupée).
 
+Consignes modifiables : **📁 Consignes…** (carte « Modèle Ollama ») ouvre `%USERPROFILE%\emaki.data\prompt_ia`.
+S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fichiers modèles : `system.json`
+(consigne principale, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
+ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper). Un
+fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
+signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
+par une mise à jour. `python prompt_ia.py --exporter` écrit aussi les fichiers modèles.
+
 Sans Ollama, ou sans le modèle, l'onglet l'indique (« Ollama ne répond pas », « Modèle absent d'Ollama —
 ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAMA_HOST` si elle est définie, sinon
 `127.0.0.1:11434`, sans passer par le proxy.

@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 DEFAULT_MODEL = "huihui_ai/gemma-4-abliterated:12b-qat"
 SUGGESTED_MODELS = (
@@ -300,14 +301,16 @@ FRAMING_QUESTION = ("Look only at the framing of this photo of the main person. 
                     "people. Answer with the JSON fields only.")
 
 
-def framing_sentence(data: dict) -> str:
+def framing_sentence(data: dict, consignes: dict | None = None) -> str:
     """Phrase anglaise (pour le prompt) à partir de la réponse du schéma."""
-    cut, shot = BOTTOM_CUTS.get(data.get("bottom_edge_cuts_body_at"), (None, None))
+    cuts = consignes["bottom_cuts"] if consignes else {k: (c, sh, k) for k, (c, sh) in BOTTOM_CUTS.items()}
+    tops = consignes["top_space"] if consignes else TOP_SPACE
+    cut, shot, _ = cuts.get(data.get("bottom_edge_cuts_body_at"), (None, None, None))
     parts = []
     if cut:
         parts.append(f"{shot}: {cut}")
-    if data.get("space_above_head") in TOP_SPACE:
-        parts.append(TOP_SPACE[data["space_above_head"]])
+    if data.get("space_above_head") in tops:
+        parts.append(tops[data["space_above_head"]])
     if data.get("subject_position") in ("left", "centre", "right"):
         parts.append(f"subject {'in the centre' if data['subject_position'] == 'centre' else 'on the ' + data['subject_position']} of the frame")
     if data.get("camera_angle") in ("high angle", "eye level", "low angle"):
@@ -325,6 +328,198 @@ STUDIO_HINT = ("Insist on the exact pose and the lighting setup: the picture mus
 
 OPTIONS = dict(temperature=0.8, top_k=64, top_p=0.95, min_p=0.05, repeat_penalty=1.15, repeat_last_n=256,
                num_ctx=8192, num_predict=2500)
+
+# --- consignes modifiables (fichiers JSON) ---------------------------------------------------------------
+# Les valeurs ci-dessus sont celles par défaut. Pour les changer sans toucher au code : fichiers JSON dans le
+# dossier utilisateur d'Emaki, %USERPROFILE%\emaki.data\prompt_ia (hors du programme : jamais remplacé par une
+# mise à jour, jamais versionné). Dossier vide ou fichier absent : valeurs du code ; fichier présent : ses champs
+# remplacent ceux du code (un fichier illisible est ignoré, avec un avertissement dans l'onglet). Relu à chaque
+# prompt : pas besoin de relancer Emaki.
+# « 📁 Consignes… » dans l'onglet ✍, ou « python prompt_ia.py --exporter », écrit les valeurs par défaut.
+def _user_data_dir() -> Path:
+    """emaki.data (variable EMAKI_DATA comprise), comme user_data.py, sans en dépendre."""
+    return Path(os.environ.get("EMAKI_DATA") or (Path.home() / "emaki.data")).expanduser()
+
+
+DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "prompt_ia")
+DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json")
+
+SYSTEM_BASE, _PRESETS_TEXT = SYSTEM_PROMPT.split("\nSTYLE PRESETS\n", 1)
+SYSTEM_BASE = SYSTEM_BASE.rstrip()
+
+
+def _parse_presets(text):
+    presets = {}
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = block.strip().split("\n")
+        if lines and lines[0].strip():
+            presets[lines[0].strip()] = "\n".join(lines[1:]).strip()
+    return presets
+
+
+STYLE_PRESETS = _parse_presets(_PRESETS_TEXT)   # clé -> description du style (dans la consigne)
+
+
+def build_system(base, styles):
+    """Consigne complète : la base, puis la description de chaque style (une fois par clé)."""
+    blocks, seen = [], set()
+    for key, description in styles.values():
+        if key and description and key not in seen:
+            seen.add(key)
+            blocks.append(f"{key}\n{description.strip()}")
+    return base.rstrip() + ("\n\nSTYLE PRESETS\n\n" + "\n\n".join(blocks) + "\n" if blocks else "\n")
+
+
+def _text(value, name):
+    """Texte d'un champ : chaîne, ou liste de lignes (plus lisible à modifier dans un .json)."""
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return "\n".join(value)
+    if isinstance(value, str):
+        return value
+    raise ValueError(f"« {name} » doit être un texte ou une liste de lignes")
+
+
+def _lines(text):
+    return text.split("\n")
+
+
+HELP = {
+    "system.json": ["Consigne principale du modèle (en anglais) : « system_prompt », une ligne par élément.",
+                    "« studio_hint » : phrase ajoutée quand « Pose et lumière faciles à refaire en studio » est coché.",
+                    "Les styles sont dans styles.json. Supprimer ce fichier : retour aux valeurs du code."],
+    "styles.json": ["Styles de la liste « Style » : « label » (texte affiché), « key » (nom envoyé au modèle, null = "
+                    "décrire tel quel), « description » (lignes ajoutées à la consigne pour ce style).",
+                    "Ajoutez, retirez ou réordonnez les styles ; deux libellés peuvent partager une clé (une "
+                    "description suffit alors).",
+                    "Supprimer ce fichier : retour aux valeurs du code."],
+    "options.json": ["Réglages d'Ollama pour l'écriture du prompt (température, top_k, num_ctx, num_predict…).",
+                     "La température de l'onglet (Créativité) remplace celle-ci. Supprimer ce fichier : retour aux "
+                     "valeurs du code."],
+    "cadrage.json": ["Mesure du cadrage de la photo de référence avant le prompt. « enabled » : false pour la couper.",
+                     "« question » : question posée au modèle ; « bottom_cuts » : où le bord bas coupe le corps "
+                     "(clé -> plan en anglais « shot », phrase « cut », libellé français « fr ») ; "
+                     "« space_above_head » : clé -> phrase anglaise.",
+                     "Supprimer ce fichier : retour aux valeurs du code."],
+}
+
+
+def default_files() -> dict:
+    """Contenu des fichiers modifiables, avec les valeurs par défaut du code."""
+    return {
+        "system.json": {"_aide": HELP["system.json"], "system_prompt": _lines(SYSTEM_BASE),
+                        "studio_hint": STUDIO_HINT},
+        "styles.json": {"_aide": HELP["styles.json"], "styles": [
+            {"label": label, "key": key, "description": _lines(STYLE_PRESETS[key]) if key in STYLE_PRESETS else []}
+            for label, key in STYLES.items()]},
+        "options.json": {"_aide": HELP["options.json"], "options": dict(OPTIONS)},
+        "cadrage.json": {"_aide": HELP["cadrage.json"], "enabled": True, "question": FRAMING_QUESTION,
+                         "bottom_cuts": {key: {"shot": shot, "cut": cut, "fr": FRAMING_FR.get(key, key)}
+                                         for key, (cut, shot) in BOTTOM_CUTS.items()},
+                         "space_above_head": dict(TOP_SPACE)},
+    }
+
+
+def _apply(name, content, data):
+    if name == "system.json":
+        if "system_prompt" in content:
+            text = _text(content["system_prompt"], "system_prompt").strip()
+            if not text:
+                raise ValueError("« system_prompt » est vide")
+            data["system"] = text
+        if "studio_hint" in content:
+            data["studio_hint"] = _text(content["studio_hint"], "studio_hint").strip()
+    elif name == "styles.json":
+        if "styles" in content:
+            if not isinstance(content["styles"], list):
+                raise ValueError("« styles » doit être une liste")
+            styles = {}
+            for item in content["styles"]:
+                if not (isinstance(item, dict) and isinstance(item.get("label"), str) and item["label"].strip()):
+                    raise ValueError("chaque style doit avoir un « label »")
+                key = item.get("key")
+                if key is not None and not (isinstance(key, str) and key.strip()):
+                    raise ValueError(f"style « {item['label']} » : « key » doit être un texte ou null")
+                styles[item["label"].strip()] = (key.strip() if key else None,
+                                                 _text(item.get("description", ""), "description").strip())
+            if not styles:
+                raise ValueError("aucun style")
+            data["styles"] = styles
+    elif name == "options.json":
+        options = content.get("options", {})
+        if not isinstance(options, dict) or not all(isinstance(v, (int, float, bool)) for v in options.values()):
+            raise ValueError("« options » doit associer des noms à des nombres")
+        data["options"].update(options)
+    elif name == "cadrage.json":
+        if "enabled" in content:
+            data["framing_enabled"] = bool(content["enabled"])
+        if "question" in content:
+            data["framing_question"] = _text(content["question"], "question").strip()
+        if "bottom_cuts" in content:
+            cuts = content["bottom_cuts"]
+            if not (isinstance(cuts, dict) and cuts and all(
+                    isinstance(v, dict) and all(isinstance(v.get(k), str) for k in ("shot", "cut"))
+                    for v in cuts.values())):
+                raise ValueError("« bottom_cuts » : chaque entrée doit avoir « shot » et « cut »")
+            data["bottom_cuts"] = {k: (v["cut"], v["shot"], v.get("fr") or k) for k, v in cuts.items()}
+        if "space_above_head" in content:
+            tops = content["space_above_head"]
+            if not (isinstance(tops, dict) and tops and all(isinstance(v, str) for v in tops.values())):
+                raise ValueError("« space_above_head » doit associer des clés à des phrases")
+            data["top_space"] = dict(tops)
+
+
+def load_data(folder=None) -> dict:
+    """Consignes en vigueur : valeurs du code, remplacées champ par champ par les fichiers du dossier.
+    Ne lève jamais : un fichier illisible est ignoré et signalé dans « warnings »."""
+    folder = Path(folder or DATA_DIR)
+    data = dict(system=SYSTEM_BASE, studio_hint=STUDIO_HINT,
+                styles={label: (key, STYLE_PRESETS.get(key, "") if key else "") for label, key in STYLES.items()},
+                options=dict(OPTIONS), framing_enabled=True, framing_question=FRAMING_QUESTION,
+                bottom_cuts={k: (cut, shot, FRAMING_FR.get(k, k)) for k, (cut, shot) in BOTTOM_CUTS.items()},
+                top_space=dict(TOP_SPACE), used=[], warnings=[], folder=str(folder))
+    for name in DATA_FILES:
+        path = folder / name
+        if not path.is_file():
+            continue
+        try:
+            content = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(content, dict):
+                raise ValueError("le fichier doit contenir un objet JSON { … }")
+            trial = {k: (dict(v) if isinstance(v, dict) else v) for k, v in data.items()}
+            _apply(name, content, trial)          # tout ou rien : un fichier fautif ne change rien
+            data.update(trial)
+            data["used"].append(name)
+        except Exception as e:
+            data["warnings"].append(f"{name} ignoré : {e}")
+    data["system_full"] = build_system(data["system"], data["styles"])
+    return data
+
+
+def export_defaults(folder=None, overwrite=False) -> list:
+    """Écrit les fichiers modifiables avec les valeurs par défaut (sans écraser ceux qui existent, sauf
+    overwrite). Renvoie les noms écrits."""
+    folder = Path(folder or DATA_DIR)
+    folder.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, content in default_files().items():
+        path = folder / name
+        if path.exists() and not overwrite:
+            continue
+        path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        written.append(name)
+    return written
+
+
+def framing_schema(data=None) -> dict:
+    data = data or load_data()
+    return {"type": "object",
+            "properties": {"bottom_edge_cuts_body_at": {"type": "string", "enum": list(data["bottom_cuts"])},
+                           "space_above_head": {"type": "string", "enum": list(data["top_space"])},
+                           "subject_position": {"type": "string", "enum": ["left", "centre", "right"]},
+                           "camera_angle": {"type": "string", "enum": ["high angle", "eye level", "low angle"]},
+                           "people": {"type": "integer"}},
+            "required": ["bottom_edge_cuts_body_at", "space_above_head", "subject_position", "camera_angle",
+                         "people"]}
 
 
 def _image_b64(path, size_out=None) -> str:
@@ -344,7 +539,7 @@ def _image_b64(path, size_out=None) -> str:
 
 
 def build_message(request: str, style: str | None, has_image: bool, studio: bool, photo_size=None,
-                  framing: str = "") -> str:
+                  framing: str = "", studio_hint: str | None = None) -> str:
     lines = []
     if style:
         lines.append(f"Style: {style}")
@@ -366,7 +561,7 @@ def build_message(request: str, style: str | None, has_image: bool, studio: bool
     if has_image and framing:
         lines.append(f"Measured framing: {framing}.")
     if studio:
-        lines.append(STUDIO_HINT)
+        lines.append(studio_hint or STUDIO_HINT)
     return "\n".join(lines)
 
 
@@ -375,10 +570,11 @@ class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
-                 keep_loaded=False):
+                 keep_loaded=False, data=None):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
-        self.options = dict(OPTIONS)
+        self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
+        self.options = dict(self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
         self.keep_alive = "10m" if keep_loaded else 0
@@ -405,11 +601,11 @@ class Job:
         self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
         message = {"role": "user", "content": build_message(self.request, self.style, bool(self.image_path),
                                                             self.studio, tuple(size) if size else None,
-                                                            self.framing)}
+                                                            self.framing, self.data["studio_hint"])}
         if images:
             message["images"] = images
         payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
-                   "messages": [{"role": "system", "content": SYSTEM_PROMPT}, message]}
+                   "messages": [{"role": "system", "content": self.data["system_full"]}, message]}
         if think:
             payload["think"] = False   # pas de réflexion : réponse directe, plus rapide, jamais tronquée
         return payload
@@ -423,9 +619,10 @@ class Job:
         """Question dédiée au cadrage (où le bord bas coupe le corps…). Jamais bloquant : en cas d'échec, le prompt
         est écrit sans (le modèle juge alors le cadrage lui-même)."""
         images, _ = self._photo()
-        payload = {"model": self.model, "stream": False, "keep_alive": "2m", "format": FRAMING_SCHEMA,
+        payload = {"model": self.model, "stream": False, "keep_alive": "2m", "format": framing_schema(self.data),
                    "options": dict(temperature=0, num_ctx=4096, num_predict=200),
-                   "messages": [{"role": "user", "content": FRAMING_QUESTION, "images": images}], "think": False}
+                   "messages": [{"role": "user", "content": self.data["framing_question"], "images": images}],
+                   "think": False}
         log("Mesure du cadrage de la photo…")
         try:
             try:
@@ -440,21 +637,21 @@ class Job:
                 data = json.loads(response.read().decode("utf-8"))
             content = (data.get("message") or {}).get("content") or "{}"
             self.framing_data = json.loads(content)
-            self.framing = framing_sentence(self.framing_data)
+            self.framing = framing_sentence(self.framing_data, self.data)
         except Exception as e:
             if self.cancelled.is_set():
                 raise Cancelled("Arrêté.") from None
             reason = e if isinstance(e, PromptIAError) else _friendly(e, self.model)
             log(f"Cadrage non mesuré ({reason}) : le modèle en jugera seul.".replace("\n", " "))
             return
-        cut = FRAMING_FR.get(self.framing_data.get("bottom_edge_cuts_body_at"), "?")
+        cut = self.data["bottom_cuts"].get(self.framing_data.get("bottom_edge_cuts_body_at"), (0, 0, "?"))[2]
         log(f"Cadrage mesuré : {cut} ({self.framing})")
 
     def run(self, on_text=lambda chunk: None, log=lambda msg: None, measure_framing=True) -> str:
         """Écrit le prompt ; on_text(morceau) à chaque morceau reçu. Renvoie le texte complet."""
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
-        if self.image_path and measure_framing:
+        if self.image_path and measure_framing and self.data["framing_enabled"]:
             self._photo()   # image illisible : erreur claire tout de suite
             self.measure_framing(log)
             if self.cancelled.is_set():
@@ -554,3 +751,17 @@ def parse(text: str) -> dict:
             fmt = "square" if abs(w - h) < 64 else ("tall" if h > 1.6 * w else "portrait" if h > w
                                                     else "wide" if w > 1.6 * h else "landscape")
     return dict(prompt=" ".join(prompt.split()), negative=negative, format=fmt)
+
+
+if __name__ == "__main__":   # python prompt_ia.py --exporter [--remplacer]
+    import sys
+
+    if "--exporter" in sys.argv:
+        names = export_defaults(overwrite="--remplacer" in sys.argv)
+        print(f"{DATA_DIR} : " + (", ".join(names) + " écrit(s)" if names else "rien d'écrit (fichiers déjà là ; "
+                                  "--remplacer pour les réécrire)"))
+    else:
+        current = load_data()
+        print(f"Consignes : {DATA_DIR}\n  fichiers utilisés : {', '.join(current['used']) or 'aucun (valeurs du code)'}")
+        for warning in current["warnings"]:
+            print("  ! " + warning)
