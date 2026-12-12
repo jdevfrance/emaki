@@ -1,0 +1,16 @@
+{
+  "_aide": [
+    "Réglages d'Ollama pour l'écriture du prompt (température, top_k, num_ctx, num_predict…).",
+    "La température de l'onglet (Créativité) remplace celle-ci. Supprimer ce fichier : retour aux valeurs du code."
+  ],
+  "options": {
+    "temperature": 0.8,
+    "top_k": 64,
+    "top_p": 0.95,
+    "min_p": 0.05,
+    "repeat_penalty": 1.15,
+    "repeat_last_n": 256,
+    "num_ctx": 8192,
+    "num_predict": 2500
+  }
+}

@@ -45,6 +45,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-12 | — | Prompt IA : cadrage de la photo mesuré à part (où le bord coupe le corps, espace au-dessus de la tête, position, angle) et imposé au prompt ; format tiré des proportions de la photo (version 2026.12.12-7) |
 | 2026-12-12 | — | Prompt IA : description anatomique précise des nus (morphologie, muscles nommés, peau, pilosité, anatomie intime visible ou cachée, sans sexualisation), négatif anti-anatomie lisse (version 2026.12.12-8) |
 | 2026-12-12 | — | Prompt IA : consignes modifiables par fichiers JSON dans emaki.data\prompt_ia (consigne, styles, réglages, cadrage), valeurs du code si absents (version 2026.12.12-9) |
+| 2026-12-12 | — | Modèles des consignes de Prompt IA livrés dans templates\prompt_ia (générés depuis le code, test de cohérence) (version 2026.12.12-10) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

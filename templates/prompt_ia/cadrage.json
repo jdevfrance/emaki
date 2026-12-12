@@ -1,0 +1,67 @@
+{
+  "_aide": [
+    "Mesure du cadrage de la photo de référence avant le prompt. « enabled » : false pour la couper.",
+    "« question » : question posée au modèle ; « bottom_cuts » : où le bord bas coupe le corps (clé -> plan en anglais « shot », phrase « cut », libellé français « fr ») ; « space_above_head » : clé -> phrase anglaise.",
+    "Supprimer ce fichier : retour aux valeurs du code."
+  ],
+  "enabled": true,
+  "question": "Look only at the framing of this photo of the main person. Look carefully at the BOTTOM EDGE of the image: which part of the body does it cut through? Are the knees visible? Are the feet visible? Then the top edge, the horizontal position of the person, the camera angle, and the number of people. Answer with the JSON fields only.",
+  "bottom_cuts": {
+    "head only": {
+      "shot": "extreme close-up",
+      "cut": "the frame shows the face only",
+      "fr": "visage seul"
+    },
+    "neck": {
+      "shot": "close-up on the face",
+      "cut": "the frame is cut at the neck",
+      "fr": "coupé au cou"
+    },
+    "chest": {
+      "shot": "close-up, head and shoulders",
+      "cut": "the frame is cut at mid-chest",
+      "fr": "coupé à la poitrine"
+    },
+    "waist": {
+      "shot": "medium shot",
+      "cut": "the frame is cut at the waist",
+      "fr": "coupé à la taille"
+    },
+    "hips": {
+      "shot": "medium shot",
+      "cut": "the frame is cut at the hips",
+      "fr": "coupé aux hanches"
+    },
+    "mid-thigh": {
+      "shot": "medium long shot",
+      "cut": "the frame is cut at mid-thigh",
+      "fr": "coupé à mi-cuisse"
+    },
+    "knees": {
+      "shot": "American shot (knee-length)",
+      "cut": "the frame is cut at the knees",
+      "fr": "coupé aux genoux"
+    },
+    "mid-calf": {
+      "shot": "three-quarter shot",
+      "cut": "the frame is cut at mid-calf",
+      "fr": "coupé à mi-mollet"
+    },
+    "ankles": {
+      "shot": "full body shot, feet cropped",
+      "cut": "the frame is cut at the ankles, feet out of frame",
+      "fr": "coupé aux chevilles"
+    },
+    "feet visible": {
+      "shot": "full body shot",
+      "cut": "the whole body is visible, feet included",
+      "fr": "en pied, pieds visibles"
+    }
+  },
+  "space_above_head": {
+    "head cut": "the top of the head is cut by the frame",
+    "head touches top": "the head almost touches the top edge",
+    "small space above head": "a little space above the head",
+    "large space above head": "a lot of empty space above the head"
+  }
+}

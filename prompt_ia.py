@@ -342,6 +342,9 @@ def _user_data_dir() -> Path:
 
 
 DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "prompt_ia")
+# Modèles livrés avec Emaki (versionnés) : à copier dans DATA_DIR puis modifier. Générés depuis le code par
+# « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
 DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json")
 
 SYSTEM_BASE, _PRESETS_TEXT = SYSTEM_PROMPT.split("\nSTYLE PRESETS\n", 1)
@@ -753,10 +756,26 @@ def parse(text: str) -> dict:
     return dict(prompt=" ".join(prompt.split()), negative=negative, format=fmt)
 
 
-if __name__ == "__main__":   # python prompt_ia.py --exporter [--remplacer]
+def templates_up_to_date(folder=None) -> list:
+    """Modèles qui ne correspondent plus aux valeurs du code (liste vide : tout est à jour)."""
+    folder = Path(folder or TEMPLATES_DIR)
+    stale = []
+    for name, content in default_files().items():
+        try:
+            if json.loads((folder / name).read_text(encoding="utf-8-sig")) != content:
+                stale.append(name)
+        except (OSError, ValueError):
+            stale.append(name)
+    return stale
+
+
+if __name__ == "__main__":   # python prompt_ia.py [--exporter [--remplacer] | --templates]
     import sys
 
-    if "--exporter" in sys.argv:
+    if "--templates" in sys.argv:   # régénère les modèles livrés (templates/prompt_ia) depuis le code
+        names = export_defaults(TEMPLATES_DIR, overwrite=True)
+        print(f"{TEMPLATES_DIR} : {', '.join(names)}")
+    elif "--exporter" in sys.argv:
         names = export_defaults(overwrite="--remplacer" in sys.argv)
         print(f"{DATA_DIR} : " + (", ".join(names) + " écrit(s)" if names else "rien d'écrit (fichiers déjà là ; "
                                   "--remplacer pour les réécrire)"))

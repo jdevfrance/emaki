@@ -86,7 +86,10 @@ S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fich
 ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
-par une mise à jour. `python prompt_ia.py --exporter` écrit aussi les fichiers modèles.
+par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\` (versionnés) : copiez ce dossier dans
+`emaki.data`, puis gardez seulement les fichiers que vous modifiez (un fichier présent fige ses valeurs, même si
+celles du code évoluent). Ils sont générés depuis le code par `python prompt_ia.py --templates` ; un test vérifie
+qu'ils restent identiques aux valeurs du code.
 
 Sans Ollama, ou sans le modèle, l'onglet l'indique (« Ollama ne répond pas », « Modèle absent d'Ollama —
 ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAMA_HOST` si elle est définie, sinon

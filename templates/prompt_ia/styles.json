@@ -1,0 +1,77 @@
+{
+  "_aide": [
+    "Styles de la liste « Style » : « label » (texte affiché), « key » (nom envoyé au modèle, null = décrire tel quel), « description » (lignes ajoutées à la consigne pour ce style).",
+    "Ajoutez, retirez ou réordonnez les styles ; deux libellés peuvent partager une clé (une description suffit alors).",
+    "Supprimer ce fichier : retour aux valeurs du code."
+  ],
+  "styles": [
+    {
+      "label": "Aucun (décrire tel quel)",
+      "key": null,
+      "description": []
+    },
+    {
+      "label": "Mapplethorpe : studio N&B, sculptural",
+      "key": "MAPPLETHORPE",
+      "description": [
+        "Format: square. Studio black and white. Seamless dark grey or black backdrop.",
+        "Precise controlled strobe light sculpting the muscles, rich deep blacks and luminous highlights, skin rendered like polished marble or bronze.",
+        "Classical symmetry, geometric formal poses, the body treated as sculpture, sometimes a fragment of the body or a figure on a plinth.",
+        "Perfect sharp focus, medium-format camera, no grain, gelatin silver or platinum print tonality, cool controlled mood."
+      ]
+    },
+    {
+      "label": "Platt Lynes : clair-obscur, mythologie",
+      "key": "PLATT_LYNES",
+      "description": [
+        "Format: portrait. 1930s-1950s studio black and white. Theatrical chiaroscuro from a single hard spotlight, large areas of deep shadow.",
+        "Mythological or surreal staging: painted backdrops, columns, draped sheets, cast shadows on the wall, sometimes two figures.",
+        "Intimate, mysterious, dreamlike mood. Soft silver gelatin print, gentle film grain, slightly warm blacks."
+      ]
+    },
+    {
+      "label": "von Gloeden : antique, Taormine, sépia",
+      "key": "VON_GLOEDEN",
+      "description": [
+        "Format: portrait or landscape. Antique photograph circa 1900, Taormina, Sicily. Adult men aged 25 to 35 posing as ancient Greek shepherds or heroes.",
+        "Outdoor Mediterranean sunlight, terraces, rocks, ancient ruins, Greek columns, sea and Mount Etna in the distance.",
+        "Props: laurel wreaths, amphorae, lyres, panpipes, draped white cloth, animal skins. Sun-tanned skin.",
+        "Sepia albumen print, soft focus, slight vignetting, faded edges, long-exposure stillness, timeless pastoral mood."
+      ]
+    },
+    {
+      "label": "Plüschow : Rome 1890, intime, sépia",
+      "key": "PLUSCHOW",
+      "description": [
+        "Format: portrait. Antique photograph, 1890s-1900s, Rome and Naples. Adult men aged 25 to 35 in classical poses.",
+        "More intimate: gardens, courtyards, simple interiors with draped fabric and a column or a vase.",
+        "Soft natural daylight, low contrast. Brown-toned albumen print, soft focus, visible paper texture, quiet contemplative mood."
+      ]
+    },
+    {
+      "label": "Ritts : N&B en extérieur, soleil dur",
+      "key": "RITTS",
+      "description": [
+        "Format: portrait or landscape. Late 1980s-1990s black and white film photograph, outdoors. California desert dry lake, sand dunes or Pacific beach under hard sun.",
+        "Strong graphic shadows, high contrast, bright clean whites, wide empty sky as backdrop.",
+        "Bodies as sculpture: arching, stretching, twisting, sometimes interacting with sand, water, fabric or a simple object.",
+        "Glistening skin texture, medium-format film, crisp focus, fine grain, fashion-meets-fine-art elegance."
+      ]
+    },
+    {
+      "label": "Freeman : Australie, naturel",
+      "key": "FREEMAN",
+      "description": [
+        "Format: portrait or landscape. Contemporary digital photograph, color or black and white. Australian locations: Bondi beach and ocean pools, red earth Outback, farm sheds, rural roads, workshops.",
+        "Relaxed, confident, natural masculine models, almost candid feel, sometimes working men with tools or work gear.",
+        "Golden hour warm light or soft overcast light, rich natural colors, large-format photo book quality.",
+        "Variant FREEMAN HEROICS: models posed like Renaissance and neoclassical statues, careful shadow play and negative space around the figure."
+      ]
+    },
+    {
+      "label": "Freeman Heroics : poses néoclassiques",
+      "key": "FREEMAN HEROICS",
+      "description": []
+    }
+  ]
+}

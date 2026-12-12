@@ -10,6 +10,7 @@ import math
 import os
 import queue
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -6543,7 +6544,12 @@ class PromptIATab(ttk.Frame):
                     "Créer les fichiers avec ces valeurs, pour les modifier ?\n(system.json, styles.json, "
                     "options.json, cadrage.json ; supprimez un fichier pour revenir aux valeurs par défaut)",
                     parent=self.winfo_toplevel()):
-                prompt_ia.export_defaults(folder)
+                if not prompt_ia.templates_up_to_date():   # copie des modèles livrés (templates\\prompt_ia)
+                    for src in prompt_ia.TEMPLATES_DIR.glob("*.json"):
+                        if not (folder / src.name).exists():
+                            shutil.copy2(src, folder / src.name)
+                else:   # modèles absents ou anciens : écrits depuis les valeurs du code
+                    prompt_ia.export_defaults(folder)
         except OSError as e:
             messagebox.showerror("Consignes de Prompt IA", f"Dossier inaccessible :\n{folder}\n\n{e}")
             return
