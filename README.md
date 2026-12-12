@@ -14,6 +14,7 @@ Pensée pour une machine modeste : **8 Go de VRAM, 32 Go de RAM** (testée sur R
 | | Onglet | Rôle | Modèles |
 |---|---|---|---|
 | ① | Constructeur de prompt | Construit un prompt Chroma à partir de listes d'options (personnage, morphologie, tenue, armures, équipement, rendu photo). Assistant pas à pas, profils, préréglages (dont des photos d'époque, années 1910 à 1970, et des études de nu artistique masculin), tirage aléatoire, analyse du risque anatomique et du contraste. | — |
+| ✍ | Prompt IA | Un modèle de langage local (Ollama, Gemma 4 débridé par défaut) écrit un prompt Chroma complet (prompt, négatif, format) à partir d'une demande en français et, si on veut, d'une photo de référence dont il reprend la pose. Styles inspirés des photographes du nu (Mapplethorpe, Platt Lynes, von Gloeden, Plüschow, Ritts, Freeman). Réponse affichée en direct, historique, envoi vers ② avec le format. | Ollama + `huihui_ai/gemma-4-abliterated:12b-qat` (ou tout modèle de vision) |
 | ② | Texte → Image | Génère une image depuis le prompt. Retouches simples (température, teinte, luminosité, contraste, gamma, saturation, correction de dominante). | Chroma1-HD / HD-Flash, T5-XXL, VAE Flux |
 | ③ | Face swap | Remplace un visage : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
 | ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). Détourage automatique, collage d'une partie d'une autre photo, exports en pleine résolution (voir plus bas). | Chroma ou SDXL (Juggernaut XL…) ; détourage : BiRefNet ou ISNet (.onnx) |
@@ -34,6 +35,39 @@ Face swap ③ : c'est toujours le plus grand visage de la photo source qui est u
 personne (photo de groupe, visage lointain), **⬚ Sélectionner une zone…** sous la vignette source : la zone
 encadrée devient la source (découpée en pleine résolution) ; **⤺ Image entière** revient à la photo complète.
 La zone est retenue d'une session à l'autre.
+
+## Vider les onglets
+
+- **✕ Vider** dans le titre des cartes d'entrée : image de départ (④, ⑤), visage et cible (③), personnage et son (⑥).
+- **✕** dans le coin de l'aperçu (② à ⑥) : vide l'image ou la vidéo affichée ; dans ③ et ④, la cible ou l'image de
+  départ revient à l'écran.
+- **✕ Vider les onglets…** en haut à droite : entrées et/ou sorties de ② à ⑥ en une fois.
+
+Aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
+et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.
+
+## Prompt IA (✍)
+
+Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la machine.
+
+1. Installer [Ollama](https://ollama.com/download), puis dans un terminal :
+   `ollama pull huihui_ai/gemma-4-abliterated:12b-qat`.
+2. Dans l'onglet : choisir un **style** (ou « Aucun »), décrire la photo voulue en français (sujet, âge, pose, ce
+   qui est montré ou caché, lieu) et, si on veut, choisir une **photo de référence** : la pose est reprise, le
+   décor et la lumière transposés dans le style. Option « Pose et lumière faciles à refaire en studio ».
+3. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
+   le format sont rangés à droite, modifiables, et gardés dans l'historique.
+4. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
+   recommandés du modèle Chroma.
+
+Mémoire : avec 8 Go de VRAM, Chroma et le modèle de langage ne tiennent pas ensemble. Par défaut, les modèles
+Chroma sont libérés avant l'appel et Ollama décharge son modèle dès le prompt écrit (`keep_alive 0`) ; pas de
+génération d'image pendant que le modèle écrit. « Garder le modèle chargé » accélère une série de prompts ; il est
+alors déchargé avant l'envoi vers ②. La réflexion de Gemma 4 est désactivée (réponse plus rapide, jamais coupée).
+
+Sans Ollama, ou sans le modèle, l'onglet l'indique (« Ollama ne répond pas », « Modèle absent d'Ollama —
+ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAMA_HOST` si elle est définie, sinon
+`127.0.0.1:11434`, sans passer par le proxy.
 
 ## Optimisations
 
@@ -96,6 +130,7 @@ l'interface.
 | Détourage (④, optionnel) | `BiRefNet-general-epoch_244.onnx` (~900 Mo, meilleurs contours) ou `isnet-general-use.onnx` (~170 Mo), page *Releases* v0.0.0 de [rembg](https://github.com/danielgatis/rembg/releases/tag/v0.0.0) ; dans le dossier de modèles ou un sous-dossier `segmentation/` (trouvé automatiquement), ou indiqué avec « … » |
 | Zones de la personne (④, optionnel) | `model.onnx` du dossier `onnx/` de [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes/tree/584abc1e1d260e23c0fc627c5217a09b2b461046/onnx) (~110 Mo), renommé `segformer_b2_clothes.onnx`, dans le dossier de modèles ou `segmentation/` |
 | Description de la référence (④, optionnel) | Ollama avec un modèle de vision, `gemma4:e4b` par défaut |
+| Prompt IA (✍, optionnel) | [Ollama](https://ollama.com/download) et un modèle, de préférence avec vision : `ollama pull huihui_ai/gemma-4-abliterated:12b-qat` (7,6 Go ; le 26B, 18 Go, est plus fin mais lent sur 8 Go de VRAM) |
 | Face swap (③) | `~/.insightface/models/buffalo_l/` ; `face_swap/inswapper_128.onnx` ; `face_swap/experiments/pretrained_models/GFPGANv1.4.pth` |
 | Son → Vidéo (⑥) | `diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors` (ou bf16) ; `audio_encoders/wav2vec2_large_english_fp16.safetensors` ; encodeur de texte et VAE : le checkpoint AIO de ⑤, ou `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` et `vae/wan_2.1_vae.safetensors` ; facultatif : `loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors` (4 steps, CFG 1). Les fichiers GGUF ne sont pas pris en charge. |
 
@@ -244,6 +279,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
+| `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
 

@@ -13,6 +13,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 9 oct. → 28 nov. 2026 | Versions locales (pas d'historique Git conservé) |
 | 28 nov. 2026 | Premier envoi sur GitHub (`jdevfrance/emaki`) |
 | 7 déc. 2026 | Version de référence, Son → Vidéo, téléchargeur, lecture du prompt, sécurité (version 2026.12.07-2) |
+| 12 déc. 2026 | Onglet ✍ Prompt IA : prompts Chroma écrits par un modèle local d'Ollama (version 2026.12.12) |
 
 ## Repères
 
@@ -35,6 +36,10 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-07 | `ef3d139` | Version dans la barre de titre, correctifs de la lecture du prompt |
 | 2026-12-07 | `e864596` | Script PowerShell de téléchargement de tous les modèles |
 | 2026-12-07 | `befb8d1` | Sécurité : modèles figés et vérifiés (SHA-256), jeton HF protégé, images sans prompt |
+| 2026-12-12 | — | Onglet ✍ Prompt IA (`prompt_ia.py`) : Ollama, styles de photographes du nu, photo de référence, historique |
+| 2026-12-12 | — | Lecteur vidéo (⑤, ⑥) : barres Vitesse et Boucle A-B toujours visibles, image recentrée et plus jamais tronquée (version 2026.12.12-2) |
+| 2026-12-12 | — | Boutons « ✕ Vider » rétablis (faits le 7 déc., jamais envoyés sur GitHub) : cartes d'entrée, coin de l'aperçu, « Vider les onglets… » (version 2026.12.12-3) |
+| 2026-12-12 | — | « Vider » aligné sur la v5 du 7 déc. : ④ outil en cours respecté et retour au résultat, ③ message d'état effacé et détection tardive ignorée (version 2026.12.12-4) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 
