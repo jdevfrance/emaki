@@ -67,6 +67,9 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
    Le **cadrage** de la photo est d'abord mesuré par une question dédiée au modèle (où le bord bas coupe le corps :
    genoux, mi-cuisse, pieds visibles… ; espace au-dessus de la tête ; position ; angle), puis imposé au prompt ;
    il s'affiche en tête de la réponse. Le format (carré, 3:4, 9:16…) suit les proportions de la photo.
+   Pour un nu, le corps est décrit avec précision anatomique (morphologie, muscles nommés, peau, pilosité, ce qui
+   est visible ou caché et par quoi), de façon neutre et jamais sexualisée, jusqu'à 300 mots ; le négatif exclut
+   l'anatomie lisse « de poupée » et les zones floutées.
 3. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
 4. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
