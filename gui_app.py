@@ -6592,6 +6592,7 @@ class PromptIATab(ttk.Frame):
             try:
                 text = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
                                log=lambda msg: events.put(("log", msg)))
+                meta["photo_format"] = job.photo_format
                 events.put(("done", (text, job.stats, meta)))
             except prompt_ia.Cancelled:
                 events.put(("cancelled", None))
@@ -6614,6 +6615,8 @@ class PromptIATab(ttk.Frame):
                     self._append_raw(payload)
                 elif kind == "log":
                     self._status(payload, sticky=True)
+                    if payload.startswith("Cadrage"):   # cadrage mesuré sur la photo : gardé en tête de la réponse
+                        self._append_raw(f"[{payload}]\n\n")
                 elif kind == "check":
                     self._show_check(*payload)
                 else:
@@ -6637,6 +6640,8 @@ class PromptIATab(ttk.Frame):
         if not result["prompt"]:
             self._status("Réponse reçue, mais sans prompt lisible : voir la réponse brute.", True)
             return
+        if meta.get("photo_format"):   # avec une photo, le format suit ses proportions (pas l'avis du modèle)
+            result["format"] = meta["photo_format"]
         self._show_result(result["prompt"], result["negative"], result["format"])
         speed = stats.get("speed")
         note = f"Prompt écrit en {stats.get('seconds', 0):.0f} s" + (f" · {speed:.1f} tokens/s" if speed else "")

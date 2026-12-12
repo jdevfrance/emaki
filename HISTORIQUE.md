@@ -42,6 +42,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-12 | — | « Vider » aligné sur la v5 du 7 déc. : ④ outil en cours respecté et retour au résultat, ③ message d'état effacé et détection tardive ignorée (version 2026.12.12-4) |
 | 2026-12-12 | — | Face swap : plusieurs visages par image, visage choisi d'un clic, « Enchaîner », visages faits marqués ✓, annuler (version 2026.12.12-5) |
 | 2026-12-12 | — | Prompt IA : avec une photo de référence, la demande est une liste de modifications prioritaires (« chemise rouge ») (version 2026.12.12-6) |
+| 2026-12-12 | — | Prompt IA : cadrage de la photo mesuré à part (où le bord coupe le corps, espace au-dessus de la tête, position, angle) et imposé au prompt ; format tiré des proportions de la photo (version 2026.12.12-7) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

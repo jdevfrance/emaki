@@ -64,6 +64,9 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
    décor et la lumière transposés dans le style. Option « Pose et lumière faciles à refaire en studio ».
    Avec une photo, la demande sert à **modifier** : écrivez seulement ce qui change (« chemise rouge »,
    « sur une plage ») ; ces changements passent avant ce que montre la photo, le reste en est repris.
+   Le **cadrage** de la photo est d'abord mesuré par une question dédiée au modèle (où le bord bas coupe le corps :
+   genoux, mi-cuisse, pieds visibles… ; espace au-dessus de la tête ; position ; angle), puis imposé au prompt ;
+   il s'affiche en tête de la réponse. Le format (carré, 3:4, 9:16…) suit les proportions de la photo.
 3. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
 4. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG

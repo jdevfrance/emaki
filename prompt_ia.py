@@ -160,6 +160,17 @@ STYLES = {  # libellé affiché -> clé envoyée au modèle (None : décrire tel
 }
 
 FORMAT_KEYS = ("square", "portrait", "landscape", "tall", "wide")
+FORMAT_RATIOS = {"square": 1.0, "portrait": 896 / 1152, "landscape": 1152 / 896, "tall": 768 / 1344,
+                 "wide": 1344 / 768}   # largeur / hauteur des formats de ② Texte → Image
+FORMAT_WORDS = {"square": "square", "portrait": "vertical 3:4", "landscape": "horizontal 4:3",
+                "tall": "tall vertical 9:16", "wide": "wide horizontal 16:9"}
+
+
+def format_for_size(width, height) -> str:
+    """Format de ② le plus proche des proportions d'une image (comparaison en rapport logarithmique)."""
+    import math
+    ratio = width / max(1, height)
+    return min(FORMAT_RATIOS, key=lambda k: abs(math.log(ratio / FORMAT_RATIOS[k])))
 
 SYSTEM_PROMPT = """You write prompts for Chroma1-HD, a FLUX-based text-to-image model (8.9B, T5 text encoder) running locally in a program called Emaki.
 You work for an art photographer preparing fine-art male and female nude studies, portraits and a calendar.
@@ -180,6 +191,8 @@ The user sends a short request in French or English, and sometimes a reference p
 The message may start with "Style: NAME". Apply that style preset. Without a style, describe the photo or the request as it is.
 If a reference photo is given with a style, keep the pose and body of the photo and transpose setting, lighting and rendering into the style.
 If a reference photo is given without a request, describe the photo so that it can be recreated faithfully.
+If the message gives "Measured framing", it was measured on the photo and is more reliable than your own impression: use it exactly (same shot type, same place where the frame cuts the body) and state it in the first or second sentence.
+With a reference photo, KEEP ITS EXACT FRAMING (it takes priority over the format of a style preset): the same shot type (close-up, bust, half body, three-quarter, full body), the same crop (say exactly where the frame cuts the body, for example "cropped at mid-thigh", "head cut at the forehead"), the same position of the subject in the frame (left, centre or right, how much space above the head and around the body), the same camera height and angle, and the same orientation given in the message. Describe this framing explicitly in the Camera part. Only change the framing if the Changes ask for it.
 If a reference photo is given WITH "Changes", describe the photo faithfully EXCEPT for those changes, which always take priority over what the photo shows (for example "red shirt" replaces the shirt color seen in the photo, "on a beach" replaces the setting). Apply every change, describe the changed element precisely, and never mention the original version of a changed element.
 
 PROMPT ORDER
@@ -200,7 +213,7 @@ NEGATIVE:
 Then add style-breaking elements: color, saturated colors for black and white styles; modern objects, digital sharpness for 19th-century styles.>
 
 FORMAT:
-<exactly one word: square, portrait, landscape, tall or wide>
+<exactly one word: square, portrait, landscape, tall or wide; with a reference photo, the format given in the message>
 
 STYLE PRESETS
 
@@ -239,6 +252,63 @@ Golden hour warm light or soft overcast light, rich natural colors, large-format
 Variant FREEMAN HEROICS: models posed like Renaissance and neoclassical statues, careful shadow play and negative space around the figure.
 """
 
+# Cadrage : question dédiée, réponses imposées (schéma JSON) — un petit modèle de vision le lit bien mieux ainsi
+# que noyé dans une description complète. Le résultat est ensuite donné comme un fait au prompt principal.
+BOTTOM_CUTS = {   # bord bas de l'image : où il coupe le corps -> nom du plan
+    "head only": ("the frame shows the face only", "extreme close-up"),
+    "neck": ("the frame is cut at the neck", "close-up on the face"),
+    "chest": ("the frame is cut at mid-chest", "close-up, head and shoulders"),
+    "waist": ("the frame is cut at the waist", "medium shot"),
+    "hips": ("the frame is cut at the hips", "medium shot"),
+    "mid-thigh": ("the frame is cut at mid-thigh", "medium long shot"),
+    "knees": ("the frame is cut at the knees", "American shot (knee-length)"),
+    "mid-calf": ("the frame is cut at mid-calf", "three-quarter shot"),
+    "ankles": ("the frame is cut at the ankles, feet out of frame", "full body shot, feet cropped"),
+    "feet visible": ("the whole body is visible, feet included", "full body shot"),
+}
+TOP_SPACE = {
+    "head cut": "the top of the head is cut by the frame",
+    "head touches top": "the head almost touches the top edge",
+    "small space above head": "a little space above the head",
+    "large space above head": "a lot of empty space above the head",
+}
+FRAMING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "bottom_edge_cuts_body_at": {"type": "string", "enum": list(BOTTOM_CUTS)},
+        "space_above_head": {"type": "string", "enum": list(TOP_SPACE)},
+        "subject_position": {"type": "string", "enum": ["left", "centre", "right"]},
+        "camera_angle": {"type": "string", "enum": ["high angle", "eye level", "low angle"]},
+        "people": {"type": "integer"},
+    },
+    "required": ["bottom_edge_cuts_body_at", "space_above_head", "subject_position", "camera_angle", "people"],
+}
+FRAMING_QUESTION = ("Look only at the framing of this photo of the main person. Look carefully at the BOTTOM EDGE of the "
+                    "image: which part of the body does it cut through? Are the knees visible? Are the feet visible? "
+                    "Then the top edge, the horizontal position of the person, the camera angle, and the number of "
+                    "people. Answer with the JSON fields only.")
+
+
+def framing_sentence(data: dict) -> str:
+    """Phrase anglaise (pour le prompt) à partir de la réponse du schéma."""
+    cut, shot = BOTTOM_CUTS.get(data.get("bottom_edge_cuts_body_at"), (None, None))
+    parts = []
+    if cut:
+        parts.append(f"{shot}: {cut}")
+    if data.get("space_above_head") in TOP_SPACE:
+        parts.append(TOP_SPACE[data["space_above_head"]])
+    if data.get("subject_position") in ("left", "centre", "right"):
+        parts.append(f"subject {'in the centre' if data['subject_position'] == 'centre' else 'on the ' + data['subject_position']} of the frame")
+    if data.get("camera_angle") in ("high angle", "eye level", "low angle"):
+        parts.append(f"{data['camera_angle']} camera")
+    return "; ".join(parts)
+
+
+FRAMING_FR = {"head only": "visage seul", "neck": "coupé au cou", "chest": "coupé à la poitrine",
+              "waist": "coupé à la taille", "hips": "coupé aux hanches", "mid-thigh": "coupé à mi-cuisse",
+              "knees": "coupé aux genoux", "mid-calf": "coupé à mi-mollet", "ankles": "coupé aux chevilles",
+              "feet visible": "en pied, pieds visibles"}
+
 STUDIO_HINT = ("Insist on the exact pose and the lighting setup: the picture must be easy to reproduce in a real "
                "photo shoot with a real model.")
 
@@ -246,21 +316,24 @@ OPTIONS = dict(temperature=0.8, top_k=64, top_p=0.95, min_p=0.05, repeat_penalty
                num_ctx=8192, num_predict=2500)
 
 
-def _image_b64(path) -> str:
-    """Photo réduite à 1024 px (JPEG) pour le modèle de vision."""
+def _image_b64(path, size_out=None) -> str:
+    """Photo réduite à 1024 px (JPEG) pour le modèle de vision. size_out (liste) : reçoit la taille d'origine."""
     from PIL import Image, ImageOps  # déjà présent avec Emaki ; importé ici pour garder le module léger
     try:
         with Image.open(path) as im:
             image = ImageOps.exif_transpose(im).convert("RGB")
     except Exception as e:
         raise PromptIAError(f"Impossible d'ouvrir l'image :\n{e}") from None
+    if size_out is not None:
+        size_out[:] = image.size
     image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     image.save(buf, "JPEG", quality=90)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def build_message(request: str, style: str | None, has_image: bool, studio: bool) -> str:
+def build_message(request: str, style: str | None, has_image: bool, studio: bool, photo_size=None,
+                  framing: str = "") -> str:
     lines = []
     if style:
         lines.append(f"Style: {style}")
@@ -275,6 +348,12 @@ def build_message(request: str, style: str | None, has_image: bool, studio: bool
         lines.append("Request: describe this reference photo so that it can be recreated faithfully.")
     if has_image and not request:
         lines.append("A reference photo is attached.")
+    if has_image and photo_size:
+        fmt = format_for_size(*photo_size)
+        lines.append(f"Reference photo: {photo_size[0]}x{photo_size[1]} pixels, {FORMAT_WORDS[fmt]} orientation. "
+                     f"Keep its exact framing. FORMAT: {fmt}")
+    if has_image and framing:
+        lines.append(f"Measured framing: {framing}.")
     if studio:
         lines.append(STUDIO_HINT)
     return "\n".join(lines)
@@ -293,6 +372,11 @@ class Job:
             self.options["temperature"] = float(temperature)
         self.keep_alive = "10m" if keep_loaded else 0
         self.cancelled = threading.Event()
+        self.photo_format = None
+        self.framing = ""          # phrase de cadrage mesurée (anglais)
+        self.framing_data = None   # réponse brute du schéma
+        self._images = None        # photo encodée une seule fois pour les deux appels
+        self._size = []
         self._response = None
         self.stats = {}
 
@@ -306,20 +390,64 @@ class Job:
                 pass
 
     def _payload(self, think=True):
-        message = {"role": "user",
-                   "content": build_message(self.request, self.style, bool(self.image_path), self.studio)}
-        if self.image_path:
-            message["images"] = [_image_b64(self.image_path)]
+        images, size = self._photo()
+        self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
+        message = {"role": "user", "content": build_message(self.request, self.style, bool(self.image_path),
+                                                            self.studio, tuple(size) if size else None,
+                                                            self.framing)}
+        if images:
+            message["images"] = images
         payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
                    "messages": [{"role": "system", "content": SYSTEM_PROMPT}, message]}
         if think:
             payload["think"] = False   # pas de réflexion : réponse directe, plus rapide, jamais tronquée
         return payload
 
-    def run(self, on_text=lambda chunk: None, log=lambda msg: None) -> str:
+    def _photo(self):
+        if self.image_path and self._images is None:
+            self._images = [_image_b64(self.image_path, self._size)]
+        return self._images, self._size
+
+    def measure_framing(self, log=lambda msg: None):
+        """Question dédiée au cadrage (où le bord bas coupe le corps…). Jamais bloquant : en cas d'échec, le prompt
+        est écrit sans (le modèle juge alors le cadrage lui-même)."""
+        images, _ = self._photo()
+        payload = {"model": self.model, "stream": False, "keep_alive": "2m", "format": FRAMING_SCHEMA,
+                   "options": dict(temperature=0, num_ctx=4096, num_predict=200),
+                   "messages": [{"role": "user", "content": FRAMING_QUESTION, "images": images}], "think": False}
+        log("Mesure du cadrage de la photo…")
+        try:
+            try:
+                response = _request("/api/chat", payload, timeout=READ_TIMEOUT)
+            except urllib.error.HTTPError as e:
+                text = _error_text(e)   # lu une seule fois (le corps de la réponse ne se relit pas)
+                if "think" not in text.lower():
+                    raise PromptIAError(str(_friendly(RuntimeError(text), self.model))) from None
+                payload.pop("think")
+                response = _request("/api/chat", payload, timeout=READ_TIMEOUT)
+            with response:
+                data = json.loads(response.read().decode("utf-8"))
+            content = (data.get("message") or {}).get("content") or "{}"
+            self.framing_data = json.loads(content)
+            self.framing = framing_sentence(self.framing_data)
+        except Exception as e:
+            if self.cancelled.is_set():
+                raise Cancelled("Arrêté.") from None
+            reason = e if isinstance(e, PromptIAError) else _friendly(e, self.model)
+            log(f"Cadrage non mesuré ({reason}) : le modèle en jugera seul.".replace("\n", " "))
+            return
+        cut = FRAMING_FR.get(self.framing_data.get("bottom_edge_cuts_body_at"), "?")
+        log(f"Cadrage mesuré : {cut} ({self.framing})")
+
+    def run(self, on_text=lambda chunk: None, log=lambda msg: None, measure_framing=True) -> str:
         """Écrit le prompt ; on_text(morceau) à chaque morceau reçu. Renvoie le texte complet."""
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
+        if self.image_path and measure_framing:
+            self._photo()   # image illisible : erreur claire tout de suite
+            self.measure_framing(log)
+            if self.cancelled.is_set():
+                raise Cancelled("Arrêté.")
         try:
             return self._run(self._payload(think=True), on_text, log)
         except PromptIAError as e:
