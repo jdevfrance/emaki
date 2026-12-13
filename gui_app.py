@@ -2850,15 +2850,13 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                                else "SageAttention : paquet non installé")
         sage.pack(anchor="w")
         self.fp8_var = tk.BooleanVar(value=True)
-        fp8 = ttk.Checkbutton(speed, variable=self.fp8_var, text="Calcul FP8 natif (RTX 40 et +) : steps plus rapides")
+        fp8 = ttk.Checkbutton(speed, variable=self.fp8_var, text="Calcul FP8 natif (RTX 40 et +, Chroma en fp8)")
         fp8.pack(anchor="w", pady=(6, 0))
-        Tooltip(fp8, lambda: "Les grosses couches des blocs Chroma calculent en FP8 sur les tensor cores (environ deux "
-                             "fois plus de débit) : le poids (GGUF Q8, safetensors…) est converti en FP8 à la volée, "
-                             "ligne par ligne, au lieu de multiplier en BF16. Steps plus courts, écart de calcul de "
-                             "1 à 3 % par couche : l'image change un peu à seed égal. Essai automatique au début de "
-                             "chaque génération, retour au BF16 sur une carte qui ne le permet pas (journal). Pour "
-                             "comparer : même seed, case cochée puis décochée. Mesure sur votre carte : "
-                             "python wan_aio.py --bench-fp8 chroma")
+        Tooltip(fp8, lambda: "Seulement avec un transformer Chroma déjà en FP8 (safetensors fp8) : ses grosses couches "
+                             "calculent alors en FP8 sur les tensor cores au lieu de BF16. Avec un GGUF (Q8…) ou des "
+                             "poids BF16, sans effet : convertir le poids en FP8 à chaque step coûte plus que le gain "
+                             "(mesuré : plus lent en 512 comme en 1024). Le journal indique ce qui est utilisé. Écart "
+                             "de calcul de 1 à 3 % par couche : l'image change un peu à seed égal.")
         apg = ttk.Checkbutton(body, variable=self.apg_var,
                               text="Anti-saturation (APG) : couleurs et contraste naturels avec CFG > 1")
         apg.grid(row=13, column=0, columnspan=4, sticky="w", pady=(6, 0))

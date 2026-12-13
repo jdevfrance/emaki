@@ -236,8 +236,9 @@ FP8_TOLERANCE = 0.06     # écart relatif maximal accepté à l'essai, par rappo
 
 
 def quantize_fp8(weight, mode):
-    """Poids non fp8 (bf16 déquantifié d'un GGUF, safetensors bf16…) -> (poids float8_e4m3fn, échelle) : une
-    échelle par ligne de sortie (« rowwise ») ou une seule (« tensor »). Fait sur le GPU, à chaque appel."""
+    """Poids bf16 -> (poids float8_e4m3fn, échelle) : une échelle par ligne de sortie (« rowwise ») ou une seule
+    (« tensor »). Sert à la mesure (--bench-fp8) ; en génération, seuls les poids déjà en fp8 passent en FP8
+    natif (convertir à chaque step coûte plus que le gain, mesuré avec Chroma GGUF)."""
     if mode == "rowwise":
         scale = weight.abs().amax(dim=1).float().clamp(min=1e-12) / FP8_MAX
         q = (weight / scale.to(weight.dtype)[:, None]).clamp(-FP8_MAX, FP8_MAX).to(FP8)
@@ -325,14 +326,25 @@ def fp8_matmul_mode(device="cuda"):
     return mode
 
 
+def _fp8_layers(model):
+    """Couches dont le poids est déjà en fp8 : les seules où le calcul FP8 natif est rentable (pour un poids
+    bf16 ou GGUF, la conversion à chaque step coûte plus que le gain)."""
+    return [m for m in model.modules() if isinstance(m, ScaledFP8Linear) and m.qweight.dtype == FP8]
+
+
+def has_fp8_weights(model):
+    return bool(_fp8_layers(model))
+
+
 def set_fp8_matmul(model, enabled, device="cuda"):
-    """Active (ou coupe) le calcul FP8 natif sur les ScaledFP8Linear de `model` (et les couches marquées
-    `_fp8_capable`, GGUF de Chroma) ; renvoie le mode actif ou None. Le transformer restant en cache d'une
+    """Active (ou coupe) le calcul FP8 natif sur les couches de `model` dont le poids est en fp8 ; renvoie le mode
+    actif, ou None (désactivé, carte sans FP8, ou aucune couche fp8). Le transformer restant en cache d'une
     génération à l'autre, c'est réglé à chaque génération."""
-    mode = fp8_matmul_mode(device) if enabled else None
+    layers = _fp8_layers(model)
+    mode = fp8_matmul_mode(device) if enabled and layers else None
     for module in model.modules():
-        if isinstance(module, ScaledFP8Linear) or getattr(module, "_fp8_capable", False):
-            module.fast_fp8 = mode
+        if isinstance(module, ScaledFP8Linear):
+            module.fast_fp8 = mode if module in layers else None
     return mode
 
 
@@ -357,13 +369,9 @@ class ScaledFP8Linear(torch.nn.Module):
 
     def forward(self, x):
         w = self.gpu_weight if self.gpu_weight is not None else self.qweight.to(x.device, non_blocking=True)
-        if self.fast_fp8 and _fp8_input_ok(x):
+        if self.fast_fp8 and w.dtype == FP8 and _fp8_input_ok(x):   # poids déjà en fp8 (Wan, Chroma fp8)
             try:
-                if w.dtype == FP8:   # Wan, Chroma fp8 : poids déjà en fp8
-                    return fp8_linear(x, w, self.scale, self.bias, self.fast_fp8)
-                # Chroma safetensors bf16 : poids quantifié en fp8 à la volée (par ligne)
-                wq, ws = quantize_fp8(w.to(x.dtype) * self.scale.to(x.dtype), self.fast_fp8)
-                return fp8_linear(x, wq, ws, self.bias, self.fast_fp8)
+                return fp8_linear(x, w, self.scale, self.bias, self.fast_fp8)
             except Exception as e:   # forme ou carte non prise en charge : bf16 pour cette couche, désormais
                 self.fast_fp8 = None
                 print(f"Calcul FP8 natif indisponible pour une couche ({e}) : bf16")
@@ -893,14 +901,14 @@ BENCH_SHAPES = {   # (nom, entrée, sortie, couches de cette taille par bloc), l
     "wan": ((("attention q/k/v/o", 5120, 5120, 4), ("FFN montée", 5120, 13824, 1), ("FFN descente", 13824, 5120, 1)),
             32760, 40, "Wan 14B, 832×480, 81 frames"),
     "chroma": ((("attention q/k/v/o", 3072, 3072, 4), ("FFN montée", 3072, 12288, 1),
-                ("FFN descente", 12288, 3072, 1)), 2 * 4352, 57, "Chroma, 1024×1024, CFG (2 passages groupés)"),
+                ("FFN descente", 12288, 3072, 1)), 2 * 4352, 57,
+               "Chroma en safetensors fp8, 1024×1024, CFG (2 passages groupés)"),
 }
 
 
 def bench_fp8(rows=None, repeat=10, device="cuda", model="wan"):
-    """Mesure sur la carte : Linear d'un bloc en bf16 (calcul actuel) et en FP8 natif.
-    python wan_aio.py --bench-fp8 [chroma]. Pour Chroma, le poids part de bf16 (comme un GGUF déquantifié) et
-    la quantification fp8 à chaque appel est comptée."""
+    """Mesure sur la carte : Linear d'un bloc (poids fp8) en bf16 (déquantifié, calcul actuel) et en FP8 natif.
+    python wan_aio.py --bench-fp8 [chroma]."""
     import time as _time
 
     device = torch.device(device)
@@ -915,8 +923,7 @@ def bench_fp8(rows=None, repeat=10, device="cuda", model="wan"):
     total_bf16 = total_fp8 = 0.0
     for name, k, n, per_block in shapes:
         x = torch.randn(rows, k, device=device, dtype=COMPUTE_DTYPE)
-        w = torch.randn(n, k, device=device) * 0.02
-        w = w.to(FP8) if model == "wan" else w.to(COMPUTE_DTYPE)
+        w = (torch.randn(n, k, device=device) * 0.02).to(FP8)
         scale = torch.tensor(1.0, device=device)
         layer = ScaledFP8Linear(w, scale).to(device)
         layer.gpu_weight = w

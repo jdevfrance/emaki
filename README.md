@@ -149,10 +149,11 @@ ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAM
   tourne non compilé, avec un résultat identique.
 - **SageAttention** quand elle est disponible.
 - **Calcul FP8 natif** (②, ④ avec Chroma, ⑤ ; RTX 40 et plus récentes) : les grosses Linear des blocs
-  multiplient directement en FP8 sur les tensor cores (`torch._scaled_mm`, activations quantifiées avec une
-  échelle par ligne) au lieu de multiplier en BF16. Wan : poids déjà en FP8. Chroma : poids GGUF (Q8…) ou
-  safetensors BF16 déquantifiés comme avant, puis convertis en FP8 ligne par ligne à la volée. Écart de calcul
-  de 1 à 3 % par couche (l'image ou la vidéo change un peu à seed égal). Essai automatique au début de chaque
+  multiplient directement en FP8 sur les tensor cores (`torch._scaled_mm`, activations quantifiées) au lieu de
+  multiplier en BF16, quand leurs poids sont déjà en FP8 : Wan (mesuré sur RTX 4070 portable, 512×512, 97 frames :
+  22,6 -> 19,5 s par step, −14 %) et Chroma en safetensors fp8. Avec Chroma en GGUF (Q8…) ou en BF16, pas de FP8 :
+  convertir le poids à chaque step coûte plus que le gain (mesuré : 1,4 -> 1,9 s par step en 512, 4,4 -> 4,8 s en
+  1024). Écart de calcul de 1 à 3 % par couche (l'image ou la vidéo change un peu à seed égal). Essai automatique au début de chaque
   génération (repli BF16 si la carte ne le permet pas ou si l'écart est trop grand), case « Calcul FP8 natif »
   pour comparer. Mesure sur sa carte : `.venv\Scripts\python.exe wan_aio.py --bench-fp8` (Wan) ou
   `--bench-fp8 chroma`.

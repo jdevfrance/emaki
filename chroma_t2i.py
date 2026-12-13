@@ -316,8 +316,6 @@ def load_transformer(path, base_dir, device):
                 block.to(device)
     # Attention sans le masque flottant défaillant de diffusers (voir KeyMaskedFluxProcessor).
     blocks = [b for name in BLOCK_LISTS for b in getattr(model, name)]
-    if gguf:   # calcul FP8 natif possible sur les couches GGUF (réglé à chaque génération)
-        _enable_gguf_fp8(blocks)
     for block in blocks:
         block.attn.set_processor(KeyMaskedFluxProcessor())
     # Blocs : résidents dans la VRAM libre (moins la réserve de calcul), sinon préchargés pendant le calcul.
@@ -325,41 +323,6 @@ def load_transformer(path, base_dir, device):
     model._streamer = wan_aio.BlockStreamer(blocks, device, budget)
     model._placement = (model._streamer.resident_count, len(blocks), model._streamer.resident_bytes / 2**30)
     return model
-
-
-def _gguf_fp8_forward(self, x):
-    """GGUFLinear (diffusers) avec calcul FP8 natif : poids GGUF déquantifié sur le GPU (comme avant), quantifié
-    en fp8 par ligne, produit fp8 × fp8 sur les tensor cores. Sinon, ou en cas d'erreur, calcul d'origine."""
-    mode = getattr(self, "fast_fp8", None)
-    if mode and wan_aio._fp8_input_ok(x) and self.weight.device == x.device:
-        try:
-            from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
-
-            weight = dequantize_gguf_tensor(self.weight).to(x.dtype)
-            wq, scale = wan_aio.quantize_fp8(weight, mode)
-            del weight
-            return wan_aio.fp8_linear(x, wq, scale, self.bias, mode)
-        except Exception as e:   # couche non prise en charge : calcul d'origine pour elle, désormais
-            self.fast_fp8 = None
-            print(f"Calcul FP8 natif indisponible pour une couche GGUF ({e}) : bf16")
-    return type(self).forward(self, x)
-
-
-def _enable_gguf_fp8(blocks):
-    """Branche le calcul FP8 natif (activé ensuite par wan_aio.set_fp8_matmul) sur les GGUFLinear des blocs."""
-    import types
-
-    from diffusers.quantizers.gguf.utils import GGUFLinear
-
-    count = 0
-    for block in blocks:
-        for module in block.modules():
-            if isinstance(module, GGUFLinear):
-                module.forward = types.MethodType(_gguf_fp8_forward, module)
-                module._fp8_capable = True
-                module.fast_fp8 = None
-                count += 1
-    return count
 
 
 def load_vae(path, base_dir, device):
@@ -700,11 +663,18 @@ def _generate(s, log, progress, status, cancel):
     resident, total, gib = transformer._placement
     log(f"Transformer : {'déjà chargé (cache)' if hit else 'chargé'} — {resident}/{total} blocs résidents "
         f"sur le GPU ({gib:.1f} Gio), les autres transférés à chaque step")
+    # FP8 natif : seulement avec un transformer déjà en fp8. Avec un GGUF (Q8…) ou des poids bf16, la conversion
+    # en fp8 à chaque step coûte plus qu'elle ne rapporte (mesuré sur RTX 4070 portable : 1,4 -> 1,9 s par step
+    # en 512×512, 4,4 -> 4,8 s en 1024×1024).
     fp8 = wan_aio.set_fp8_matmul(transformer, s.fp8_matmul, device)
     if fp8:
         log("Linear des blocs : FP8 natif (tensor cores, échelle " + ("par ligne)" if fp8 == "rowwise" else
                                                                      "par tenseur)"))
-    elif s.fp8_matmul:
+    elif not s.fp8_matmul:
+        log("Linear des blocs : bf16 (FP8 natif désactivé)")
+    elif not wan_aio.has_fp8_weights(transformer):
+        log("Linear des blocs : bf16 (poids non fp8 — GGUF, bf16 : le FP8 natif n'y gagne rien)")
+    else:
         log("Linear des blocs : bf16 (FP8 natif indisponible sur cette carte ou ce PyTorch)")
     if s.sage_attention and wan_aio.enable_sage_attention(transformer):
         log("Attention : SageAttention (INT8)")
