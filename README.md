@@ -31,6 +31,17 @@ fenêtre à chaque clic sur Générer. L'option « Carte d'influence des mots »
 à quels mots chaque zone de l'image a porté attention : ensuite, **🔍 Influence des mots sur cette image…** sous
 l'image donne la part de chaque élément ou mot et la carte des zones concernées (enregistrable en PNG).
 
+Correction du prompt (② et ④) : **✨ Corriger pour Chroma…** sous le prompt envoie le prompt tapé au modèle
+d'Ollama de l'onglet ✍ Prompt IA (avec sa case Réflexion, « Libérer Chroma » et « Garder le modèle chargé »), qui
+le réécrit pour Chroma **sans en changer le sens** : rien d'ajouté ni de retiré à la scène, mots-clés mis en
+phrases, traduction en anglais, médium en premier, indices de réalisme pour une photo, poids `(mot:1.2)`,
+`masterpiece`, `8k` et noms de photographes retirés ou décrits. Une fenêtre montre l'original et la correction
+côte à côte (mots retirés barrés, ajoutés surlignés), la liste des changements et la réflexion en direct ; la
+correction reste modifiable. **Remplacer le prompt** la place dans le champ (un Ctrl+Z dans le champ rend
+l'ancien) ; si le négatif est vide, un négatif est proposé. Bouton grisé pendant une génération ; sans Ollama,
+un message explique quoi faire. Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
+Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
+
 Face swap ③ : c'est toujours le plus grand visage de la photo source qui est utilisé. Pour prendre une autre
 personne (photo de groupe, visage lointain), **⬚ Sélectionner une zone…** sous la vignette source : la zone
 encadrée devient la source (découpée en pleine résolution) ; **⤺ Image entière** revient à la photo complète.
@@ -93,7 +104,8 @@ Consignes modifiables : **📁 Consignes…** (carte « Modèle Ollama ») ouvre
 S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fichiers modèles : `system.json`
 (consigne principale, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
 ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper), `brut.json`
-(mode brut seulement). Un
+(mode brut seulement), `correction.json` (bouton « ✨ Corriger pour Chroma » de ② et ④ : consigne, réglages,
+`propose_negative`). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
 par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\` (versionnés) : copiez ce dossier dans
@@ -315,7 +327,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
-| `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format) ; erreurs expliquées, jamais d'arrêt d'Emaki |
+| `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
 

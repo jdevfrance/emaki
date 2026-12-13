@@ -329,6 +329,44 @@ STUDIO_HINT = ("Insist on the exact pose and the lighting setup: the picture mus
 OPTIONS = dict(temperature=0.8, top_k=64, top_p=0.95, min_p=0.05, repeat_penalty=1.15, repeat_last_n=256,
                num_ctx=8192, num_predict=2500)
 
+# Correction d'un prompt tapé à la main (bouton « ✨ Corriger pour Chroma » de ② Texte → Image) : même sens, mieux
+# écrit pour Chroma. Consigne à part, modifiable dans correction.json.
+CORRECTION_PROMPT = """You correct prompts for Chroma1-HD, a FLUX-based text-to-image model (8.9B, T5 text encoder) running locally in a program called Emaki.
+The user typed a prompt. Rewrite it so that Chroma1-HD understands it as well as possible, WITHOUT changing what the image shows.
+All subjects are adults who appear at least 25 years old. If the prompt gives no age for a person, state an adult age range.
+
+KEEP THE MEANING (most important)
+- Keep every element of the prompt: the subject and the number of people, age, build, pose, clothing or nudity, expression, setting, props, lighting, colours, camera, framing, style and mood.
+- Never add an element of content (object, person, clothing, action, place) and never remove one. Do not improve the scene, do not change the user's choices, do not censor or soften what is shown.
+- When something is ambiguous, keep the user's wording instead of guessing.
+- The only additions allowed: the medium when it is missing, the photographic realism cues for a photograph, the adult age range, and a short description replacing an artist name.
+- If the prompt is already well written for Chroma, return it unchanged (only fix spelling).
+
+HOW CHROMA1-HD READS PROMPTS
+- Write in English: translate any other language faithfully.
+- The T5 encoder parses grammar: turn tag lists and keyword lists into plain descriptive English sentences, in this order: medium and genre, subject, pose, body, setting, lighting, camera, rendering.
+- Front-load: the FIRST sentence states the medium and genre, then the subject.
+- Remove the syntax the T5 encoder does not understand and keep the words: weights like (word:1.2), ((word)), [word], {a|b}, BREAK, <lora:...> tags, embedding names.
+- Remove filler words such as masterpiece, best quality, 8k, ultra detailed, highly detailed, trending, award-winning: describe concrete visual facts instead.
+- If the prompt describes a photograph, or names no medium, say clearly that it is a real photograph and add the realism cues that are missing: natural skin texture with visible pores, realistic anatomy and proportions, accurate hands, true-to-life lighting, and a camera and lens if none is given. If the user asked for another medium (painting, drawing, illustration, 3D render), keep it and add no photographic cues.
+- Replace photographer and artist names with a short description of their visual traits.
+- Remove repetitions. If two parts clearly contradict each other, keep the first one and say so in the notes.
+- Nudity: keep it exactly as asked, stated plainly and factually with neutral anatomical words; never sexualise it, never remove it.
+- Length: stay close to the original; a short prompt may grow to about 80 to 150 words with the sentences and realism cues; never more than 300 words. One paragraph.
+
+OUTPUT FORMAT (exactly these blocks, nothing before or after, no markdown)
+PROMPT:
+<the corrected paragraph, in English>
+
+NEGATIVE:
+<only when the message asks for a negative prompt, otherwise leave out this block. One comma-separated line. For a photograph always include: illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed, low quality, blurry, out of focus, deformed, disfigured, bad anatomy, extra limbs, extra fingers, deformed hands, watermark, text. Add what would break the requested style (color for black and white, modern objects for an old style). For a nude subject also add: doll-like smooth anatomy, missing genitals, malformed genitals, censored, extra nipples, distorted proportions. For another medium, adapt the list to that medium.>
+
+NOTES:
+<2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- mots-clés mis en phrases", "- poids (mot:1.2) retirés", "- indices de réalisme ajoutés"). Write "- rien à corriger" if the prompt was already good.>
+"""
+CORRECTION_OPTIONS = dict(temperature=0.3, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
+                          num_ctx=8192, num_predict=1500)
+
 # --- consignes modifiables (fichiers JSON) ---------------------------------------------------------------
 # Les valeurs ci-dessus sont celles par défaut. Pour les changer sans toucher au code : fichiers JSON dans le
 # dossier utilisateur d'Emaki, %USERPROFILE%\emaki.data\prompt_ia (hors du programme : jamais remplacé par une
@@ -345,7 +383,7 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # Modèles livrés avec Emaki (versionnés) : à copier dans DATA_DIR puis modifier. Générés depuis le code par
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
-DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json")
+DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json")
 RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
 RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
@@ -418,6 +456,13 @@ HELP = {
                   "par Emaki si absent).",
                   "« default_request » : demande envoyée si le champ Demande est vide (photo seule).",
                   "Supprimer ce fichier : retour aux valeurs du code."],
+    "correction.json": ["Bouton « ✨ Corriger pour Chroma » de ② Texte → Image : réécrit le prompt tapé pour Chroma "
+                        "sans en changer le sens.",
+                        "« system_prompt » : consigne de correction (en anglais) ; « options » : réglages d'Ollama "
+                        "(température basse : la correction reste fidèle) ; « propose_negative » : true pour proposer "
+                        "un négatif quand celui de ② est vide.",
+                        "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
+                        "retour aux valeurs du code."],
     "cadrage.json": ["Mesure du cadrage de la photo de référence avant le prompt. « enabled » : false pour la couper.",
                      "« question » : question posée au modèle ; « bottom_cuts » : où le bord bas coupe le corps "
                      "(clé -> plan en anglais « shot », phrase « cut », libellé français « fr ») ; "
@@ -441,6 +486,8 @@ def default_files() -> dict:
                          "space_above_head": dict(TOP_SPACE)},
         "brut.json": {"_aide": HELP["brut.json"], "system_prompt": _lines(chroma_only_system()), "options": {},
                       "default_request": RAW_DEFAULT_REQUEST},
+        "correction.json": {"_aide": HELP["correction.json"], "system_prompt": _lines(CORRECTION_PROMPT.rstrip()),
+                            "options": dict(CORRECTION_OPTIONS), "propose_negative": True},
     }
 
 
@@ -487,6 +534,19 @@ def _apply(name, content, data):
             data["raw_options"] = dict(options)
         if "default_request" in content:
             data["raw_request"] = _text(content["default_request"], "default_request").strip() or RAW_DEFAULT_REQUEST
+    elif name == "correction.json":
+        if "system_prompt" in content:
+            text = _text(content["system_prompt"], "system_prompt").strip()
+            if not text:
+                raise ValueError("« system_prompt » est vide")
+            data["correction_system"] = text
+        if "options" in content:
+            options = content["options"]
+            if not isinstance(options, dict) or not all(isinstance(v, (int, float, bool)) for v in options.values()):
+                raise ValueError("« options » doit associer des noms à des nombres")
+            data["correction_options"].update(options)
+        if "propose_negative" in content:
+            data["correction_negative"] = bool(content["propose_negative"])
     elif name == "cadrage.json":
         if "enabled" in content:
             data["framing_enabled"] = bool(content["enabled"])
@@ -515,7 +575,9 @@ def load_data(folder=None) -> dict:
                 options=dict(OPTIONS), framing_enabled=True, framing_question=FRAMING_QUESTION,
                 bottom_cuts={k: (cut, shot, FRAMING_FR.get(k, k)) for k, (cut, shot) in BOTTOM_CUTS.items()},
                 top_space=dict(TOP_SPACE), raw_system=chroma_only_system(), raw_options={},
-                raw_request=RAW_DEFAULT_REQUEST, used=[], warnings=[], folder=str(folder))
+                raw_request=RAW_DEFAULT_REQUEST, correction_system=CORRECTION_PROMPT.rstrip(),
+                correction_options=dict(CORRECTION_OPTIONS), correction_negative=True,
+                used=[], warnings=[], folder=str(folder))
     for name in DATA_FILES:
         path = folder / name
         if not path.is_file():
@@ -604,16 +666,31 @@ def build_message(request: str, style: str | None, has_image: bool, studio: bool
     return "\n".join(lines)
 
 
+def build_correction_message(prompt: str, want_negative: bool) -> str:
+    """Message de correction : le prompt tapé, entre balises, et la demande d'un négatif ou non."""
+    lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", "", "<prompt>", prompt.strip(),
+             "</prompt>", ""]
+    lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
+                 else "Do not write a NEGATIVE block.")
+    return "\n".join(lines)
+
+
 # --- écriture du prompt (en flux) -----------------------------------------------------------------------
 class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
-                 keep_loaded=False, data=None, think=False, raw=False):
+                 keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
-        self.options = dict(self.data["options"])
+        # Correction (bouton de ②) : la demande est un prompt à réécrire pour Chroma, sans photo ni style ;
+        # consigne et réglages de correction.json.
+        self.correct = bool(correct)
+        self.want_negative = bool(want_negative) and self.correct
+        if self.correct:
+            self.image_path, self.style, self.studio, raw = None, None, False, False
+        self.options = dict(self.data["correction_options"] if self.correct else self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
         # Réflexion (thinking) : le modèle raisonne sur l'image avant d'écrire (comme Ollama par défaut), plus lent
@@ -653,6 +730,14 @@ class Job:
     def _payload(self, with_think=True):
         images, size = self._photo()
         self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
+        if self.correct:
+            payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
+                       "messages": [{"role": "system", "content": self.data["correction_system"]},
+                                    {"role": "user", "content": build_correction_message(self.request,
+                                                                                         self.want_negative)}]}
+            if with_think:
+                payload["think"] = self.think
+            return payload
         if self.raw:   # demande telle quelle ; seule la consigne Chroma du code est gardée
             message = {"role": "user", "content": (self.request or "").strip()
                        or self.data.get("raw_request") or RAW_DEFAULT_REQUEST}
@@ -717,6 +802,8 @@ class Job:
         """Écrit le prompt ; on_text(morceau) à chaque morceau de réponse, on_thinking(morceau) à chaque morceau de
         réflexion (si la réflexion est active). Renvoie le texte de la réponse (sans la réflexion)."""
         self._on_thinking = on_thinking
+        if self.correct and not (self.request or "").strip():
+            raise PromptIAError("Le prompt est vide : rien à corriger.")
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
         if self.image_path and measure_framing and self.data["framing_enabled"] and not self.raw:
@@ -792,7 +879,7 @@ class Job:
 
 
 # --- lecture de la réponse -------------------------------------------------------------------------------
-_HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS)[ \t*_`]*:[ \t*_`]*",
+_HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES)[ \t*_`]*:[ \t*_`]*",
                      re.IGNORECASE | re.MULTILINE)
 
 
@@ -827,6 +914,40 @@ def parse(text: str) -> dict:
     return dict(prompt=" ".join(prompt.split()), negative=negative, format=fmt)
 
 
+def parse_correction(text: str) -> dict:
+    """Réponse d'une correction : dict(prompt, negative, notes) ; notes = liste de lignes (en français)."""
+    result = parse(text)
+    notes = []
+    m = next((m for m in _HEADER.finditer(text or "") if m.group(1).upper() == "NOTES"), None)
+    if m:
+        following = [n.start() for n in _HEADER.finditer(text) if n.start() > m.start()]
+        block = text[m.end():following[0] if following else len(text)]
+        notes = [line.strip().lstrip("-•*").strip() for line in block.strip().splitlines()]
+        notes = [line for line in notes if line]
+    return dict(prompt=result["prompt"], negative=result["negative"], notes=notes)
+
+
+def word_diff(before: str, after: str):
+    """Différences mot à mot entre deux prompts : (retirés, ajoutés), listes de (début, fin) en caractères, dans
+    `before` pour les mots retirés ou changés, dans `after` pour les mots ajoutés ou changés. Casse et ponctuation
+    autour des mots ignorées."""
+    import difflib
+
+    def words(text):
+        return [(m.start(), m.end(), m.group().strip(".,;:!?\"'()[]{}«»“”").lower())
+                for m in re.finditer(r"\S+", text or "")]
+
+    a, b = words(before), words(after)
+    matcher = difflib.SequenceMatcher(None, [w[2] for w in a], [w[2] for w in b], autojunk=False)
+    removed, added = [], []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("replace", "delete") and i2 > i1:
+            removed.append((a[i1][0], a[i2 - 1][1]))
+        if tag in ("replace", "insert") and j2 > j1:
+            added.append((b[j1][0], b[j2 - 1][1]))
+    return removed, added
+
+
 def templates_up_to_date(folder=None) -> list:
     """Modèles qui ne correspondent plus aux valeurs du code (liste vide : tout est à jour)."""
     folder = Path(folder or TEMPLATES_DIR)
@@ -840,10 +961,18 @@ def templates_up_to_date(folder=None) -> list:
     return stale
 
 
-if __name__ == "__main__":   # python prompt_ia.py [--exporter [--remplacer] | --templates]
+if __name__ == "__main__":   # python prompt_ia.py [--exporter [--remplacer] | --templates | --corriger "prompt"]
     import sys
 
-    if "--templates" in sys.argv:   # régénère les modèles livrés (templates/prompt_ia) depuis le code
+    if "--corriger" in sys.argv:   # essai de la correction en console : python prompt_ia.py --corriger "..."
+        args = sys.argv[sys.argv.index("--corriger") + 1:]
+        job = Job(DEFAULT_MODEL, " ".join(args), correct=True, want_negative=True)
+        try:
+            answer = job.run(on_text=lambda chunk: print(chunk, end="", flush=True))
+        except PromptIAError as e:
+            sys.exit(f"\n{e}")
+        print("\n\n---\n" + json.dumps(parse_correction(answer), ensure_ascii=False, indent=2))
+    elif "--templates" in sys.argv:   # régénère les modèles livrés (templates/prompt_ia) depuis le code
         names = export_defaults(TEMPLATES_DIR, overwrite=True)
         print(f"{TEMPLATES_DIR} : {', '.join(names)}")
     elif "--exporter" in sys.argv:

@@ -2677,6 +2677,17 @@ class T2ITab(ttk.Frame):
         read.pack(fill="x", pady=(6, 0))
         Tooltip(read, lambda: "Tokens dans l'ordre de lecture, éléments, caractères ignorés, syntaxe de poids non "
                               "comprise, prompt en français… avant de générer.")
+        self.correct_btn = ttk.Button(body, text="✨  Corriger pour Chroma…", command=self._correct_prompt)
+        self.correct_btn.pack(fill="x", pady=(6, 0))
+        Tooltip(self.correct_btn, lambda: "Le modèle d'Ollama (celui de l'onglet ✍ Prompt IA, avec sa case "
+                                          "Réflexion) réécrit ce prompt pour Chroma sans en changer le sens : "
+                                          "phrases au lieu de mots-clés, anglais, médium en premier, indices de "
+                                          "réalisme, poids (mot:1.2) et « masterpiece » retirés. Original et "
+                                          "correction côte à côte avant de remplacer (Ctrl+Z dans le champ pour "
+                                          "revenir). Négatif proposé si le vôtre est vide. Consigne modifiable : "
+                                          "correction.json (📁 Consignes… de l'onglet ✍). Grisé pendant une "
+                                          "génération.")
+        self._correct_busy = None
         self._build_prompt_tools(body)
         ttk.Button(body, text="Envoyer ce prompt vers ⑤ Image → Vidéo  →",
                    command=self._send_prompt_only).pack(fill="x", pady=(8, 0))
@@ -3179,6 +3190,37 @@ class T2ITab(ttk.Frame):
         if self.app.receive_prompt(prompt):
             self.app.notebook.select(self.app.i2v_tab)
 
+    def _correct_prompt(self):
+        """« ✨ Corriger pour Chroma » : fenêtre de comparaison (une seule à la fois)."""
+        dialog = getattr(self.app, "correction_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_set()
+            return
+        if not self.prompt.get("1.0", "end").strip():
+            messagebox.showinfo("Corriger pour Chroma", "Le prompt est vide : rien à corriger.",
+                                parent=self.winfo_toplevel())
+            return
+        is_sdxl = getattr(self, "_is_sdxl", None)
+        if callable(is_sdxl) and is_sdxl() and not messagebox.askyesno(
+                "Corriger pour Chroma", "Le modèle choisi ici est un SDXL, qui lit plutôt des mots-clés : la "
+                                        "correction écrit des phrases pour Chroma.\n\nCorriger quand même ?",
+                parent=self.winfo_toplevel()):
+            return
+        if self.app.is_busy():   # le GPU est pris : message affiché par is_busy
+            return
+        self.app.correction_dialog = PromptCorrectionDialog(self)
+
+    def _update_correct_btn(self):
+        """Bouton grisé pendant une génération (ou une écriture de prompt) : le GPU ne sert qu'à une chose."""
+        button = getattr(self, "correct_btn", None)
+        if button is None:
+            return
+        busy = self.app.gpu_busy()
+        if busy != self._correct_busy:
+            self._correct_busy = busy
+            button.configure(state="disabled" if busy else "normal")
+
     def receive_prompt(self, prompt, negative=None):
         """Place un prompt venant du constructeur (onglet ①) ; demande confirmation s'il remplace un prompt
         différent. `negative` remplace aussi le prompt négatif. Renvoie True si le prompt a été placé."""
@@ -3292,6 +3334,10 @@ class T2ITab(ttk.Frame):
             free_memory()
 
     def _poll(self):
+        try:
+            self._update_correct_btn()
+        except Exception:   # jamais bloquant pour la boucle de l'onglet
+            pass
         try:
             while True:
                 kind, payload = self.events.get_nowait()
@@ -6580,8 +6626,8 @@ class PromptIATab(ttk.Frame):
                     "Consignes de Prompt IA",
                     f"Le dossier des consignes est vide :\n{folder}\n\nEmaki utilise donc les valeurs par défaut.\n\n"
                     "Créer les fichiers avec ces valeurs, pour les modifier ?\n(system.json, styles.json, "
-                    "options.json, cadrage.json, et brut.json pour le mode brut ; supprimez un fichier pour revenir "
-                    "aux valeurs par défaut)",
+                    "options.json, cadrage.json, brut.json pour le mode brut, correction.json pour « Corriger "
+                    "pour Chroma » ; supprimez un fichier pour revenir aux valeurs par défaut)",
                     parent=self.winfo_toplevel()):
                 if not prompt_ia.templates_up_to_date():   # copie des modèles livrés (templates\\prompt_ia)
                     for src in prompt_ia.TEMPLATES_DIR.glob("*.json"):
@@ -6912,6 +6958,298 @@ class PromptIATab(ttk.Frame):
             pass
 
 
+class PromptCorrectionDialog(tk.Toplevel):
+    """« ✨ Corriger pour Chroma » (onglets ② et ④) : le modèle d'Ollama de l'onglet ✍ Prompt IA réécrit le prompt
+    tapé pour Chroma (phrases, anglais, médium en premier, indices de réalisme), sans en changer le sens ; consigne
+    de correction.json. Original et correction côte à côte, différences surlignées ; « Remplacer » place la
+    correction dans le champ (Ctrl+Z dans le champ revient à l'ancien prompt). Sans Ollama : message, rien ne
+    plante."""
+
+    def __init__(self, tab):
+        super().__init__(tab)
+        self.tab, self.app = tab, tab.app
+        self.events = queue.Queue()
+        self.worker = None   # vu par App.gpu_busy() : pas de génération Chroma pendant la correction
+        self.job = None
+        self.answer = ""
+        self.result = None
+        self.original = tab.prompt.get("1.0", "end").strip()
+        self.original_negative = tab.negative.get("1.0", "end").strip()
+        self.title("Corriger le prompt pour Chroma")
+        self.configure(bg=CARD)
+        self.transient(tab.winfo_toplevel())
+        self.geometry("1150x720")
+        self.minsize(800, 520)
+        self._diff_job = None
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda e: self._close())
+        self._poll_job = self.after(100, self._poll)
+        self.start()
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        body = ttk.Frame(self, padding=18, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="✨  Corriger le prompt pour Chroma", style="CardTitle.TLabel").pack(anchor="w")
+        self.info = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1080)
+        self.info.pack(anchor="w", pady=(4, 10))
+
+        buttons = ttk.Frame(body, style="Inner.TFrame")
+        buttons.pack(side="bottom", fill="x", pady=(12, 0))
+        self.again_btn = ttk.Button(buttons, text="↻  Recommencer", command=self.start)
+        self.again_btn.pack(side="left")
+        self.replace_btn = ttk.Button(buttons, text="Remplacer le prompt", style="Accent.TButton",
+                                      command=self._replace, state="disabled")
+        self.replace_btn.pack(side="right")
+        self.cancel_btn = ttk.Button(buttons, text="Annuler", command=self._close)
+        self.cancel_btn.pack(side="right", padx=(0, 8))
+        self.status = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1080)
+        self.status.pack(side="bottom", anchor="w", pady=(8, 0))
+
+        # bas de la fenêtre (rangés depuis le bas) : réflexion, changements, négatif proposé
+        self.think_box = ttk.Frame(body, style="Inner.TFrame")   # affiché si la réflexion est active
+        ttk.Label(self.think_box, text="Réflexion du modèle (en direct, n'entre pas dans le prompt)",
+                  style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
+        self.thinking = tk.Text(self.think_box, height=5, wrap="word", relief="flat", bg=SOFT_BG, fg=MUTED,
+                                font=("Segoe UI", 9), padx=10, pady=6, highlightthickness=1,
+                                highlightbackground=BORDER)
+        self.thinking.pack(fill="x")
+        self.thinking.configure(state="disabled")
+        self.notes = ttk.Label(body, text="", style="Inner.TLabel", justify="left", wraplength=1080)
+        self.notes.pack(side="bottom", anchor="w", pady=(10, 0))
+        self.negative_box = ttk.Frame(body, style="Inner.TFrame")   # affiché si un négatif est proposé
+        ttk.Label(self.negative_box, text="Négatif proposé (le vôtre est vide)", style="Muted.TLabel").pack(
+            anchor="w", pady=(10, 4))
+        self.negative = text_area(self.negative_box, 2)
+        self.negative.pack(fill="x")
+        self.negative_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.negative_box, variable=self.negative_var,
+                        text="Mettre aussi ce négatif dans le champ « Prompt négatif »").pack(anchor="w", pady=(4, 0))
+
+        cols = ttk.Frame(body, style="Inner.TFrame")
+        cols.pack(fill="both", expand=True)
+        self.cols = cols
+        cols.columnconfigure(0, weight=1, uniform="col")
+        cols.columnconfigure(1, weight=1, uniform="col")
+        cols.rowconfigure(1, weight=1)
+        ttk.Label(cols, text="Votre prompt · barré : retiré ou changé", style="Muted.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(cols, text="Prompt corrigé (modifiable) · surligné : ajouté ou changé",
+                  style="Muted.TLabel").grid(row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+        self.before = tk.Text(cols, height=12, wrap="word", font=prompt_font(), relief="flat", bg=SOFT_BG, fg=TEXT,
+                              padx=10, pady=8, highlightthickness=1, highlightbackground=BORDER)
+        self.before.grid(row=1, column=0, sticky="nsew")
+        self.before.insert("1.0", self.original)
+        self.before.tag_configure("removed", overstrike=True, foreground=DANGER)
+        self.before.configure(state="disabled")
+        self.after_text = text_area(cols, 12)
+        self.after_text.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
+        self.after_text.tag_configure("added", background=blend(CARD, SUCCESS, 0.30))
+        self.after_text.bind("<KeyRelease>", lambda e: self._schedule_diff(), add="+")
+
+    # ------------------------------------------------------------------ correction
+    def start(self):
+        if self.worker and self.worker.is_alive():
+            return
+        if self.app.is_busy():   # une génération a commencé entre-temps
+            return
+        ia = self.app.prompt_ia
+        if ia.free_chroma_var.get():
+            try:
+                import chroma_t2i
+                chroma_t2i.release_cache()
+            except Exception as e:   # jamais bloquant
+                print(f"Libération de Chroma impossible : {e}")
+        data = ia._data()   # consignes relues : correction.json modifié s'applique tout de suite
+        want_negative = bool(data.get("correction_negative", True)) and not self.original_negative
+        think = bool(ia.think_var.get())
+        self.job = prompt_ia.Job(ia.model_var.get(), self.original, keep_loaded=ia.keep_loaded_var.get(),
+                                 data=data if "correction_system" in data else None, think=think, correct=True,
+                                 want_negative=want_negative)
+        used = "correction.json" in data.get("used", [])
+        warning = next((w for w in data.get("warnings", []) if w.startswith("correction.json")), "")
+        self.info.configure(text=f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} "
+                                 "(réglages de l'onglet ✍ Prompt IA) · Consigne : "
+                                 + (warning or ("correction.json" if used else "par défaut"))
+                                 + ". Le sens est gardé : rien n'est ajouté ni retiré à la scène.",
+                            foreground=WARNING if warning else MUTED)
+        job, events = self.job, self.events
+
+        def run():
+            try:
+                text = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
+                               log=lambda msg: events.put(("log", msg)),
+                               on_thinking=lambda chunk: events.put(("think", chunk)))
+                events.put(("done", (text, job.stats)))
+            except prompt_ia.Cancelled:
+                events.put(("cancelled", None))
+            except prompt_ia.PromptIAError as e:
+                events.put(("error", str(e)))
+            except Exception as e:   # erreur imprévue : affichée, jamais fatale
+                events.put(("error", f"Erreur inattendue : {e}\n\n{traceback.format_exc(limit=3)}"))
+
+        self.answer, self.result = "", None
+        self._set_text(self.after_text, "")
+        self._set_text(self.thinking, "", readonly=True)
+        self.negative_box.pack_forget()
+        self.notes.configure(text="")
+        if think:
+            self.think_box.pack(side="bottom", fill="x", before=self.notes)
+        else:
+            self.think_box.pack_forget()
+        self._set_diff([], [])
+        self.replace_btn.configure(state="disabled")
+        self.again_btn.configure(state="disabled")
+        self.cancel_btn.configure(text="■  Arrêter")
+        self._status("Correction en cours…", sticky=True)
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "think":
+                    self.thinking.configure(state="normal")
+                    self.thinking.insert("end", payload)
+                    self.thinking.see("end")
+                    self.thinking.configure(state="disabled")
+                elif kind == "chunk":   # réponse brute en direct, remplacée par le prompt lu à la fin
+                    self.answer += payload
+                    self.after_text.insert("end", payload)
+                    self.after_text.see("end")
+                elif kind == "log":
+                    self._status(payload, sticky=True)
+                else:
+                    self.again_btn.configure(state="normal")
+                    self.cancel_btn.configure(text="Annuler")
+                    if kind == "done":
+                        self._finish(*payload)
+                    elif kind == "cancelled":
+                        self._status("Arrêté.", warning=True)
+                    else:
+                        self._status("Échec — voir le message.", warning=True)
+                        messagebox.showerror("Corriger pour Chroma", payload, parent=self)
+        except queue.Empty:
+            pass
+        except tk.TclError:   # fenêtre fermée pendant la boucle
+            return
+        except Exception:   # la fenêtre ne doit jamais casser la boucle de l'interface
+            traceback.print_exc()
+        try:
+            self._poll_job = self.after(100, self._poll)
+        except tk.TclError:
+            pass
+
+    def _finish(self, text, stats):
+        result = prompt_ia.parse_correction(text)
+        if not result["prompt"]:
+            self._status("Réponse reçue, mais sans prompt lisible : la réponse brute est à droite (modifiable).",
+                         warning=True)
+            self.replace_btn.configure(state="normal")
+            return
+        self.result = result
+        self._set_text(self.after_text, result["prompt"])
+        self._refresh_diff()
+        if result["negative"] and self.job.want_negative:
+            self._set_text(self.negative, result["negative"])
+            self.negative_box.pack(side="bottom", fill="x", before=self.notes)
+        notes = result["notes"]
+        self.notes.configure(text=("Changements : " + " · ".join(notes)) if notes else "")
+        self.replace_btn.configure(state="normal")
+        same = " ".join(result["prompt"].split()) == " ".join(self.original.split())
+        speed = stats.get("speed")
+        note = (("Rien à corriger : le prompt est déjà bon pour Chroma" if same else "Prompt corrigé")
+                + f" en {stats.get('seconds', 0):.0f} s" + (f" · {speed:.1f} tokens/s" if speed else ""))
+        if stats.get("reason") == "length":
+            note += " · réponse coupée (limite de longueur) : relisez la fin"
+        self._status(note, warning=stats.get("reason") == "length")
+
+    # ------------------------------------------------------------------ différences
+    def _schedule_diff(self):
+        if self._diff_job:
+            self.after_cancel(self._diff_job)
+        self._diff_job = self.after(300, self._refresh_diff)
+
+    def _refresh_diff(self):
+        self._diff_job = None
+        if self.worker and self.worker.is_alive():
+            return
+        removed, added = prompt_ia.word_diff(self.original, self.after_text.get("1.0", "end-1c"))
+        self._set_diff(removed, added)
+
+    def _set_diff(self, removed, added):
+        self.before.configure(state="normal")
+        self.before.tag_remove("removed", "1.0", "end")
+        for start, end in removed:
+            self.before.tag_add("removed", f"1.0 + {start} chars", f"1.0 + {end} chars")
+        self.before.configure(state="disabled")
+        self.after_text.tag_remove("added", "1.0", "end")
+        for start, end in added:
+            self.after_text.tag_add("added", f"1.0 + {start} chars", f"1.0 + {end} chars")
+
+    # ------------------------------------------------------------------ fin
+    def _replace(self):
+        prompt = " ".join(self.after_text.get("1.0", "end").split())
+        if not prompt:
+            return
+        tab = self.tab
+        current = tab.prompt.get("1.0", "end").strip()
+        if current != self.original and not messagebox.askyesno(
+                "Corriger pour Chroma", "Le prompt a été modifié dans l'onglet depuis l'ouverture de cette "
+                                        "fenêtre.\n\nLe remplacer quand même par la correction ?", parent=self):
+            return
+        targets = [(tab.prompt, prompt)]
+        negative = " ".join(self.negative.get("1.0", "end").split())
+        if self.negative_box.winfo_ismapped() and self.negative_var.get() and negative \
+                and not tab.negative.get("1.0", "end").strip():
+            targets.append((tab.negative, negative))
+        for widget, text in targets:   # un seul pas d'annulation : un Ctrl+Z dans le champ rend l'ancien texte
+            widget.edit_separator()
+            widget.configure(autoseparators=False)
+            try:
+                widget.delete("1.0", "end")
+                widget.insert("1.0", text)
+            finally:
+                widget.configure(autoseparators=True)
+            widget.edit_separator()
+            widget.see("1.0")
+        if self.app.prompt_ia.keep_loaded_var.get():   # modèle gardé chargé : déchargé avant que Chroma reprenne
+            threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
+        self.replaced = True
+        self._close()
+
+    def _close(self):
+        if self.worker and self.worker.is_alive() and self.job:
+            self.job.cancel()   # coupe la connexion : Ollama arrête d'écrire
+            if self.cancel_btn.cget("text").startswith("■"):   # premier clic : arrêter seulement
+                self.cancel_btn.configure(text="Annuler")
+                self._status("Arrêt demandé…", warning=True)
+                return
+        try:
+            self.after_cancel(self._poll_job)
+        except (tk.TclError, ValueError):
+            pass
+        if getattr(self.app, "correction_dialog", None) is self:
+            self.app.correction_dialog = None
+        self.destroy()
+
+    # ------------------------------------------------------------------ divers
+    @staticmethod
+    def _set_text(widget, text, readonly=False):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        if readonly:
+            widget.configure(state="disabled")
+        else:
+            widget.edit_reset()
+
+    def _status(self, message, warning=False, sticky=False):
+        self.status.configure(text=message, foreground=WARNING if warning else (MUTED if sticky else SUCCESS))
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -7191,11 +7529,17 @@ class App(tk.Tk):
         if widget is not None:
             widget.yview_scroll(int(-event.delta / 120), "units")
 
+    def gpu_busy(self):
+        """Vrai si une génération (ou un appel à Ollama) occupe le GPU ; sans message."""
+        tabs = [getattr(self, name, None) for name in ("t2i", "i2i", "faceswap", "s2v", "prompt_ia")]
+        dialog = getattr(self, "correction_dialog", None)
+        workers = [getattr(self, "worker", None)] + [getattr(t, "worker", None) for t in tabs if t is not None]
+        workers.append(getattr(dialog, "worker", None))
+        return any(w is not None and w.is_alive() for w in workers)
+
     def is_busy(self):
         """Une seule génération à la fois (le GPU est partagé entre les onglets)."""
-        busy = (self.worker and self.worker.is_alive()) or any(
-            tab.worker and tab.worker.is_alive() for tab in (self.t2i, self.i2i, self.faceswap, self.s2v,
-                                                                  self.prompt_ia))
+        busy = self.gpu_busy()
         if busy:
             messagebox.showinfo("Génération en cours", "Une génération est déjà en cours, attendez qu'elle se termine.")
         return busy

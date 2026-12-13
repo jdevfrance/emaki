@@ -49,6 +49,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Prompt IA : case « Réflexion » (thinking, cochée par défaut), réflexion affichée en direct au-dessus de la réponse (version 2026.12.13) |
 | 2026-12-13 | — | Prompt IA : « Mode brut » comme Ollama (demande telle quelle, consigne Chroma seule, ni fichiers ni réglages d'Emaki) (version 2026.12.13-2) |
 | 2026-12-13 | — | Prompt IA : brut.json, consigne, réglages et demande par défaut du mode brut, modifiables (modèle livré dans templates) (version 2026.12.13-3) |
+| 2026-12-13 | — | ② et ④ : bouton « ✨ Corriger pour Chroma » (Ollama réécrit le prompt tapé sans en changer le sens ; original et correction côte à côte ; correction.json) (version 2026.12.13-4) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 
