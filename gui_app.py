@@ -7057,8 +7057,12 @@ class PromptIATab(ttk.Frame):
             messagebox.showinfo("Prompt IA", "Le modèle écrit encore : attendez la fin ou arrêtez-le.")
             return
         t2i = self.app.t2i
-        if not t2i.receive_prompt(prompt, self.negative.get("1.0", "end").strip()):
+        # Réponse sans négatif (mode brut, ou le modèle n'en a pas écrit) : le négatif de ② est gardé.
+        negative = self.negative.get("1.0", "end").strip() or None
+        if not t2i.receive_prompt(prompt, negative):
             return
+        self._status("Prompt envoyé vers ② Texte → Image" + (" avec le négatif." if negative else
+                                                             " ; son négatif est gardé (pas de négatif ici)."))
         fmt = self.format_var.get()
         if fmt in T2I_FORMATS:
             t2i.format_var.set(fmt)

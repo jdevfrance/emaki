@@ -112,7 +112,8 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
 4. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**, immédiat même pendant le
    chargement du modèle ; le modèle est alors déchargé, sauf « Garder le modèle chargé »), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
-5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
+5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif (sans négatif dans la réponse, en mode brut
+   par exemple, celui de ② est gardé), format, et si coché les steps et le CFG
    recommandés du modèle Chroma.
 
 Mémoire : avec 8 Go de VRAM, Chroma et le modèle de langage ne tiennent pas ensemble. Par défaut (case « Libérer

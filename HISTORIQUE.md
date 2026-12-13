@@ -62,6 +62,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | ② et ④ : FP8 natif retiré pour Chroma GGUF / BF16 (mesuré plus lent : conversion à chaque step), gardé pour les poids déjà en FP8 (version 2026.12.13-14) |
 | 2026-12-13 | — | Prompt IA : section « plusieurs personnes » (étiquettes, disposition, points de contact), cadrage de groupe, règle dans les corrections (version 2026.12.13-15) |
 | 2026-12-13 | — | ✨ Corriger (Chroma et Wan) : détails remis dans l'ordre par catégorie même dans un prompt en phrases ; la phrase la plus récente gagne (version 2026.12.13-16) |
+| 2026-12-13 | — | Prompt IA → ② : une réponse sans négatif (mode brut) ne vide plus le négatif de ② (version 2026.12.13-17) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 
