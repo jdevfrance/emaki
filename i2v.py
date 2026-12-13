@@ -53,6 +53,7 @@ class Settings:
     base_dir: str | None = None  # configs + tokenizer + CLIP vision ; défaut : models/wan21-i2v-base
     vae_fp32: bool = False
     sage_attention: bool = True  # SageAttention si le paquet est installé (repli automatique sinon)
+    fp8_matmul: bool = True      # Linear des blocs calculées en FP8 natif (RTX 40 et +), repli bf16 automatique
     video_quality: str = "balanced"  # clé de VIDEO_QUALITY
 
 
@@ -313,6 +314,14 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
         log("Attention : SageAttention (INT8)" if sage else "Attention : PyTorch standard (SageAttention indisponible)")
     else:
         log("Attention : PyTorch standard")
+    fp8 = wan_aio.set_fp8_matmul(transformer, s.fp8_matmul, device)
+    if fp8:
+        log("Linear des blocs : FP8 natif (tensor cores, échelle " + ("par ligne)" if fp8 == "rowwise" else
+                                                                     "par tenseur)"))
+    elif s.fp8_matmul:
+        log("Linear des blocs : bf16 (FP8 natif indisponible sur cette carte ou ce PyTorch)")
+    else:
+        log("Linear des blocs : bf16 (FP8 natif désactivé)")
     if kind == "vace":
         n = len(transformer.config.vace_layers)
         model_inputs["control_hidden_states_scale"] = torch.full((n,), float(s.vace_strength), device=device)

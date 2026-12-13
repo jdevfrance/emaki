@@ -7709,6 +7709,16 @@ class App(CorrectionMixin, tk.Tk):
                         text="SageAttention : attention ≈ 3,5× plus rapide" if sage_ok
                         else "SageAttention : paquet non installé").grid(row=16, column=0, columnspan=4, sticky="w",
                                                                          pady=(12, 0))
+        self.fp8_var = tk.BooleanVar(value=True)
+        fp8 = ttk.Checkbutton(body, variable=self.fp8_var, text="Calcul FP8 natif (RTX 40 et +) : steps plus rapides")
+        fp8.grid(row=17, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        Tooltip(fp8, lambda: "Les grosses couches des blocs Wan calculent directement en FP8 sur les tensor cores "
+                             "(environ deux fois plus de débit) au lieu de convertir les poids en BF16 : steps "
+                             "nettement plus courts, écart de calcul de l'ordre de 1 à 3 % par couche. Essai "
+                             "automatique au début de chaque génération : sur une carte qui ne le permet pas (RTX "
+                             "30 et avant), ou en cas d'écart trop grand, retour au BF16 (indiqué dans le journal). "
+                             "Pour comparer : même seed, case cochée puis décochée. Mesure sur votre carte : "
+                             "python wan_aio.py --bench-fp8")
 
         # Chemins des modèles
         outer, body = card(left, "Chemins des modèles")
@@ -8200,7 +8210,7 @@ class App(CorrectionMixin, tk.Tk):
             "frames": self.frames_var, "fps": self.fps_var, "steps": self.steps_var, "cfg": self.cfg_var,
             "shift": self.shift_var, "sampler": self.sampler_var, "scheduler": self.scheduler_var,
             "vace_strength": self.vace_strength_var,
-            "video_quality": self.quality_var, "sage_attention": self.sage_var,
+            "video_quality": self.quality_var, "sage_attention": self.sage_var, "fp8_matmul": self.fp8_var,
             "camera": self.camera_var, "camera_speed": self.camera_speed_var,
             "action": self.action_var, "subject": self.subject_var,
             "seed": self.seed_var,
@@ -8335,6 +8345,7 @@ class App(CorrectionMixin, tk.Tk):
             scheduler=self.scheduler_var.get(),
             vace_strength=float(self.vace_strength_var.get()),
             sage_attention=bool(self.sage_var.get()),
+            fp8_matmul=bool(self.fp8_var.get()),
             video_quality=next((k for k, (label, _, _) in VIDEO_QUALITY.items() if label == self.quality_var.get()),
                                "balanced"),
             seed=seed,
