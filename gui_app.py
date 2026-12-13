@@ -2635,7 +2635,86 @@ class InfluenceWindow(tk.Toplevel):
         self.caption.configure(text=f"Carte enregistrée : {out.name}")
 
 
-class T2ITab(ttk.Frame):
+CORRECT_TIPS = {
+    "chroma": "Le modèle d'Ollama (celui de l'onglet ✍ Prompt IA, avec sa case Réflexion) réécrit ce prompt pour Chroma "
+              "sans en changer le sens : phrases au lieu de mots-clés, anglais, médium en premier, indices de réalisme, "
+              "poids (mot:1.2) et « masterpiece » retirés. Original et correction côte à côte avant de remplacer "
+              "(Ctrl+Z dans le champ pour revenir). Négatif proposé si le vôtre est vide. Consigne modifiable : "
+              "correction.json (📁 Consignes… de l'onglet ✍). Grisé pendant une génération.",
+    "i2v": "Le modèle d'Ollama (celui de l'onglet ✍ Prompt IA, avec sa case Réflexion) réécrit ce prompt pour Wan 2.2 "
+           "sans en changer le sens : le mouvement plutôt que l'image (déjà donnée), action dans l'ordre, vitesse et "
+           "direction, une caméra claire, anglais, longueur adaptée à la durée du clip. L'image de départ lui est "
+           "envoyée (modèle avec vision) : un prompt qui la contredit est signalé (⚠), pas réécrit. Original et "
+           "correction côte à côte avant de remplacer (Ctrl+Z pour revenir). Négatif proposé si le vôtre est vide. "
+           "Consigne modifiable : correction_wan.json (📁 Consignes… de l'onglet ✍). Grisé pendant une génération.",
+    "s2v": "Le modèle d'Ollama (celui de l'onglet ✍ Prompt IA, avec sa case Réflexion) réécrit ce prompt pour Wan 2.2 "
+           "S2V sans en changer le sens : expression, gestes de la tête, du corps et des mains qui vont avec le chant "
+           "ou la parole (les lèvres viennent du son), mouvements qui peuvent durer sur chaque segment de 5 s, "
+           "caméra, anglais. L'image de départ lui est envoyée (modèle avec vision). Original et correction côte à "
+           "côte avant de remplacer (Ctrl+Z pour revenir). Négatif proposé si le vôtre est vide. Consigne "
+           "modifiable : correction_wan.json (📁 Consignes… de l'onglet ✍). Grisé pendant une génération.",
+}
+
+
+class CorrectionMixin:
+    """Bouton « ✨ Corriger pour Chroma / Wan… » sous le prompt d'un onglet (② et ④ : Chroma, ⑤ : Wan image →
+    vidéo, ⑥ : Wan son → vidéo). L'onglet a `prompt`, `negative`, et `app` (sauf l'application elle-même, qui porte
+    l'onglet ⑤). `_correction_context()` donne l'image de départ et la durée du clip."""
+
+    CORRECT_TARGET = "chroma"
+
+    def _correction_app(self):
+        return getattr(self, "app", self)
+
+    def _build_correct_button(self, body, pady=(6, 0)):
+        target = self.CORRECT_TARGET
+        text = "✨  Corriger pour Chroma…" if target == "chroma" else "✨  Corriger pour Wan…"
+        self.correct_btn = ttk.Button(body, text=text, command=self._correct_prompt)
+        self.correct_btn.pack(fill="x", pady=pady)
+        Tooltip(self.correct_btn, lambda: CORRECT_TIPS[target])
+        self._correct_busy = None
+
+    def _correction_context(self):
+        """Image de départ et durée du clip (secondes) envoyées avec le prompt ; rien pour Chroma."""
+        return dict(image=None, seconds=None)
+
+    def _correct_prompt(self):
+        """Fenêtre de comparaison (une seule à la fois, tous onglets confondus)."""
+        app = self._correction_app()
+        dialog = getattr(app, "correction_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_set()
+            return
+        title = "Corriger pour Chroma" if self.CORRECT_TARGET == "chroma" else "Corriger pour Wan"
+        if not self.prompt.get("1.0", "end").strip():
+            messagebox.showinfo(title, "Le prompt est vide : rien à corriger.", parent=self.winfo_toplevel())
+            return
+        is_sdxl = getattr(self, "_is_sdxl", None)
+        if self.CORRECT_TARGET == "chroma" and callable(is_sdxl) and is_sdxl() and not messagebox.askyesno(
+                title, "Le modèle choisi ici est un SDXL, qui lit plutôt des mots-clés : la correction écrit des "
+                       "phrases pour Chroma.\n\nCorriger quand même ?", parent=self.winfo_toplevel()):
+            return
+        if app.is_busy():   # le GPU est pris : message affiché par is_busy
+            return
+        try:
+            context = self._correction_context()
+        except Exception:   # réglage illisible (durée vide…) : correction sans
+            context = dict(image=None, seconds=None)
+        app.correction_dialog = PromptCorrectionDialog(self, self.CORRECT_TARGET, **context)
+
+    def _update_correct_btn(self):
+        """Bouton grisé pendant une génération (ou une écriture de prompt) : le GPU ne sert qu'à une chose."""
+        button = getattr(self, "correct_btn", None)
+        if button is None:
+            return
+        busy = self._correction_app().gpu_busy()
+        if busy != self._correct_busy:
+            self._correct_busy = busy
+            button.configure(state="disabled" if busy else "normal")
+
+
+class T2ITab(CorrectionMixin, ttk.Frame):
     """Onglet Texte → Image (Chroma)."""
 
     GENERATE_TEXT = "Générer l'image"
@@ -2677,17 +2756,7 @@ class T2ITab(ttk.Frame):
         read.pack(fill="x", pady=(6, 0))
         Tooltip(read, lambda: "Tokens dans l'ordre de lecture, éléments, caractères ignorés, syntaxe de poids non "
                               "comprise, prompt en français… avant de générer.")
-        self.correct_btn = ttk.Button(body, text="✨  Corriger pour Chroma…", command=self._correct_prompt)
-        self.correct_btn.pack(fill="x", pady=(6, 0))
-        Tooltip(self.correct_btn, lambda: "Le modèle d'Ollama (celui de l'onglet ✍ Prompt IA, avec sa case "
-                                          "Réflexion) réécrit ce prompt pour Chroma sans en changer le sens : "
-                                          "phrases au lieu de mots-clés, anglais, médium en premier, indices de "
-                                          "réalisme, poids (mot:1.2) et « masterpiece » retirés. Original et "
-                                          "correction côte à côte avant de remplacer (Ctrl+Z dans le champ pour "
-                                          "revenir). Négatif proposé si le vôtre est vide. Consigne modifiable : "
-                                          "correction.json (📁 Consignes… de l'onglet ✍). Grisé pendant une "
-                                          "génération.")
-        self._correct_busy = None
+        self._build_correct_button(body)
         self._build_prompt_tools(body)
         ttk.Button(body, text="Envoyer ce prompt vers ⑤ Image → Vidéo  →",
                    command=self._send_prompt_only).pack(fill="x", pady=(8, 0))
@@ -3189,37 +3258,6 @@ class T2ITab(ttk.Frame):
             return
         if self.app.receive_prompt(prompt):
             self.app.notebook.select(self.app.i2v_tab)
-
-    def _correct_prompt(self):
-        """« ✨ Corriger pour Chroma » : fenêtre de comparaison (une seule à la fois)."""
-        dialog = getattr(self.app, "correction_dialog", None)
-        if dialog is not None and dialog.winfo_exists():
-            dialog.lift()
-            dialog.focus_set()
-            return
-        if not self.prompt.get("1.0", "end").strip():
-            messagebox.showinfo("Corriger pour Chroma", "Le prompt est vide : rien à corriger.",
-                                parent=self.winfo_toplevel())
-            return
-        is_sdxl = getattr(self, "_is_sdxl", None)
-        if callable(is_sdxl) and is_sdxl() and not messagebox.askyesno(
-                "Corriger pour Chroma", "Le modèle choisi ici est un SDXL, qui lit plutôt des mots-clés : la "
-                                        "correction écrit des phrases pour Chroma.\n\nCorriger quand même ?",
-                parent=self.winfo_toplevel()):
-            return
-        if self.app.is_busy():   # le GPU est pris : message affiché par is_busy
-            return
-        self.app.correction_dialog = PromptCorrectionDialog(self)
-
-    def _update_correct_btn(self):
-        """Bouton grisé pendant une génération (ou une écriture de prompt) : le GPU ne sert qu'à une chose."""
-        button = getattr(self, "correct_btn", None)
-        if button is None:
-            return
-        busy = self.app.gpu_busy()
-        if busy != self._correct_busy:
-            self._correct_busy = busy
-            button.configure(state="disabled" if busy else "normal")
 
     def receive_prompt(self, prompt, negative=None):
         """Place un prompt venant du constructeur (onglet ①) ; demande confirmation s'il remplace un prompt
@@ -5738,10 +5776,11 @@ def auto_detect_s2v(hint):
     return found
 
 
-class S2VTab(ttk.Frame):
+class S2VTab(CorrectionMixin, ttk.Frame):
     """Onglet ⑥ Son → Vidéo : le personnage de l'image chante ou parle sur un son (Wan 2.2 S2V, voir s2v.py)."""
 
     GENERATE_TEXT = "Générer la vidéo chantée"
+    CORRECT_TARGET = "s2v"
 
     def __init__(self, master, app):
         super().__init__(master, padding=20)
@@ -5829,6 +5868,7 @@ class S2VTab(ttk.Frame):
         self.prompt.pack(fill="x")
         self.token_counter = TokenCounter(self.prompt, body,
                                           lambda: Path(self.base_dir.get().strip() or BASE_DIR) / "tokenizer")
+        self._build_correct_button(body)
         ttk.Label(body, text="Prompt négatif · utilisé seulement si CFG > 1", style="Muted.TLabel").pack(
             anchor="w", pady=(12, 6))
         self.negative = text_area(body, 3)
@@ -6283,7 +6323,16 @@ class S2VTab(ttk.Frame):
         finally:
             free_memory()
 
+    def _correction_context(self):
+        """Image du personnage et durée de l'extrait (rien si « jusqu'à la fin du son »)."""
+        seconds = None if self.to_end_var.get() else float(self.duration_var.get())
+        return dict(image=self.image_path, seconds=seconds)
+
     def _poll(self):
+        try:
+            self._update_correct_btn()
+        except Exception:   # jamais bloquant pour la boucle de l'onglet
+            pass
         try:
             while True:
                 kind, payload = self.events.get_nowait()
@@ -6959,15 +7008,23 @@ class PromptIATab(ttk.Frame):
 
 
 class PromptCorrectionDialog(tk.Toplevel):
-    """« ✨ Corriger pour Chroma » (onglets ② et ④) : le modèle d'Ollama de l'onglet ✍ Prompt IA réécrit le prompt
-    tapé pour Chroma (phrases, anglais, médium en premier, indices de réalisme), sans en changer le sens ; consigne
-    de correction.json. Original et correction côte à côte, différences surlignées ; « Remplacer » place la
-    correction dans le champ (Ctrl+Z dans le champ revient à l'ancien prompt). Sans Ollama : message, rien ne
-    plante."""
+    """« ✨ Corriger pour Chroma / Wan » : le modèle d'Ollama de l'onglet ✍ Prompt IA réécrit le prompt tapé sans en
+    changer le sens. target « chroma » (② et ④ : phrases, anglais, médium en premier, indices de réalisme ;
+    correction.json) ; « i2v » (⑤) ou « s2v » (⑥) : prompt vidéo Wan 2.2 (le mouvement, la caméra), avec l'image de
+    départ si le modèle lit les images et la durée du clip ; correction_wan.json. Original et correction côte à côte,
+    différences surlignées ; « Remplacer » place la correction dans le champ (Ctrl+Z dans le champ revient à
+    l'ancien prompt). Sans Ollama : message, rien ne plante."""
 
-    def __init__(self, tab):
+    TITLES = {"chroma": "Corriger le prompt pour Chroma", "i2v": "Corriger le prompt pour Wan (image → vidéo)",
+              "s2v": "Corriger le prompt pour Wan (son → vidéo)"}
+    FILES = {"chroma": "correction.json", "i2v": "correction_wan.json", "s2v": "correction_wan.json"}
+
+    def __init__(self, tab, target="chroma", image=None, seconds=None):
         super().__init__(tab)
-        self.tab, self.app = tab, tab.app
+        self.tab, self.app = tab, getattr(tab, "app", tab)
+        self.target = target if target in self.TITLES else "chroma"
+        self.image = image if image and Path(image).is_file() else None
+        self.seconds = seconds
         self.events = queue.Queue()
         self.worker = None   # vu par App.gpu_busy() : pas de génération Chroma pendant la correction
         self.job = None
@@ -6975,7 +7032,7 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.result = None
         self.original = tab.prompt.get("1.0", "end").strip()
         self.original_negative = tab.negative.get("1.0", "end").strip()
-        self.title("Corriger le prompt pour Chroma")
+        self.title(self.TITLES[self.target])
         self.configure(bg=CARD)
         self.transient(tab.winfo_toplevel())
         self.geometry("1150x720")
@@ -6991,8 +7048,20 @@ class PromptCorrectionDialog(tk.Toplevel):
     def _build(self):
         body = ttk.Frame(self, padding=18, style="Inner.TFrame")
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="✨  Corriger le prompt pour Chroma", style="CardTitle.TLabel").pack(anchor="w")
-        self.info = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1080)
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x")
+        self._thumb = None
+        if self.image:   # image de départ (Wan) : vignette, pour voir ce que le modèle regarde
+            try:
+                with Image.open(self.image) as im:
+                    thumb = ImageOps.exif_transpose(im).convert("RGB")
+                thumb.thumbnail((140, 90), Image.Resampling.LANCZOS)
+                self._thumb = ImageTk.PhotoImage(thumb)
+                ttk.Label(head, image=self._thumb, style="Inner.TLabel").pack(side="right", padx=(12, 0))
+            except Exception:
+                self._thumb = None
+        ttk.Label(head, text="✨  " + self.TITLES[self.target], style="CardTitle.TLabel").pack(anchor="w")
+        self.info = ttk.Label(head, text="", style="Muted.TLabel", justify="left", wraplength=920)
         self.info.pack(anchor="w", pady=(4, 10))
 
         buttons = ttk.Frame(body, style="Inner.TFrame")
@@ -7061,18 +7130,32 @@ class PromptCorrectionDialog(tk.Toplevel):
                 chroma_t2i.release_cache()
             except Exception as e:   # jamais bloquant
                 print(f"Libération de Chroma impossible : {e}")
-        data = ia._data()   # consignes relues : correction.json modifié s'applique tout de suite
-        want_negative = bool(data.get("correction_negative", True)) and not self.original_negative
+        data = ia._data()   # consignes relues : un fichier modifié s'applique tout de suite
+        wan = self.target != "chroma"
+        key = "wan_correction_negative" if wan else "correction_negative"
+        want_negative = bool(data.get(key, True)) and not self.original_negative
         think = bool(ia.think_var.get())
-        self.job = prompt_ia.Job(ia.model_var.get(), self.original, keep_loaded=ia.keep_loaded_var.get(),
-                                 data=data if "correction_system" in data else None, think=think, correct=True,
-                                 want_negative=want_negative)
-        used = "correction.json" in data.get("used", [])
-        warning = next((w for w in data.get("warnings", []) if w.startswith("correction.json")), "")
+        # image de départ : seulement si le modèle lit les images (sinon Job réessaie sans, au besoin)
+        vision = getattr(ia, "ollama_vision", None)
+        image = self.image if wan and vision is not False else None
+        self.job = prompt_ia.Job(ia.model_var.get(), self.original, image_path=image,
+                                 keep_loaded=ia.keep_loaded_var.get(),
+                                 data=data if "wan_correction_system" in data else None, think=think, correct=True,
+                                 want_negative=want_negative, target=self.target, seconds=self.seconds)
+        name = self.FILES[self.target]
+        used = name in data.get("used", [])
+        warning = next((w for w in data.get("warnings", []) if w.startswith(name)), "")
+        details = ""
+        if wan:
+            details = (" · Image de départ : " + ("envoyée" if image else "non lue (modèle sans vision)" if self.image
+                                                   else "aucune")
+                       + (f" · Clip : {self.seconds:.1f} s".replace(".", ",") if self.seconds else ""))
+        meaning = ("rien n'est ajouté ni retiré à l'action" if wan
+                   else "rien n'est ajouté ni retiré à la scène")
         self.info.configure(text=f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} "
                                  "(réglages de l'onglet ✍ Prompt IA) · Consigne : "
-                                 + (warning or ("correction.json" if used else "par défaut"))
-                                 + ". Le sens est gardé : rien n'est ajouté ni retiré à la scène.",
+                                 + (warning or (name if used else "par défaut")) + details
+                                 + f". Le sens est gardé : {meaning}.",
                             foreground=WARNING if warning else MUTED)
         job, events = self.job, self.events
 
@@ -7130,7 +7213,7 @@ class PromptCorrectionDialog(tk.Toplevel):
                         self._status("Arrêté.", warning=True)
                     else:
                         self._status("Échec — voir le message.", warning=True)
-                        messagebox.showerror("Corriger pour Chroma", payload, parent=self)
+                        messagebox.showerror(self.TITLES[self.target], payload, parent=self)
         except queue.Empty:
             pass
         except tk.TclError:   # fenêtre fermée pendant la boucle
@@ -7156,11 +7239,14 @@ class PromptCorrectionDialog(tk.Toplevel):
             self._set_text(self.negative, result["negative"])
             self.negative_box.pack(side="bottom", fill="x", before=self.notes)
         notes = result["notes"]
-        self.notes.configure(text=("Changements : " + " · ".join(notes)) if notes else "")
+        warnings = [n for n in notes if n.startswith("⚠")]   # le prompt contredit l'image de départ
+        self.notes.configure(text=("Changements : " + " · ".join(notes)) if notes else "",
+                             foreground=WARNING if warnings else TEXT)
         self.replace_btn.configure(state="normal")
         same = " ".join(result["prompt"].split()) == " ".join(self.original.split())
         speed = stats.get("speed")
-        note = (("Rien à corriger : le prompt est déjà bon pour Chroma" if same else "Prompt corrigé")
+        model = "Chroma" if self.target == "chroma" else "Wan"
+        note = ((f"Rien à corriger : le prompt est déjà bon pour {model}" if same else "Prompt corrigé")
                 + f" en {stats.get('seconds', 0):.0f} s" + (f" · {speed:.1f} tokens/s" if speed else ""))
         if stats.get("reason") == "length":
             note += " · réponse coupée (limite de longueur) : relisez la fin"
@@ -7197,7 +7283,7 @@ class PromptCorrectionDialog(tk.Toplevel):
         tab = self.tab
         current = tab.prompt.get("1.0", "end").strip()
         if current != self.original and not messagebox.askyesno(
-                "Corriger pour Chroma", "Le prompt a été modifié dans l'onglet depuis l'ouverture de cette "
+                self.TITLES[self.target], "Le prompt a été modifié dans l'onglet depuis l'ouverture de cette "
                                         "fenêtre.\n\nLe remplacer quand même par la correction ?", parent=self):
             return
         targets = [(tab.prompt, prompt)]
@@ -7250,7 +7336,9 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.status.configure(text=message, foreground=WARNING if warning else (MUTED if sticky else SUCCESS))
 
 
-class App(tk.Tk):
+class App(CorrectionMixin, tk.Tk):
+    CORRECT_TARGET = "i2v"   # onglet ⑤ Image → Vidéo (porté par l'application)
+
     def __init__(self):
         super().__init__()
         self.title(f"Emaki 絵巻 {version.label()} — Texte → Image → Vidéo, 100 % local")
@@ -7363,6 +7451,7 @@ class App(tk.Tk):
         self.prompt.pack(fill="x")
         self.token_counter = TokenCounter(self.prompt, body,
                                           lambda: Path(self.base_dir.get().strip() or BASE_DIR) / "tokenizer")
+        self._build_correct_button(body)
         ttk.Button(body, text="⇩  Reprendre le prompt de ② Texte → Image",
                    command=self._copy_t2i_prompt).pack(fill="x", pady=(8, 0))
 
@@ -8141,7 +8230,19 @@ class App(tk.Tk):
         finally:
             free_memory()
 
+    def _correction_context(self):
+        """Image de départ de ⑤ et durée du clip (frames / FPS)."""
+        try:
+            seconds = int(self.frames_var.get()) / max(int(self.fps_var.get()), 1)
+        except (tk.TclError, ValueError):
+            seconds = None
+        return dict(image=self.image_path, seconds=seconds)
+
     def _poll_events(self):
+        try:
+            self._update_correct_btn()
+        except Exception:   # jamais bloquant pour la boucle de l'onglet
+            pass
         try:
             while True:
                 kind, payload = self.events.get_nowait()

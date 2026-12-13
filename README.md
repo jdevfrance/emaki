@@ -42,6 +42,16 @@ l'ancien) ; si le négatif est vide, un négatif est proposé. Bouton grisé pen
 un message explique quoi faire. Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
 Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
 
+Même principe pour la vidéo (⑤ et ⑥) : **✨ Corriger pour Wan…** sous le prompt réécrit le prompt pour Wan 2.2,
+sans changer l'action. Le prompt décrit alors **le mouvement** plutôt que l'image (déjà donnée par l'image de
+départ) : sujet, action dans l'ordre avec vitesse et direction, mouvements secondaires (cheveux, tissu), une
+caméra claire, une ou deux actions pour la durée du clip (frames ÷ FPS de ⑤, durée de l'extrait de ⑥). L'image de
+départ est envoyée au modèle s'il lit les images (vignette dans la fenêtre) : un prompt qui la contredit (une femme
+au lieu d'un homme, un autre décor) est **signalé en orange (⚠)**, pas réécrit. Pour ⑥, les lèvres viennent du son :
+la correction décrit l'expression et les gestes qui vont avec le chant ou la parole, valables sur chaque segment de
+5 s. Négatif vidéo proposé si le vôtre est vide. Consigne et réglages : `correction_wan.json`. Essai en console :
+`python prompt_ia.py --corriger-wan "elle tourne la tête, zoom avant"`.
+
 Face swap ③ : c'est toujours le plus grand visage de la photo source qui est utilisé. Pour prendre une autre
 personne (photo de groupe, visage lointain), **⬚ Sélectionner une zone…** sous la vignette source : la zone
 encadrée devient la source (découpée en pleine résolution) ; **⤺ Image entière** revient à la photo complète.
@@ -105,7 +115,7 @@ S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fich
 (consigne principale, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
 ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper), `brut.json`
 (mode brut seulement), `correction.json` (bouton « ✨ Corriger pour Chroma » de ② et ④ : consigne, réglages,
-`propose_negative`). Un
+`propose_negative`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
 par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\` (versionnés) : copiez ce dossier dans
@@ -327,7 +337,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
-| `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④) ; erreurs expliquées, jamais d'arrêt d'Emaki |
+| `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④ pour Chroma, de ⑤ et ⑥ pour Wan) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
 

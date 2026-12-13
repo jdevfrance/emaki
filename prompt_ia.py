@@ -367,6 +367,50 @@ NOTES:
 CORRECTION_OPTIONS = dict(temperature=0.3, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
                           num_ctx=8192, num_predict=1500)
 
+# Correction d'un prompt vidéo (bouton « ✨ Corriger pour Wan » de ⑤ Image → Vidéo et ⑥ Son → Vidéo) : le prompt
+# décrit le mouvement, l'image de départ (envoyée au modèle s'il lit les images) donne le sujet et le décor.
+# Consigne modifiable dans correction_wan.json.
+WAN_CORRECTION_PROMPT = """You correct prompts for Wan 2.2, an image-to-video model (14B, umT5 text encoder) running locally in a program called Emaki.
+The user typed a prompt for a short video clip that starts from a still image. Rewrite it so that Wan 2.2 understands it as well as possible, WITHOUT changing what happens in the clip.
+All people are adults.
+
+KEEP THE MEANING (most important)
+- Keep every action, gesture, expression, movement, camera move, mood and element the user wrote. Never add a new action, object, person or camera move and never remove one. Do not censor or soften.
+- When something is ambiguous, keep the user's wording instead of guessing.
+- The only additions allowed: a short naming of the subject so that Wan knows who moves (for example "the man"), the speed and direction of a movement the user named, and "the camera stays still" when the user named no camera move.
+- If the prompt is already well written for Wan, return it unchanged (only fix spelling).
+
+HOW WAN 2.2 READS VIDEO PROMPTS
+- Write in English: translate any other language faithfully.
+- The start image already shows who and where: do not re-describe appearance, clothing, setting and lighting at length; keep at most one short phrase naming the subject and the place. Spend the words on what MOVES.
+- Order: the subject, then the action in chronological order, then the secondary motion (hair, fabric, water, smoke, background), then the camera movement, then the mood or visual style.
+- Plain sentences in the present tense with precise motion verbs (turns his head slowly to the left, lifts her right arm, takes two steps forward), each with its speed, direction and amplitude. No tag lists, no weights like (word:1.2), no filler words such as masterpiece, best quality, 8k.
+- A clip is short (its length is given in the message, often about 5 seconds): one main action, at most two in sequence. If the prompt asks for more, keep everything but say in the notes that it is a lot for the clip length.
+- Camera: one clear movement with its speed (slow push-in, slow pan to the right, handheld, static camera).
+- Movements must be physically plausible and continuous from the first frame: no cuts, scene changes or sudden jumps unless the user asked for them.
+- Nudity: keep it exactly as written, stated plainly and factually with neutral words; never sexualise it, never remove it.
+- Length: 40 to 120 words, one paragraph.
+
+WITH A START IMAGE
+- The attached image is the first frame of the clip. Use it to understand who and what is in the scene, to name the subject correctly (a man, a woman, two people) and to write directions (left, right) as seen in the image.
+- If the prompt contradicts the image (another person, place, clothing or number of people, or a body part that is not in the frame), do not change the prompt: report it in the notes with a line starting with "⚠".
+
+SOUND TO VIDEO
+When the message says the clip is driven by a sound (Wan 2.2 S2V), the character sings or talks to the audio: the lip movement comes from the audio, so do not describe the lips or the words. Describe the expression, the head, body and hand gestures that go with the singing or speech, its energy (calm, intense), and the camera. The same prompt is used for every 5-second segment, so describe movements that can continue or repeat, not a single event.
+
+OUTPUT FORMAT (exactly these blocks, nothing before or after, no markdown)
+PROMPT:
+<the corrected paragraph, in English>
+
+NEGATIVE:
+<only when the message asks for a negative prompt, otherwise leave out this block. One comma-separated line in English: static image, frozen frame, no motion, jerky motion, flickering, temporal inconsistency, morphing, blurry, low quality, worst quality, jpeg artifacts, overexposed, subtitles, text, watermark, deformed, distorted face, bad anatomy, extra fingers, fused fingers, malformed hands, extra limbs, three legs, crowded background, walking backwards. For a photographic image also add: cartoon, anime, illustration, 3d render, cgi.>
+
+NOTES:
+<2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- description du décor raccourcie", "- vitesse du mouvement précisée", "- caméra fixe précisée"), and the "⚠" lines if the prompt contradicts the image. Write "- rien à corriger" if the prompt was already good.>
+"""
+WAN_CORRECTION_OPTIONS = dict(CORRECTION_OPTIONS)
+CORRECTION_TARGETS = ("chroma", "i2v", "s2v")   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ; ⑥ : Wan son → vidéo
+
 # --- consignes modifiables (fichiers JSON) ---------------------------------------------------------------
 # Les valeurs ci-dessus sont celles par défaut. Pour les changer sans toucher au code : fichiers JSON dans le
 # dossier utilisateur d'Emaki, %USERPROFILE%\emaki.data\prompt_ia (hors du programme : jamais remplacé par une
@@ -383,7 +427,8 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # Modèles livrés avec Emaki (versionnés) : à copier dans DATA_DIR puis modifier. Générés depuis le code par
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
-DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json")
+DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json",
+              "correction_wan.json")
 RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
 RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
@@ -463,6 +508,14 @@ HELP = {
                         "un négatif quand celui de ② est vide.",
                         "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
                         "retour aux valeurs du code."],
+    "correction_wan.json": ["Bouton « ✨ Corriger pour Wan » de ⑤ Image → Vidéo et ⑥ Son → Vidéo : réécrit le prompt "
+                            "vidéo pour Wan 2.2 sans en changer le sens (le mouvement plutôt que l'image), avec "
+                            "l'image de départ si le modèle lit les images.",
+                            "« system_prompt » : consigne (en anglais ; la partie SOUND TO VIDEO sert à ⑥) ; "
+                            "« options » : réglages d'Ollama ; « propose_negative » : true pour proposer un négatif "
+                            "quand celui de l'onglet est vide.",
+                            "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
+                            "retour aux valeurs du code."],
     "cadrage.json": ["Mesure du cadrage de la photo de référence avant le prompt. « enabled » : false pour la couper.",
                      "« question » : question posée au modèle ; « bottom_cuts » : où le bord bas coupe le corps "
                      "(clé -> plan en anglais « shot », phrase « cut », libellé français « fr ») ; "
@@ -488,6 +541,9 @@ def default_files() -> dict:
                       "default_request": RAW_DEFAULT_REQUEST},
         "correction.json": {"_aide": HELP["correction.json"], "system_prompt": _lines(CORRECTION_PROMPT.rstrip()),
                             "options": dict(CORRECTION_OPTIONS), "propose_negative": True},
+        "correction_wan.json": {"_aide": HELP["correction_wan.json"],
+                                "system_prompt": _lines(WAN_CORRECTION_PROMPT.rstrip()),
+                                "options": dict(WAN_CORRECTION_OPTIONS), "propose_negative": True},
     }
 
 
@@ -534,19 +590,20 @@ def _apply(name, content, data):
             data["raw_options"] = dict(options)
         if "default_request" in content:
             data["raw_request"] = _text(content["default_request"], "default_request").strip() or RAW_DEFAULT_REQUEST
-    elif name == "correction.json":
+    elif name in ("correction.json", "correction_wan.json"):
+        prefix = "correction" if name == "correction.json" else "wan_correction"
         if "system_prompt" in content:
             text = _text(content["system_prompt"], "system_prompt").strip()
             if not text:
                 raise ValueError("« system_prompt » est vide")
-            data["correction_system"] = text
+            data[f"{prefix}_system"] = text
         if "options" in content:
             options = content["options"]
             if not isinstance(options, dict) or not all(isinstance(v, (int, float, bool)) for v in options.values()):
                 raise ValueError("« options » doit associer des noms à des nombres")
-            data["correction_options"].update(options)
+            data[f"{prefix}_options"].update(options)
         if "propose_negative" in content:
-            data["correction_negative"] = bool(content["propose_negative"])
+            data[f"{prefix}_negative"] = bool(content["propose_negative"])
     elif name == "cadrage.json":
         if "enabled" in content:
             data["framing_enabled"] = bool(content["enabled"])
@@ -577,6 +634,8 @@ def load_data(folder=None) -> dict:
                 top_space=dict(TOP_SPACE), raw_system=chroma_only_system(), raw_options={},
                 raw_request=RAW_DEFAULT_REQUEST, correction_system=CORRECTION_PROMPT.rstrip(),
                 correction_options=dict(CORRECTION_OPTIONS), correction_negative=True,
+                wan_correction_system=WAN_CORRECTION_PROMPT.rstrip(), wan_correction_options=dict(WAN_CORRECTION_OPTIONS),
+                wan_correction_negative=True,
                 used=[], warnings=[], folder=str(folder))
     for name in DATA_FILES:
         path = folder / name
@@ -675,22 +734,50 @@ def build_correction_message(prompt: str, want_negative: bool) -> str:
     return "\n".join(lines)
 
 
+def build_wan_correction_message(prompt: str, want_negative: bool, target: str = "i2v", seconds=None,
+                                 has_image: bool = False) -> str:
+    """Message de correction d'un prompt vidéo Wan : type de clip, durée, image de départ jointe ou non."""
+    lines = []
+    if target == "s2v":
+        lines.append("Correct this video prompt for Wan 2.2 S2V: the clip is driven by a sound, the character sings or "
+                     "talks to the audio. Keep its meaning exactly.")
+        if seconds:
+            lines.append(f"Clip length: about {seconds:.0f} seconds in total, made of 5-second segments.")
+    else:
+        lines.append("Correct this image-to-video prompt for Wan 2.2. Keep its meaning exactly.")
+        if seconds:
+            lines.append(f"Clip length: about {seconds:.1f} seconds.".replace(".0 seconds", " seconds"))
+    lines.append("The start image (first frame of the clip) is attached." if has_image
+                 else "No start image is attached: rely on the prompt only.")
+    lines += ["", "<prompt>", prompt.strip(), "</prompt>", ""]
+    lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
+                 else "Do not write a NEGATIVE block.")
+    return "\n".join(lines)
+
+
 # --- écriture du prompt (en flux) -----------------------------------------------------------------------
 class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
-                 keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False):
+                 keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False,
+                 target="chroma", seconds=None):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
-        # Correction (bouton de ②) : la demande est un prompt à réécrire pour Chroma, sans photo ni style ;
-        # consigne et réglages de correction.json.
+        # Correction (boutons ✨) : la demande est un prompt à réécrire, sans style. target « chroma » (② et ④,
+        # correction.json, sans image) ; « i2v » ou « s2v » (⑤ et ⑥, correction_wan.json, avec l'image de départ
+        # si elle est donnée, et la durée du clip `seconds`).
         self.correct = bool(correct)
+        self.target = target if target in CORRECTION_TARGETS else "chroma"
+        self.seconds = seconds
         self.want_negative = bool(want_negative) and self.correct
         if self.correct:
-            self.image_path, self.style, self.studio, raw = None, None, False, False
-        self.options = dict(self.data["correction_options"] if self.correct else self.data["options"])
+            self.style, self.studio, raw = None, False, False
+            if self.target == "chroma":
+                self.image_path = None
+        prefix = "correction" if self.target == "chroma" else "wan_correction"
+        self.options = dict(self.data[f"{prefix}_options"] if self.correct else self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
         # Réflexion (thinking) : le modèle raisonne sur l'image avant d'écrire (comme Ollama par défaut), plus lent
@@ -731,10 +818,17 @@ class Job:
         images, size = self._photo()
         self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
         if self.correct:
+            if self.target == "chroma":
+                system = self.data["correction_system"]
+                message = {"role": "user", "content": build_correction_message(self.request, self.want_negative)}
+            else:
+                system = self.data["wan_correction_system"]
+                message = {"role": "user", "content": build_wan_correction_message(
+                    self.request, self.want_negative, self.target, self.seconds, bool(images))}
+                if images:
+                    message["images"] = images
             payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
-                       "messages": [{"role": "system", "content": self.data["correction_system"]},
-                                    {"role": "user", "content": build_correction_message(self.request,
-                                                                                         self.want_negative)}]}
+                       "messages": [{"role": "system", "content": system}, message]}
             if with_think:
                 payload["think"] = self.think
             return payload
@@ -806,7 +900,8 @@ class Job:
             raise PromptIAError("Le prompt est vide : rien à corriger.")
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
-        if self.image_path and measure_framing and self.data["framing_enabled"] and not self.raw:
+        if self.image_path and measure_framing and self.data["framing_enabled"] and not self.raw \
+                and not self.correct:
             self._photo()   # image illisible : erreur claire tout de suite
             self.measure_framing(log)
             if self.cancelled.is_set():
@@ -814,10 +909,17 @@ class Job:
         try:
             return self._run(self._payload(with_think=True), on_text, log)
         except PromptIAError as e:
+            if self.cancelled.is_set():
+                raise
             # Modèle sans option de réflexion (ancienne version d'Ollama ou autre modèle) : on réessaie sans.
-            if "think" in str(e).lower() and not self.cancelled.is_set():
+            if "think" in str(e).lower():
                 log("Ce modèle ne gère pas la réflexion (think) : nouvel essai sans elle.")
                 return self._run(self._payload(with_think=False), on_text, log)
+            # Correction vidéo avec un modèle qui ne lit pas les images : on réessaie sans l'image de départ.
+            if self.correct and self.image_path and any(w in str(e).lower() for w in ("image", "vision")):
+                log("Ce modèle ne lit pas les images : correction sans l'image de départ.")
+                self.image_path, self._images, self._size = None, None, []
+                return self._run(self._payload(with_think=True), on_text, log)
             raise
 
     def _run(self, payload, on_text, log) -> str:
@@ -961,12 +1063,14 @@ def templates_up_to_date(folder=None) -> list:
     return stale
 
 
-if __name__ == "__main__":   # python prompt_ia.py [--exporter [--remplacer] | --templates | --corriger "prompt"]
+if __name__ == "__main__":   # python prompt_ia.py [--exporter [--remplacer] | --templates | --corriger[-wan] "…"]
     import sys
 
-    if "--corriger" in sys.argv:   # essai de la correction en console : python prompt_ia.py --corriger "..."
-        args = sys.argv[sys.argv.index("--corriger") + 1:]
-        job = Job(DEFAULT_MODEL, " ".join(args), correct=True, want_negative=True)
+    if "--corriger" in sys.argv or "--corriger-wan" in sys.argv:   # essai en console : --corriger "…" (Chroma)
+        flag = "--corriger" if "--corriger" in sys.argv else "--corriger-wan"   # ou --corriger-wan "…" (vidéo)
+        args = sys.argv[sys.argv.index(flag) + 1:]
+        job = Job(DEFAULT_MODEL, " ".join(args), correct=True, want_negative=True,
+                  target="chroma" if flag == "--corriger" else "i2v", seconds=5)
         try:
             answer = job.run(on_text=lambda chunk: print(chunk, end="", flush=True))
         except PromptIAError as e:
