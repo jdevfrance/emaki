@@ -363,6 +363,18 @@ def _parse_presets(text):
 STYLE_PRESETS = _parse_presets(_PRESETS_TEXT)   # clé -> description du style (dans la consigne)
 
 
+def chroma_only_system(base=None) -> str:
+    """Consigne du mode brut : seulement la façon dont Chroma lit un prompt (tirée de la consigne du code), plus la
+    règle des sujets adultes ; ni styles, ni anatomie détaillée, ni cadrage, ni format de réponse imposé."""
+    lines = (base or SYSTEM_BASE).split("\n")
+    start = next(i for i, line in enumerate(lines) if line.startswith("HOW CHROMA1-HD READS PROMPTS"))
+    end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+    rules = [line.replace(": follow BODY AND ANATOMY below", "") for line in lines[start:end]]
+    keep = [lines[0]] + [line for line in lines[1:start] if line.startswith("All subjects are adults")]
+    return "\n".join(keep + [""] + rules + ["", "Answer with the prompt only: one paragraph in English, nothing "
+                                                 "before or after it."])
+
+
 def build_system(base, styles):
     """Consigne complète : la base, puis la description de chaque style (une fois par clé)."""
     blocks, seen = [], set()
@@ -573,7 +585,7 @@ class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
-                 keep_loaded=False, data=None, think=False):
+                 keep_loaded=False, data=None, think=False, raw=False):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
@@ -587,6 +599,13 @@ class Job:
             self.options["num_predict"] = max(int(self.options.get("num_predict", 0)), 8000)
             self.options["num_ctx"] = max(int(self.options.get("num_ctx", 0)), 12288)
         self.thinking = ""   # texte de réflexion reçu (affiché, pas utilisé dans le prompt)
+        # Mode brut : comme Ollama directement, avec seulement la consigne Chroma (chroma_only_system) : ni
+        # system.json, ni styles, ni anatomie détaillée, ni cadrage, ni réglages d'Emaki ; la demande part telle
+        # quelle avec l'image, le modèle garde ses réglages par défaut. Seuls le contexte (image + réflexion) et la
+        # libération de la VRAM restent gérés.
+        self.raw = bool(raw)
+        if self.raw:
+            self.options = {"num_ctx": 12288 if self.think else 8192}
         self.keep_alive = "10m" if keep_loaded else 0
         self.cancelled = threading.Event()
         self.photo_format = None
@@ -609,6 +628,15 @@ class Job:
     def _payload(self, with_think=True):
         images, size = self._photo()
         self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
+        if self.raw:   # demande telle quelle ; seule la consigne Chroma du code est gardée
+            message = {"role": "user", "content": (self.request or "").strip() or "Describe this image in detail."}
+            if images:
+                message["images"] = images
+            payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
+                       "messages": [{"role": "system", "content": chroma_only_system()}, message]}
+            if with_think:
+                payload["think"] = self.think
+            return payload
         message = {"role": "user", "content": build_message(self.request, self.style, bool(self.image_path),
                                                             self.studio, tuple(size) if size else None,
                                                             self.framing, self.data["studio_hint"])}
@@ -664,7 +692,7 @@ class Job:
         self._on_thinking = on_thinking
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
-        if self.image_path and measure_framing and self.data["framing_enabled"]:
+        if self.image_path and measure_framing and self.data["framing_enabled"] and not self.raw:
             self._photo()   # image illisible : erreur claire tout de suite
             self.measure_framing(log)
             if self.cancelled.is_set():

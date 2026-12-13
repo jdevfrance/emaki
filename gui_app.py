@@ -6390,7 +6390,8 @@ class PromptIATab(ttk.Frame):
         self.request = text_area(body, 6)
         self.request.pack(fill="x")
         self.studio_var = tk.BooleanVar(value=False)
-        studio = ttk.Checkbutton(body, variable=self.studio_var, text="Pose et lumière faciles à refaire en studio")
+        studio = self.studio_check = ttk.Checkbutton(body, variable=self.studio_var,
+                                                     text="Pose et lumière faciles à refaire en studio")
         studio.pack(anchor="w", pady=(10, 0))
         Tooltip(studio, lambda: "Le prompt insiste sur la pose exacte et l'éclairage, pour reproduire la photo "
                                 "avec un vrai modèle (calendrier).")
@@ -6428,11 +6429,23 @@ class PromptIATab(ttk.Frame):
         temp.pack(fill="x", pady=(10, 0))
         ttk.Label(temp, text="Créativité (température)", style="Muted.TLabel").pack(side="left")
         self.temperature_var = tk.DoubleVar(value=self._data()["options"].get("temperature", 0.8))
-        ttk.Spinbox(temp, from_=0.1, to=1.5, increment=0.05, width=6,
-                    textvariable=self.temperature_var).pack(side="right")
+        self.temperature_spin = ttk.Spinbox(temp, from_=0.1, to=1.5, increment=0.05, width=6,
+                                            textvariable=self.temperature_var)
+        self.temperature_spin.pack(side="right")
+        self.raw_var = tk.BooleanVar(value=False)
+        raw = ttk.Checkbutton(body, variable=self.raw_var, text="Mode brut : comme Ollama + consigne Chroma",
+                              command=self._update_raw_mode)
+        raw.pack(anchor="w", pady=(10, 0))
+        Tooltip(raw, lambda: "La demande part telle quelle avec l'image, comme dans Ollama, avec seulement la "
+                             "consigne Chroma (phrases et non mots-clés, médium en premier, indices de réalisme, "
+                             "longueur, sujets adultes). Ni system.json, ni styles, ni anatomie détaillée, ni "
+                             "cadrage, ni phrase studio, ni réglages d'Emaki (température, options.json) : le modèle "
+                             "garde les siens. Écrivez la demande comme dans Ollama (« décris cette image »). La "
+                             "réponse va dans le champ Prompt ; le format suit la photo. La case Réflexion "
+                             "s'applique.")
         self.think_var = tk.BooleanVar(value=True)
         think = ttk.Checkbutton(body, variable=self.think_var, text="Réflexion (thinking) : plus lent, meilleur")
-        think.pack(anchor="w", pady=(10, 0))
+        think.pack(anchor="w", pady=(6, 0))
         Tooltip(think, lambda: "Le modèle raisonne sur l'image et la demande avant d'écrire, comme dans Ollama : "
                                "descriptions nettement meilleures, mais réponse plus longue à venir. La réflexion "
                                "s'affiche en direct (en gris) au-dessus de la réponse ; elle n'entre pas dans le "
@@ -6532,7 +6545,19 @@ class PromptIATab(ttk.Frame):
         self._show_data_status(data)
         return data
 
+    def _update_raw_mode(self):
+        """Mode brut : style, phrase studio et température ne servent pas ; on les grise."""
+        raw = self.raw_var.get()
+        self.style_combo.configure(state="disabled" if raw else "readonly")
+        for widget in (self.studio_check, self.temperature_spin):
+            widget.configure(state="disabled" if raw else "normal")
+        self._refresh_styles()
+
     def _show_data_status(self, data):
+        if getattr(self, "raw_var", None) is not None and self.raw_var.get():
+            self.data_status.configure(text="Mode brut : consigne Chroma seule, fichiers et réglages ignorés",
+                                       foreground=WARNING)
+            return
         if data.get("warnings"):
             text, color = "Consignes : " + " ; ".join(data["warnings"]), WARNING
         elif data.get("used"):
@@ -6661,9 +6686,10 @@ class PromptIATab(ttk.Frame):
         style_key = data["styles"].get(style_label, (None, ""))[0]
         self.job = prompt_ia.Job(self.model_var.get(), request, style_key, self.image_path, self.studio_var.get(),
                                  temperature, self.keep_loaded_var.get(), data=data if "system_full" in data
-                                 else None, think=self.think_var.get())
+                                 else None, think=self.think_var.get(), raw=self.raw_var.get())
         job, events = self.job, self.events
-        meta = dict(style=style_label, request=request, image=self.image_path, model=job.model)
+        meta = dict(style="Brut" if job.raw else style_label, request=request, image=self.image_path,
+                    model=job.model)
 
         def run():
             try:
@@ -6838,6 +6864,7 @@ class PromptIATab(ttk.Frame):
             temperature = 0.8
         return dict(model=self.model_var.get(), style=self.style_var.get(), studio=self.studio_var.get(),
                     temperature=temperature, free_chroma=self.free_chroma_var.get(), think=self.think_var.get(),
+                    raw=self.raw_var.get(),
                     keep_loaded=self.keep_loaded_var.get(), recommended=self.recommended_var.get(),
                     request=self.request.get("1.0", "end-1c"), image=self.image_path,
                     prompt=self.prompt.get("1.0", "end-1c"), negative=self.negative.get("1.0", "end-1c"),
@@ -6851,10 +6878,12 @@ class PromptIATab(ttk.Frame):
                 if state.get(key):
                     var.set(state[key])
             self._refresh_styles()   # style enregistré absent des consignes actuelles : premier de la liste
-            for var, key in ((self.studio_var, "studio"), (self.free_chroma_var, "free_chroma"), (self.think_var, "think"),
+            for var, key in ((self.studio_var, "studio"), (self.free_chroma_var, "free_chroma"),
+                             (self.think_var, "think"), (self.raw_var, "raw"),
                              (self.keep_loaded_var, "keep_loaded"), (self.recommended_var, "recommended")):
                 if key in state:
                     var.set(bool(state[key]))
+            self._update_raw_mode()   # après la case « Mode brut » : grise style, studio et température
             if isinstance(state.get("temperature"), (int, float)):
                 self.temperature_var.set(state["temperature"])
             for widget, key in ((self.request, "request"), (self.prompt, "prompt"), (self.negative, "negative")):

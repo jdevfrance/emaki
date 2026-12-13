@@ -73,6 +73,11 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
 3. **Réflexion** (cochée par défaut) : le modèle raisonne sur l'image avant d'écrire, comme Ollama par défaut ;
    plus lent, descriptions nettement meilleures. Sa réflexion s'affiche en gris au-dessus de la réponse et n'entre
    pas dans le prompt. Décochez pour aller vite.
+   **Mode brut** : comme Ollama directement, avec seulement la consigne Chroma (phrases et non mots-clés, médium en
+   premier, indices de réalisme, longueur, sujets adultes). Ni system.json, ni styles, ni anatomie détaillée, ni
+   cadrage, ni réglages d'Emaki (température, options.json) : le modèle garde les siens. Écrivez la demande comme
+   dans Ollama (« décris cette image ») ; la réponse va dans le champ Prompt. Style, studio et température sont
+   alors grisés.
 4. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
 5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
