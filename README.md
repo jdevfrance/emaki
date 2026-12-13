@@ -34,7 +34,9 @@ l'image donne la part de chaque élément ou mot et la carte des zones concerné
 Correction du prompt (② et ④) : **✨ Corriger pour Chroma…** sous le prompt envoie le prompt tapé au modèle
 d'Ollama de l'onglet ✍ Prompt IA (avec sa case Réflexion, « Libérer Chroma » et « Garder le modèle chargé »), qui
 le réécrit pour Chroma **sans en changer le sens** : rien d'ajouté ni de retiré à la scène, mots-clés mis en
-phrases, traduction en anglais, médium en premier, indices de réalisme pour une photo, poids `(mot:1.2)`,
+phrases, détails remis dans l'ordre par catégorie même dans un prompt déjà en phrases (une phrase ajoutée à la fin
+rejoint sa catégorie ; en cas de contradiction, la plus récente gagne), traduction en anglais, médium en premier,
+indices de réalisme pour une photo, poids `(mot:1.2)`,
 `masterpiece`, `8k` et noms de photographes retirés ou décrits. Une fenêtre montre l'original et la correction
 côte à côte (mots retirés barrés, ajoutés surlignés), la liste des changements et la réflexion en direct ; la
 correction reste modifiable. La case **Réflexion (thinking)** de la fenêtre est le même réglage que celle de

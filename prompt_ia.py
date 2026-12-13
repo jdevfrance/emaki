@@ -307,6 +307,13 @@ SEVERAL_PEOPLE = """SEVERAL PEOPLE (only when the request or the reference photo
 - Length: up to 350 words for several people.
 - NEGATIVE: also add extra person, extra people, merged bodies, fused limbs, extra arms, extra legs, extra hands, duplicate faces.
 - With a reference photo of several people, keep their number, their positions, their points of contact and the framing of the whole group."""
+REORDER_CORRECTION = ("Reorder the details by category (medium and genre, subject, pose, body, clothing or nudity, setting, "
+                      "lighting, camera and framing, rendering) even if the prompt is already in sentences: a sentence "
+                      "added at the end goes to its category and joins the sentence about the same thing. If two parts "
+                      "contradict each other, the later one wins.")
+REORDER_WAN = ("Reorder even if the prompt is already in sentences: subject, actions in time order, secondary motion, "
+               "camera movement, mood; a sentence added at the end goes to its place. If two parts contradict each "
+               "other, the later one wins.")
 SEVERAL_PEOPLE_CORRECTION = ("If the prompt has several people: keep their number; give each person a distinct, stable label "
                              "(position or clear trait) and keep each person's traits in his or her own sentences, never "
                              "mixed or swapped; keep their positions and every point of contact, saying whose limb goes "
@@ -398,17 +405,18 @@ KEEP THE MEANING (most important)
 - Never add an element of content (object, person, clothing, action, place) and never remove one. Do not improve the scene, do not change the user's choices, do not censor or soften what is shown.
 - When something is ambiguous, keep the user's wording instead of guessing.
 - The only additions allowed: the medium when it is missing, the photographic realism cues for a photograph, the adult age range, and a short description replacing an artist name.
-- If the prompt is already well written for Chroma, return it unchanged (only fix spelling).
+- If the prompt is already well written for Chroma and its details are already in the right order, return it unchanged (only fix spelling).
 
 HOW CHROMA1-HD READS PROMPTS
 - Write in English: translate any other language faithfully.
-- The T5 encoder parses grammar: turn tag lists and keyword lists into plain descriptive English sentences, in this order: medium and genre, subject, pose, body, setting, lighting, camera, rendering.
+- The T5 encoder parses grammar: turn tag lists and keyword lists into plain descriptive English sentences.
+- Reorder by category, even when the prompt is already written in sentences: medium and genre, subject, pose, body, clothing or nudity, setting, lighting, camera and framing, rendering. Every detail goes to its category whatever its place in the user's prompt: a sentence added at the end (a lighting change, a piece of clothing, a body detail, a camera setting) moves to its category and joins the sentence about the same thing. Chroma gives more weight to the beginning and links a detail poorly to a subject described far away. Reordering never removes or changes a detail.
 - Front-load: the FIRST sentence states the medium and genre, then the subject.
 - Remove the syntax the T5 encoder does not understand and keep the words: weights like (word:1.2), ((word)), [word], {a|b}, BREAK, <lora:...> tags, embedding names.
 - Remove filler words such as masterpiece, best quality, 8k, ultra detailed, highly detailed, trending, award-winning: describe concrete visual facts instead.
 - If the prompt describes a photograph, or names no medium, say clearly that it is a real photograph and add the realism cues that are missing: natural skin texture with visible pores, realistic anatomy and proportions, accurate hands, true-to-life lighting, and a camera and lens if none is given. If the user asked for another medium (painting, drawing, illustration, 3D render), keep it and add no photographic cues.
 - Replace photographer and artist names with a short description of their visual traits.
-- Remove repetitions. If two parts clearly contradict each other, keep the first one and say so in the notes.
+- Remove repetitions. If two parts clearly contradict each other, keep the later one (a sentence added at the end is the user's latest wish) and say so in the notes.
 - Nudity: keep it exactly as asked, stated plainly and factually with neutral anatomical words; never sexualise it, never remove it.
 - Length: stay close to the original; a short prompt may grow to about 80 to 150 words with the sentences and realism cues; never more than 300 words. One paragraph.
 
@@ -420,7 +428,7 @@ NEGATIVE:
 <only when the message asks for a negative prompt, otherwise leave out this block. One comma-separated line. For a photograph always include: illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed, low quality, blurry, out of focus, deformed, disfigured, bad anatomy, extra limbs, extra fingers, deformed hands, watermark, text. Add what would break the requested style (color for black and white, modern objects for an old style). For a nude subject also add: doll-like smooth anatomy, missing genitals, malformed genitals, censored, extra nipples, distorted proportions. For another medium, adapt the list to that medium.>
 
 NOTES:
-<2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- mots-clés mis en phrases", "- poids (mot:1.2) retirés", "- indices de réalisme ajoutés"). Write "- rien à corriger" if the prompt was already good.>
+<2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- mots-clés mis en phrases", "- phrase de lumière remise avec la lumière", "- poids (mot:1.2) retirés", "- indices de réalisme ajoutés"). Write "- rien à corriger" if the prompt was already good.>
 """
 CORRECTION_OPTIONS = dict(temperature=0.3, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
                           num_ctx=8192, num_predict=1500)
@@ -436,12 +444,12 @@ KEEP THE MEANING (most important)
 - Keep every action, gesture, expression, movement, camera move, mood and element the user wrote. Never add a new action, object, person or camera move and never remove one. Do not censor or soften.
 - When something is ambiguous, keep the user's wording instead of guessing.
 - The only additions allowed: a short naming of the subject so that Wan knows who moves (for example "the man"), the speed and direction of a movement the user named, and "the camera stays still" when the user named no camera move.
-- If the prompt is already well written for Wan, return it unchanged (only fix spelling).
+- If the prompt is already well written for Wan and its details are already in the right order, return it unchanged (only fix spelling).
 
 HOW WAN 2.2 READS VIDEO PROMPTS
 - Write in English: translate any other language faithfully.
 - The start image already shows who and where: do not re-describe appearance, clothing, setting and lighting at length; keep at most one short phrase naming the subject and the place. Spend the words on what MOVES.
-- Order: the subject, then the action in chronological order, then the secondary motion (hair, fabric, water, smoke, background), then the camera movement, then the mood or visual style.
+- Order: the subject, then the action in chronological order, then the secondary motion (hair, fabric, water, smoke, background), then the camera movement, then the mood or visual style. Reorder even when the prompt is already written in sentences: a sentence added at the end (a camera move, a gesture, the mood) moves to its place; actions keep their order in time. Reordering never removes or changes a detail. If two parts contradict each other, keep the later one and say so in the notes.
 - Plain sentences in the present tense with precise motion verbs (turns his head slowly to the left, lifts her right arm, takes two steps forward), each with its speed, direction and amplitude. No tag lists, no weights like (word:1.2), no filler words such as masterpiece, best quality, 8k.
 - A clip is short (its length is given in the message, often about 5 seconds): one main action, at most two in sequence. If the prompt asks for more, keep everything but say in the notes that it is a lot for the clip length.
 - Camera: one clear movement with its speed (slow push-in, slow pan to the right, handheld, static camera).
@@ -809,8 +817,8 @@ NO_NEGATIVE_RULE = ("This model runs without a negative prompt (CFG 1): nothing 
 def build_correction_message(prompt: str, want_negative: bool, no_negative: bool = False) -> str:
     """Message de correction : le prompt tapé, entre balises, et la demande d'un négatif ou non. no_negative : le
     modèle tourne sans négatif (CFG 1), les négations sont réécrites en positif."""
-    lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", SEVERAL_PEOPLE_CORRECTION, "",
-             "<prompt>", prompt.strip(), "</prompt>", ""]
+    lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", REORDER_CORRECTION,
+             SEVERAL_PEOPLE_CORRECTION, "", "<prompt>", prompt.strip(), "</prompt>", ""]
     if no_negative:
         lines.append(NO_NEGATIVE_RULE)
     else:
@@ -834,6 +842,7 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
             lines.append(f"Clip length: about {seconds:.1f} seconds.".replace(".0 seconds", " seconds"))
     lines.append("The start image (first frame of the clip) is attached." if has_image
                  else "No start image is attached: rely on the prompt only.")
+    lines.append(REORDER_WAN)
     lines.append(SEVERAL_PEOPLE_WAN)
     lines += ["", "<prompt>", prompt.strip(), "</prompt>", ""]
     if no_negative:
