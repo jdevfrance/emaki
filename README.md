@@ -123,7 +123,7 @@ alors déchargé avant l'envoi vers ②. La réflexion de Gemma 4 est désactiv�
 
 Consignes modifiables : **📁 Consignes…** (carte « Modèle Ollama ») ouvre `%USERPROFILE%\emaki.data\prompt_ia`.
 S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fichiers modèles : `system.json`
-(consigne principale, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
+(consigne principale, section « plusieurs personnes » `several_people`, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
 ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper), `brut.json`
 (mode brut seulement), `correction.json` (bouton « ✨ Corriger pour Chroma » de ② et ④ : consigne, réglages,
 `propose_negative`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥). Un
@@ -133,6 +133,13 @@ par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\
 `emaki.data`, puis gardez seulement les fichiers que vous modifiez (un fichier présent fige ses valeurs, même si
 celles du code évoluent). Ils sont générés depuis le code par `python prompt_ia.py --templates` ; un test vérifie
 qu'ils restent identiques aux valeurs du code.
+
+Plusieurs personnes : une section de la consigne (`several_people` dans `system.json`, ajoutée même quand la
+consigne principale est personnalisée ; `[]` pour la retirer) fait annoncer leur nombre, donner à chacune une
+étiquette stable (« l'homme à gauche ») et la décrire dans ses propres phrases (Chroma mélange sinon les traits),
+puis la disposition et les points de contact précis (à qui est chaque bras), interactions non sexuelles ; négatif
+contre les personnes en trop et les corps fusionnés. Avec une photo de groupe, le cadrage est mesuré sur la personne
+la plus proche et le groupe est situé dans l'image. Les corrections ✨ (Chroma et Wan) reçoivent la même règle.
 
 Sans Ollama, ou sans le modèle, l'onglet l'indique (« Ollama ne répond pas », « Modèle absent d'Ollama —
 ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAMA_HOST` si elle est définie, sinon

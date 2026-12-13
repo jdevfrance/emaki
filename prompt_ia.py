@@ -293,6 +293,28 @@ Golden hour warm light or soft overcast light, rich natural colors, large-format
 Variant FREEMAN HEROICS: models posed like Renaissance and neoclassical statues, careful shadow play and negative space around the figure.
 """
 
+# Plusieurs personnes : section ajoutée après la consigne principale (clé « several_people » de system.json,
+# appliquée même quand « system_prompt » est personnalisé). Chroma mélange facilement les traits de deux
+# personnes et invente des membres quand le contact n'est pas précisé.
+SEVERAL_PEOPLE = """SEVERAL PEOPLE (only when the request or the reference photo has two or more people)
+- State the exact number of people in the first sentence (for example "a black and white photograph of two adult men"), with an adult age range for each person.
+- Give each person a short, distinct label based on position or a clear trait ("the man on the left", "the woman in the foreground", "the taller man") and use exactly that label every time. Avoid pronouns when they could refer to more than one person.
+- Describe each person completely in his or her own sentences, one person after the other: age, build, skin tone, hair, face, body and anatomy (BODY AND ANATOMY applies to each person), clothing or nudity, pose. Never mix the traits of two people in one sentence: Chroma swaps or blends them.
+- Then the arrangement: where each person is in the frame (left, right, centre, foreground, background), the distance between them, who is in front, who faces whom, differences in height.
+- Then the interaction, with precise points of contact: whose hand rests on which part of whose body, whose arm is around whose shoulders, where the bodies touch, where each person looks. For crossed or intertwined limbs, say whose arm or leg goes where.
+- Interactions stay non-sexual: embrace, support, contact, a sculptural group pose; no sexual act and no sexual touching.
+- Give each person a distinct face (features, hair, age) unless the request asks for twins.
+- Length: up to 350 words for several people.
+- NEGATIVE: also add extra person, extra people, merged bodies, fused limbs, extra arms, extra legs, extra hands, duplicate faces.
+- With a reference photo of several people, keep their number, their positions, their points of contact and the framing of the whole group."""
+SEVERAL_PEOPLE_CORRECTION = ("If the prompt has several people: keep their number; give each person a distinct, stable label "
+                             "(position or clear trait) and keep each person's traits in his or her own sentences, never "
+                             "mixed or swapped; keep their positions and every point of contact, saying whose limb goes "
+                             "where.")
+SEVERAL_PEOPLE_WAN = ("If there are several people: name each one with a distinct label (as seen in the start image: the "
+                      "man on the left…) and say who moves, toward whom, and where they touch; keep the movements of "
+                      "the different people in separate sentences.")
+
 # Cadrage : question dédiée, réponses imposées (schéma JSON) — un petit modèle de vision le lit bien mieux ainsi
 # que noyé dans une description complète. Le résultat est ensuite donné comme un fait au prompt principal.
 BOTTOM_CUTS = {   # bord bas de l'image : où il coupe le corps -> nom du plan
@@ -324,10 +346,11 @@ FRAMING_SCHEMA = {
     },
     "required": ["bottom_edge_cuts_body_at", "space_above_head", "subject_position", "camera_angle", "people"],
 }
-FRAMING_QUESTION = ("Look only at the framing of this photo of the main person. Look carefully at the BOTTOM EDGE of the "
-                    "image: which part of the body does it cut through? Are the knees visible? Are the feet visible? "
-                    "Then the top edge, the horizontal position of the person, the camera angle, and the number of "
-                    "people. Answer with the JSON fields only.")
+FRAMING_QUESTION = ("Look only at the framing of this photo of the main person (with several people: the person closest "
+                    "to the camera). Look carefully at the BOTTOM EDGE of the image: which part of the body does it cut "
+                    "through? Are the knees visible? Are the feet visible? Then the top edge, the horizontal position of "
+                    "the person or of the group, the camera angle, and the number of people. Answer with the JSON "
+                    "fields only.")
 
 
 def framing_sentence(data: dict, consignes: dict | None = None) -> str:
@@ -336,12 +359,18 @@ def framing_sentence(data: dict, consignes: dict | None = None) -> str:
     tops = consignes["top_space"] if consignes else TOP_SPACE
     cut, shot, _ = cuts.get(data.get("bottom_edge_cuts_body_at"), (None, None, None))
     parts = []
+    people = data.get("people")
+    group = isinstance(people, int) and not isinstance(people, bool) and people >= 2
+    if group:
+        parts.append(f"{people} people in the frame")
     if cut:
         parts.append(f"{shot}: {cut}")
     if data.get("space_above_head") in tops:
         parts.append(tops[data["space_above_head"]])
     if data.get("subject_position") in ("left", "centre", "right"):
-        parts.append(f"subject {'in the centre' if data['subject_position'] == 'centre' else 'on the ' + data['subject_position']} of the frame")
+        who = "group" if group else "subject"
+        place = "in the centre" if data["subject_position"] == "centre" else "on the " + data["subject_position"]
+        parts.append(f"{who} {place} of the frame")
     if data.get("camera_angle") in ("high angle", "eye level", "low angle"):
         parts.append(f"{data['camera_angle']} camera")
     return "; ".join(parts)
@@ -485,12 +514,20 @@ def chroma_only_system(base=None) -> str:
     end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
     rules = [line.replace(": follow BODY AND ANATOMY below", "") for line in lines[start:end]]
     keep = [lines[0]] + [line for line in lines[1:start] if line.startswith("All subjects are adults")]
+    rules.append("- Several people: describe each one in separate sentences with a distinct label (the man on the left…), "
+                 "then their positions and their points of contact.")
     return "\n".join(keep + [""] + rules + ["", "Answer with the prompt only: one paragraph in English, nothing "
                                                  "before or after it."])
 
 
-def build_system(base, styles):
-    """Consigne complète : la base, puis la description de chaque style (une fois par clé)."""
+def build_system(base, styles, several_people=None):
+    """Consigne complète : la base, la section « plusieurs personnes » (sauf si vide), puis la description de
+    chaque style (une fois par clé)."""
+    several = SEVERAL_PEOPLE if several_people is None else several_people
+    if several and several.strip():   # avant le format de réponse s'il existe, sinon à la fin
+        head, sep, tail = base.rstrip().partition("\nOUTPUT FORMAT")
+        base = (head.rstrip() + "\n\n" + several.strip() + "\n" + sep + tail) if sep else \
+            (base.rstrip() + "\n\n" + several.strip())
     blocks, seen = [], set()
     for key, description in styles.values():
         if key and description and key not in seen:
@@ -514,6 +551,8 @@ def _lines(text):
 
 HELP = {
     "system.json": ["Consigne principale du modèle (en anglais) : « system_prompt », une ligne par élément.",
+                    "« several_people » : section ajoutée après la consigne pour les images à plusieurs personnes "
+                    "(étiquette par personne, disposition, points de contact) ; absente : celle du code ; [] : aucune.",
                     "« studio_hint » : phrase ajoutée quand « Pose et lumière faciles à refaire en studio » est coché.",
                     "Les styles sont dans styles.json. Supprimer ce fichier : retour aux valeurs du code."],
     "styles.json": ["Styles de la liste « Style » : « label » (texte affiché), « key » (nom envoyé au modèle, null = "
@@ -557,7 +596,7 @@ def default_files() -> dict:
     """Contenu des fichiers modifiables, avec les valeurs par défaut du code."""
     return {
         "system.json": {"_aide": HELP["system.json"], "system_prompt": _lines(SYSTEM_BASE),
-                        "studio_hint": STUDIO_HINT},
+                        "several_people": _lines(SEVERAL_PEOPLE), "studio_hint": STUDIO_HINT},
         "styles.json": {"_aide": HELP["styles.json"], "styles": [
             {"label": label, "key": key, "description": _lines(STYLE_PRESETS[key]) if key in STYLE_PRESETS else []}
             for label, key in STYLES.items()]},
@@ -583,6 +622,8 @@ def _apply(name, content, data):
             if not text:
                 raise ValueError("« system_prompt » est vide")
             data["system"] = text
+        if "several_people" in content:
+            data["several_people"] = _text(content["several_people"], "several_people").strip()
         if "studio_hint" in content:
             data["studio_hint"] = _text(content["studio_hint"], "studio_hint").strip()
     elif name == "styles.json":
@@ -656,7 +697,7 @@ def load_data(folder=None) -> dict:
     """Consignes en vigueur : valeurs du code, remplacées champ par champ par les fichiers du dossier.
     Ne lève jamais : un fichier illisible est ignoré et signalé dans « warnings »."""
     folder = Path(folder or DATA_DIR)
-    data = dict(system=SYSTEM_BASE, studio_hint=STUDIO_HINT,
+    data = dict(system=SYSTEM_BASE, studio_hint=STUDIO_HINT, several_people=SEVERAL_PEOPLE,
                 styles={label: (key, STYLE_PRESETS.get(key, "") if key else "") for label, key in STYLES.items()},
                 options=dict(OPTIONS), framing_enabled=True, framing_question=FRAMING_QUESTION,
                 bottom_cuts={k: (cut, shot, FRAMING_FR.get(k, k)) for k, (cut, shot) in BOTTOM_CUTS.items()},
@@ -680,7 +721,7 @@ def load_data(folder=None) -> dict:
             data["used"].append(name)
         except Exception as e:
             data["warnings"].append(f"{name} ignoré : {e}")
-    data["system_full"] = build_system(data["system"], data["styles"])
+    data["system_full"] = build_system(data["system"], data["styles"], data["several_people"])
     return data
 
 
@@ -768,8 +809,8 @@ NO_NEGATIVE_RULE = ("This model runs without a negative prompt (CFG 1): nothing 
 def build_correction_message(prompt: str, want_negative: bool, no_negative: bool = False) -> str:
     """Message de correction : le prompt tapé, entre balises, et la demande d'un négatif ou non. no_negative : le
     modèle tourne sans négatif (CFG 1), les négations sont réécrites en positif."""
-    lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", "", "<prompt>", prompt.strip(),
-             "</prompt>", ""]
+    lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", SEVERAL_PEOPLE_CORRECTION, "",
+             "<prompt>", prompt.strip(), "</prompt>", ""]
     if no_negative:
         lines.append(NO_NEGATIVE_RULE)
     else:
@@ -793,6 +834,7 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
             lines.append(f"Clip length: about {seconds:.1f} seconds.".replace(".0 seconds", " seconds"))
     lines.append("The start image (first frame of the clip) is attached." if has_image
                  else "No start image is attached: rely on the prompt only.")
+    lines.append(SEVERAL_PEOPLE_WAN)
     lines += ["", "<prompt>", prompt.strip(), "</prompt>", ""]
     if no_negative:
         lines.append(NO_NEGATIVE_RULE)

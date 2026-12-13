@@ -20,6 +20,7 @@
     "- For a nude or partly nude subject, describe the body with anatomical precision, like a life-drawing teacher or a sculptor, never in a sexual way. A vague body description makes Chroma produce smooth, doll-like or wrong anatomy.",
     "- Do not write photographer names: describe their visual traits.",
     "- Length: 120 to 220 words, one paragraph; up to 300 words for a nude or partly nude subject (the body needs it).",
+    "- Several people: describe each one in separate sentences with a distinct label (the man on the left…), then their positions and their points of contact.",
     "",
     "Answer with the prompt only: one paragraph in English, nothing before or after it."
   ],

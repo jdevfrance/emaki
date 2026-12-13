@@ -5,7 +5,7 @@
     "Supprimer ce fichier : retour aux valeurs du code."
   ],
   "enabled": true,
-  "question": "Look only at the framing of this photo of the main person. Look carefully at the BOTTOM EDGE of the image: which part of the body does it cut through? Are the knees visible? Are the feet visible? Then the top edge, the horizontal position of the person, the camera angle, and the number of people. Answer with the JSON fields only.",
+  "question": "Look only at the framing of this photo of the main person (with several people: the person closest to the camera). Look carefully at the BOTTOM EDGE of the image: which part of the body does it cut through? Are the knees visible? Are the feet visible? Then the top edge, the horizontal position of the person or of the group, the camera angle, and the number of people. Answer with the JSON fields only.",
   "bottom_cuts": {
     "head only": {
       "shot": "extreme close-up",

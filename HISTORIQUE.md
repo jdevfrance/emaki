@@ -60,6 +60,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | ⑤ Image → Vidéo : calcul FP8 natif des Linear des blocs Wan (tensor cores Ada), essai et repli automatiques, mesure --bench-fp8 (version 2026.12.13-12) |
 | 2026-12-13 | — | ② et ④ (Chroma) : calcul FP8 natif des Linear, GGUF et safetensors convertis en FP8 à la volée (version 2026.12.13-13) |
 | 2026-12-13 | — | ② et ④ : FP8 natif retiré pour Chroma GGUF / BF16 (mesuré plus lent : conversion à chaque step), gardé pour les poids déjà en FP8 (version 2026.12.13-14) |
+| 2026-12-13 | — | Prompt IA : section « plusieurs personnes » (étiquettes, disposition, points de contact), cadrage de groupe, règle dans les corrections (version 2026.12.13-15) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

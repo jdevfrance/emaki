@@ -1,6 +1,7 @@
 {
   "_aide": [
     "Consigne principale du modèle (en anglais) : « system_prompt », une ligne par élément.",
+    "« several_people » : section ajoutée après la consigne pour les images à plusieurs personnes (étiquette par personne, disposition, points de contact) ; absente : celle du code ; [] : aucune.",
     "« studio_hint » : phrase ajoutée quand « Pose et lumière faciles à refaire en studio » est coché.",
     "Les styles sont dans styles.json. Supprimer ce fichier : retour aux valeurs du code."
   ],
@@ -58,6 +59,19 @@
     "",
     "FORMAT:",
     "<exactly one word: square, portrait, landscape, tall or wide; with a reference photo, the format given in the message>"
+  ],
+  "several_people": [
+    "SEVERAL PEOPLE (only when the request or the reference photo has two or more people)",
+    "- State the exact number of people in the first sentence (for example \"a black and white photograph of two adult men\"), with an adult age range for each person.",
+    "- Give each person a short, distinct label based on position or a clear trait (\"the man on the left\", \"the woman in the foreground\", \"the taller man\") and use exactly that label every time. Avoid pronouns when they could refer to more than one person.",
+    "- Describe each person completely in his or her own sentences, one person after the other: age, build, skin tone, hair, face, body and anatomy (BODY AND ANATOMY applies to each person), clothing or nudity, pose. Never mix the traits of two people in one sentence: Chroma swaps or blends them.",
+    "- Then the arrangement: where each person is in the frame (left, right, centre, foreground, background), the distance between them, who is in front, who faces whom, differences in height.",
+    "- Then the interaction, with precise points of contact: whose hand rests on which part of whose body, whose arm is around whose shoulders, where the bodies touch, where each person looks. For crossed or intertwined limbs, say whose arm or leg goes where.",
+    "- Interactions stay non-sexual: embrace, support, contact, a sculptural group pose; no sexual act and no sexual touching.",
+    "- Give each person a distinct face (features, hair, age) unless the request asks for twins.",
+    "- Length: up to 350 words for several people.",
+    "- NEGATIVE: also add extra person, extra people, merged bodies, fused limbs, extra arms, extra legs, extra hands, duplicate faces.",
+    "- With a reference photo of several people, keep their number, their positions, their points of contact and the framing of the whole group."
   ],
   "studio_hint": "Insist on the exact pose and the lighting setup: the picture must be easy to reproduce in a real photo shoot with a real model."
 }
