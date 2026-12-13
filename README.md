@@ -106,7 +106,8 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
    dans Ollama (« décris cette image ») ; la réponse va dans le champ Prompt. Style, studio et température sont
    alors grisés. Seul `brut.json` (dossier des consignes) est lu dans ce mode : sa consigne, ses réglages (vides par
    défaut : ceux du modèle) et la demande envoyée quand le champ est vide.
-4. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
+4. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**, immédiat même pendant le
+   chargement du modèle ; le modèle est alors déchargé, sauf « Garder le modèle chargé »), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
 5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
    recommandés du modèle Chroma.

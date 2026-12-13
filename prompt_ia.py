@@ -13,6 +13,7 @@ tokens avant la réponse), keep_alive 0 par défaut (le modèle est déchargé t
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -66,6 +68,14 @@ def _request(path, payload=None, timeout=CONNECT_TIMEOUT):
     return _opener().open(req, timeout=timeout)
 
 
+def _connection(timeout):
+    """Connexion HTTP directe à Ollama (jamais par le proxy), que Job.cancel() peut couper à tout moment."""
+    url = urllib.parse.urlsplit(ollama_host())
+    if url.scheme == "https":
+        return http.client.HTTPSConnection(url.hostname, url.port or 443, timeout=timeout)
+    return http.client.HTTPConnection(url.hostname, url.port or 11434, timeout=timeout)
+
+
 def _error_text(e) -> str:
     """Message d'erreur renvoyé par Ollama ({"error": "..."}) ou description de l'erreur."""
     if isinstance(e, urllib.error.HTTPError):
@@ -83,8 +93,8 @@ def _friendly(e, model="") -> PromptIAError:
     if isinstance(e, urllib.error.HTTPError) and e.code == 404 or "not found" in low:
         return PromptIAError(f"Le modèle « {model} » n'est pas installé dans Ollama.\n"
                              f"Installez-le dans un terminal :  ollama pull {model}")
-    if isinstance(e, (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError)) and not isinstance(
-            e, urllib.error.HTTPError):
+    if isinstance(e, (urllib.error.URLError, ConnectionError, socket.timeout, TimeoutError, OSError,
+                      http.client.HTTPException)) and not isinstance(e, urllib.error.HTTPError):
         if isinstance(e, (socket.timeout, TimeoutError)) or "timed out" in low:
             return PromptIAError("Ollama n'a pas répondu à temps (modèle trop lourd ou disque lent).")
         return PromptIAError("Ollama ne répond pas. Lancez Ollama (icône près de l'horloge), puis réessayez.\n"
@@ -843,14 +853,60 @@ class Job:
         self._images = None        # photo encodée une seule fois pour les deux appels
         self._size = []
         self._response = None
+        self._conn = None          # connexion en cours (coupée par cancel)
         self.stats = {}
 
     def cancel(self):
+        """Arrêt immédiat, même pendant le chargement du modèle (avant le premier mot) : la connexion est coupée,
+        l'appel en cours dans run() se termine aussitôt et Ollama abandonne la demande."""
         self.cancelled.set()
+        conn = self._conn
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)   # débloque la lecture en attente dans l'autre fil
+            except OSError:
+                pass
         response = self._response
         if response is not None:
             try:
-                response.close()   # coupe la connexion : Ollama arrête la génération
+                response.close()
+            except Exception:
+                pass
+
+    def _post(self, path, payload):
+        """POST à Ollama sur une connexion gardée dans self._conn (coupable par cancel()). Renvoie la réponse
+        http.client (fichier lisible ligne par ligne) ; erreur HTTP -> urllib.error.HTTPError, comme avant."""
+        if self.cancelled.is_set():
+            raise Cancelled("Arrêté.")
+        conn = _connection(CONNECT_TIMEOUT)
+        self._conn = conn
+        try:
+            conn.connect()                   # Ollama absent : refus immédiat
+            conn.sock.settimeout(READ_TIMEOUT)   # chargement d'un gros modèle : long
+            if self.cancelled.is_set():
+                raise Cancelled("Arrêté.")
+            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
+                         headers={"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status >= 400:
+                body = response.read()
+                raise urllib.error.HTTPError(ollama_host() + path, response.status, response.reason,
+                                             response.headers, io.BytesIO(body))
+            return response
+        except BaseException:
+            conn.close()
+            if self._conn is conn:
+                self._conn = None
+            if self.cancelled.is_set():
+                raise Cancelled("Arrêté.") from None
+            raise
+
+    def _close_conn(self):
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
             except Exception:
                 pass
 
@@ -911,15 +967,18 @@ class Job:
         log("Mesure du cadrage de la photo…")
         try:
             try:
-                response = _request("/api/chat", payload, timeout=READ_TIMEOUT)
+                response = self._post("/api/chat", payload)
             except urllib.error.HTTPError as e:
                 text = _error_text(e)   # lu une seule fois (le corps de la réponse ne se relit pas)
                 if "think" not in text.lower():
                     raise PromptIAError(str(_friendly(RuntimeError(text), self.model))) from None
                 payload.pop("think")
-                response = _request("/api/chat", payload, timeout=READ_TIMEOUT)
-            with response:
-                data = json.loads(response.read().decode("utf-8"))
+                response = self._post("/api/chat", payload)
+            try:
+                with response:
+                    data = json.loads(response.read().decode("utf-8"))
+            finally:
+                self._close_conn()
             content = (data.get("message") or {}).get("content") or "{}"
             self.framing_data = json.loads(content)
             self.framing = framing_sentence(self.framing_data, self.data)
@@ -934,6 +993,15 @@ class Job:
 
     def run(self, on_text=lambda chunk: None, log=lambda msg: None, measure_framing=True,
             on_thinking=lambda chunk: None) -> str:
+        """Voir _run_all ; après un arrêt, le modèle est déchargé en arrière-plan (sauf « garder chargé »)."""
+        try:
+            return self._run_all(on_text, log, measure_framing, on_thinking)
+        except Cancelled:
+            if self.keep_alive == 0:   # un chargement interrompu peut laisser le modèle en VRAM
+                threading.Thread(target=unload, args=(self.model,), daemon=True).start()
+            raise
+
+    def _run_all(self, on_text, log, measure_framing, on_thinking) -> str:
         """Écrit le prompt ; on_text(morceau) à chaque morceau de réponse, on_thinking(morceau) à chaque morceau de
         réflexion (si la réflexion est active). Renvoie le texte de la réponse (sans la réflexion)."""
         self._on_thinking = on_thinking
@@ -972,7 +1040,9 @@ class Job:
         log(f"Demande envoyée à {self.model} (chargement du modèle si besoin)…")
         parts = []
         try:
-            response = _request("/api/chat", payload, timeout=READ_TIMEOUT)
+            response = self._post("/api/chat", payload)
+        except Cancelled:
+            raise
         except Exception as e:
             if self.cancelled.is_set():
                 raise Cancelled("Arrêté.") from None
@@ -1019,6 +1089,9 @@ class Job:
             raise _friendly(e, self.model) from None
         finally:
             self._response = None
+            self._close_conn()
+        if self.cancelled.is_set():   # connexion coupée : la lecture s'arrête sans erreur
+            raise Cancelled("Arrêté.")
         text = "".join(parts)
         if not text.strip():
             raise PromptIAError("Le modèle n'a rien répondu. Réessayez, ou essayez un autre modèle.")

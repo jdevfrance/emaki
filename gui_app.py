@@ -7077,8 +7077,8 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.minsize(800, 520)
         self._diff_job = None
         self._build()
-        self.protocol("WM_DELETE_WINDOW", self._close)
-        self.bind("<Escape>", lambda e: self._close())
+        self.protocol("WM_DELETE_WINDOW", lambda: self._close(force=True))   # ✕ ou Échap : arrêter et fermer
+        self.bind("<Escape>", lambda e: self._close(force=True))
         self._poll_job = self.after(100, self._poll)
         self.start()
 
@@ -7349,10 +7349,12 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.replaced = True
         self._close()
 
-    def _close(self):
+    def _close(self, force=False):
+        """Bouton « ■ Arrêter » pendant la correction : arrête seulement (la fenêtre reste) ; « Annuler », ✕ ou
+        Échap : arrête si besoin et ferme. L'arrêt est immédiat, même pendant le chargement du modèle."""
         if self.worker and self.worker.is_alive() and self.job:
-            self.job.cancel()   # coupe la connexion : Ollama arrête d'écrire
-            if self.cancel_btn.cget("text").startswith("■"):   # premier clic : arrêter seulement
+            self.job.cancel()   # coupe la connexion : Ollama abandonne la demande
+            if not force and self.cancel_btn.cget("text").startswith("■"):
                 self.cancel_btn.configure(text="Annuler")
                 self._status("Arrêt demandé…", warning=True)
                 return
