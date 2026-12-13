@@ -2704,7 +2704,14 @@ class CorrectionMixin:
 
     def _correction_context(self):
         """Image de départ et durée du clip (secondes) envoyées avec le prompt ; rien pour Chroma."""
-        return dict(image=None, seconds=None)
+        return dict(image=None, seconds=None, cfg=self._correction_cfg())
+
+    def _correction_cfg(self):
+        """CFG de l'onglet : à 1, le négatif n'est pas utilisé (Chroma Flash, Wan AIO) ; None si illisible."""
+        try:
+            return float(self.cfg_var.get())
+        except (AttributeError, tk.TclError, ValueError):
+            return None
 
     def _correct_prompt(self):
         """Fenêtre de comparaison (une seule à la fois, tous onglets confondus)."""
@@ -2728,7 +2735,7 @@ class CorrectionMixin:
         try:
             context = self._correction_context()
         except Exception:   # réglage illisible (durée vide…) : correction sans
-            context = dict(image=None, seconds=None)
+            context = dict(image=None, seconds=None, cfg=None)
         app.correction_dialog = PromptCorrectionDialog(self, self.CORRECT_TARGET, **context)
 
     def _update_correct_btn(self):
@@ -6354,7 +6361,7 @@ class S2VTab(CorrectionMixin, ttk.Frame):
     def _correction_context(self):
         """Image du personnage et durée de l'extrait (rien si « jusqu'à la fin du son »)."""
         seconds = None if self.to_end_var.get() else float(self.duration_var.get())
-        return dict(image=self.image_path, seconds=seconds)
+        return dict(image=self.image_path, seconds=seconds, cfg=self._correction_cfg())
 
     def _poll(self):
         try:
@@ -7049,12 +7056,13 @@ class PromptCorrectionDialog(tk.Toplevel):
               "s2v": "Corriger le prompt pour Wan (son → vidéo)"}
     FILES = {"chroma": "correction.json", "i2v": "correction_wan.json", "s2v": "correction_wan.json"}
 
-    def __init__(self, tab, target="chroma", image=None, seconds=None):
+    def __init__(self, tab, target="chroma", image=None, seconds=None, cfg=None):
         super().__init__(tab)
         self.tab, self.app = tab, getattr(tab, "app", tab)
         self.target = target if target in self.TITLES else "chroma"
         self.image = image if image and Path(image).is_file() else None
         self.seconds = seconds
+        self.cfg = cfg   # 1 : le négatif est ignoré par le modèle (Chroma Flash, Wan AIO)
         self.events = queue.Queue()
         self.worker = None   # vu par App.gpu_busy() : pas de génération Chroma pendant la correction
         self.job = None
@@ -7159,7 +7167,8 @@ class PromptCorrectionDialog(tk.Toplevel):
         data = ia._data()   # consignes relues : un fichier modifié s'applique tout de suite
         wan = self.target != "chroma"
         key = "wan_correction_negative" if wan else "correction_negative"
-        want_negative = bool(data.get(key, True)) and not self.original_negative
+        no_negative = self.cfg is not None and abs(self.cfg - 1.0) < 1e-6   # même test que la génération
+        want_negative = bool(data.get(key, True)) and not self.original_negative and not no_negative
         think = bool(ia.think_var.get())
         # image de départ : seulement si le modèle lit les images (sinon Job réessaie sans, au besoin)
         vision = getattr(ia, "ollama_vision", None)
@@ -7168,7 +7177,7 @@ class PromptCorrectionDialog(tk.Toplevel):
                                  keep_loaded=ia.keep_loaded_var.get(),
                                  data=data if "wan_correction_system" in data else None, think=think, correct=True,
                                  want_negative=want_negative, target=self.target, seconds=self.seconds,
-                                 free_others=free)
+                                 free_others=free, no_negative=no_negative)
         name = self.FILES[self.target]
         used = name in data.get("used", [])
         warning = next((w for w in data.get("warnings", []) if w.startswith(name)), "")
@@ -7179,6 +7188,8 @@ class PromptCorrectionDialog(tk.Toplevel):
                        + (f" · Clip : {self.seconds:.1f} s".replace(".", ",") if self.seconds else ""))
         meaning = ("rien n'est ajouté ni retiré à l'action" if wan
                    else "rien n'est ajouté ni retiré à la scène")
+        if no_negative:
+            details += " · CFG 1 : sans négatif, négations réécrites en positif"
         vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer côté Emaki")) if free \
             else " · VRAM non libérée (case décochée dans l'onglet ✍)"
         self._info_text = (f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} "
@@ -8268,7 +8279,7 @@ class App(CorrectionMixin, tk.Tk):
             seconds = int(self.frames_var.get()) / max(int(self.fps_var.get()), 1)
         except (tk.TclError, ValueError):
             seconds = None
-        return dict(image=self.image_path, seconds=seconds)
+        return dict(image=self.image_path, seconds=seconds, cfg=self._correction_cfg())
 
     def _poll_events(self):
         try:

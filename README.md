@@ -52,6 +52,12 @@ la correction décrit l'expression et les gestes qui vont avec le chant ou la pa
 5 s. Négatif vidéo proposé si le vôtre est vide. Consigne et réglages : `correction_wan.json`. Essai en console :
 `python prompt_ia.py --corriger-wan "elle tourne la tête, zoom avant"`.
 
+À **CFG 1** (Wan AIO, Chroma Flash), le négatif n'est pas utilisé par la génération : la correction n'en propose
+pas et réécrit les négations du prompt en formulations positives (« pas de flou » → « net, au point », « sans
+mouvement de caméra » → « la caméra reste fixe »), car nommer ce qu'on ne veut pas tend à le faire apparaître.
+La fenêtre l'indique (« CFG 1 : sans négatif »). Le CFG est lu dans l'onglet au moment de la correction ; cette
+règle s'applique aussi avec un `correction.json` ou `correction_wan.json` personnalisé.
+
 Face swap ③ : c'est toujours le plus grand visage de la photo source qui est utilisé. Pour prendre une autre
 personne (photo de groupe, visage lointain), **⬚ Sélectionner une zone…** sous la vignette source : la zone
 encadrée devient la source (découpée en pleine résolution) ; **⤺ Image entière** revient à la photo complète.

@@ -744,17 +744,32 @@ def build_message(request: str, style: str | None, has_image: bool, studio: bool
     return "\n".join(lines)
 
 
-def build_correction_message(prompt: str, want_negative: bool) -> str:
-    """Message de correction : le prompt tapé, entre balises, et la demande d'un négatif ou non."""
+# Sans négatif (CFG 1 : Chroma Flash, Wan AIO…), tout passe par le prompt : les négations y marchent mal (citer le
+# flou attire le flou). Règle donnée dans le message, pas dans la consigne : elle s'applique aussi avec un
+# correction.json personnalisé.
+NO_NEGATIVE_RULE = ("This model runs without a negative prompt (CFG 1): nothing can be excluded from outside, the "
+                    "prompt alone decides. Negations work badly in a prompt (naming an unwanted thing tends to bring "
+                    "it in): rewrite every negation or exclusion as a positive description of what is wanted (\"no "
+                    "blur\" -> \"sharp, in focus\"; \"no camera movement\" -> \"the camera stays still\"; \"not "
+                    "cartoon\" -> \"a real photograph\"), and do not mention the unwanted things at all. Keep the "
+                    "intent of each negation; list these rewrites in the notes. Do not write a NEGATIVE block.")
+
+
+def build_correction_message(prompt: str, want_negative: bool, no_negative: bool = False) -> str:
+    """Message de correction : le prompt tapé, entre balises, et la demande d'un négatif ou non. no_negative : le
+    modèle tourne sans négatif (CFG 1), les négations sont réécrites en positif."""
     lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", "", "<prompt>", prompt.strip(),
              "</prompt>", ""]
-    lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
-                 else "Do not write a NEGATIVE block.")
+    if no_negative:
+        lines.append(NO_NEGATIVE_RULE)
+    else:
+        lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
+                     else "Do not write a NEGATIVE block.")
     return "\n".join(lines)
 
 
 def build_wan_correction_message(prompt: str, want_negative: bool, target: str = "i2v", seconds=None,
-                                 has_image: bool = False) -> str:
+                                 has_image: bool = False, no_negative: bool = False) -> str:
     """Message de correction d'un prompt vidéo Wan : type de clip, durée, image de départ jointe ou non."""
     lines = []
     if target == "s2v":
@@ -769,8 +784,11 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
     lines.append("The start image (first frame of the clip) is attached." if has_image
                  else "No start image is attached: rely on the prompt only.")
     lines += ["", "<prompt>", prompt.strip(), "</prompt>", ""]
-    lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
-                 else "Do not write a NEGATIVE block.")
+    if no_negative:
+        lines.append(NO_NEGATIVE_RULE)
+    else:
+        lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
+                     else "Do not write a NEGATIVE block.")
     return "\n".join(lines)
 
 
@@ -780,7 +798,7 @@ class Job:
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
                  keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False,
-                 target="chroma", seconds=None, free_others=False):
+                 target="chroma", seconds=None, free_others=False, no_negative=False):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
@@ -790,7 +808,9 @@ class Job:
         self.correct = bool(correct)
         self.target = target if target in CORRECTION_TARGETS else "chroma"
         self.seconds = seconds
-        self.want_negative = bool(want_negative) and self.correct
+        # no_negative : le modèle tourne sans négatif (CFG 1) ; pas de négatif proposé, négations réécrites
+        self.no_negative = bool(no_negative) and bool(correct)
+        self.want_negative = bool(want_negative) and self.correct and not self.no_negative
         if self.correct:
             self.style, self.studio, raw = None, False, False
             if self.target == "chroma":
@@ -840,11 +860,12 @@ class Job:
         if self.correct:
             if self.target == "chroma":
                 system = self.data["correction_system"]
-                message = {"role": "user", "content": build_correction_message(self.request, self.want_negative)}
+                message = {"role": "user", "content": build_correction_message(self.request, self.want_negative,
+                                                                                self.no_negative)}
             else:
                 system = self.data["wan_correction_system"]
                 message = {"role": "user", "content": build_wan_correction_message(
-                    self.request, self.want_negative, self.target, self.seconds, bool(images))}
+                    self.request, self.want_negative, self.target, self.seconds, bool(images), self.no_negative)}
                 if images:
                     message["images"] = images
             payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
