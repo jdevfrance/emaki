@@ -70,9 +70,12 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
    Pour un nu, le corps est décrit avec précision anatomique (morphologie, muscles nommés, peau, pilosité, ce qui
    est visible ou caché et par quoi), de façon neutre et jamais sexualisée, jusqu'à 300 mots ; le négatif exclut
    l'anatomie lisse « de poupée » et les zones floutées.
-3. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
+3. **Réflexion** (cochée par défaut) : le modèle raisonne sur l'image avant d'écrire, comme Ollama par défaut ;
+   plus lent, descriptions nettement meilleures. Sa réflexion s'affiche en gris au-dessus de la réponse et n'entre
+   pas dans le prompt. Décochez pour aller vite.
+4. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
-4. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
+5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
    recommandés du modèle Chroma.
 
 Mémoire : avec 8 Go de VRAM, Chroma et le modèle de langage ne tiennent pas ensemble. Par défaut, les modèles

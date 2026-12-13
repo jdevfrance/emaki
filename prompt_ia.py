@@ -573,13 +573,20 @@ class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
-                 keep_loaded=False, data=None):
+                 keep_loaded=False, data=None, think=False):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
         self.options = dict(self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
+        # Réflexion (thinking) : le modèle raisonne sur l'image avant d'écrire (comme Ollama par défaut), plus lent
+        # mais souvent bien meilleur. Ses tokens comptent dans num_predict et dans le contexte : on élargit les deux.
+        self.think = bool(think)
+        if self.think:
+            self.options["num_predict"] = max(int(self.options.get("num_predict", 0)), 8000)
+            self.options["num_ctx"] = max(int(self.options.get("num_ctx", 0)), 12288)
+        self.thinking = ""   # texte de réflexion reçu (affiché, pas utilisé dans le prompt)
         self.keep_alive = "10m" if keep_loaded else 0
         self.cancelled = threading.Event()
         self.photo_format = None
@@ -599,7 +606,7 @@ class Job:
             except Exception:
                 pass
 
-    def _payload(self, think=True):
+    def _payload(self, with_think=True):
         images, size = self._photo()
         self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
         message = {"role": "user", "content": build_message(self.request, self.style, bool(self.image_path),
@@ -609,8 +616,8 @@ class Job:
             message["images"] = images
         payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
                    "messages": [{"role": "system", "content": self.data["system_full"]}, message]}
-        if think:
-            payload["think"] = False   # pas de réflexion : réponse directe, plus rapide, jamais tronquée
+        if with_think:   # sans réflexion : réponse directe, plus rapide ; avec : meilleure description
+            payload["think"] = self.think
         return payload
 
     def _photo(self):
@@ -650,8 +657,11 @@ class Job:
         cut = self.data["bottom_cuts"].get(self.framing_data.get("bottom_edge_cuts_body_at"), (0, 0, "?"))[2]
         log(f"Cadrage mesuré : {cut} ({self.framing})")
 
-    def run(self, on_text=lambda chunk: None, log=lambda msg: None, measure_framing=True) -> str:
-        """Écrit le prompt ; on_text(morceau) à chaque morceau reçu. Renvoie le texte complet."""
+    def run(self, on_text=lambda chunk: None, log=lambda msg: None, measure_framing=True,
+            on_thinking=lambda chunk: None) -> str:
+        """Écrit le prompt ; on_text(morceau) à chaque morceau de réponse, on_thinking(morceau) à chaque morceau de
+        réflexion (si la réflexion est active). Renvoie le texte de la réponse (sans la réflexion)."""
+        self._on_thinking = on_thinking
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
         if self.image_path and measure_framing and self.data["framing_enabled"]:
@@ -660,12 +670,12 @@ class Job:
             if self.cancelled.is_set():
                 raise Cancelled("Arrêté.")
         try:
-            return self._run(self._payload(think=True), on_text, log)
+            return self._run(self._payload(with_think=True), on_text, log)
         except PromptIAError as e:
             # Modèle sans option de réflexion (ancienne version d'Ollama ou autre modèle) : on réessaie sans.
             if "think" in str(e).lower() and not self.cancelled.is_set():
-                log("Le modèle refuse l'option « think » : nouvel essai sans elle.")
-                return self._run(self._payload(think=False), on_text, log)
+                log("Ce modèle ne gère pas la réflexion (think) : nouvel essai sans elle.")
+                return self._run(self._payload(with_think=False), on_text, log)
             raise
 
     def _run(self, payload, on_text, log) -> str:
@@ -694,6 +704,12 @@ class Job:
                         continue
                     if data.get("error"):
                         raise _friendly(RuntimeError(data["error"]), self.model)
+                    thought = (data.get("message") or {}).get("thinking") or ""
+                    if thought:
+                        if not self.thinking:
+                            log(f"Réflexion du modèle… (début après {time.time() - t0:.0f} s)")
+                        self.thinking += thought
+                        getattr(self, "_on_thinking", lambda c: None)(thought)
                     chunk = (data.get("message") or {}).get("content") or ""
                     if chunk:
                         if first:

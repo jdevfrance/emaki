@@ -6430,9 +6430,16 @@ class PromptIATab(ttk.Frame):
         self.temperature_var = tk.DoubleVar(value=self._data()["options"].get("temperature", 0.8))
         ttk.Spinbox(temp, from_=0.1, to=1.5, increment=0.05, width=6,
                     textvariable=self.temperature_var).pack(side="right")
+        self.think_var = tk.BooleanVar(value=True)
+        think = ttk.Checkbutton(body, variable=self.think_var, text="Réflexion (thinking) : plus lent, meilleur")
+        think.pack(anchor="w", pady=(10, 0))
+        Tooltip(think, lambda: "Le modèle raisonne sur l'image et la demande avant d'écrire, comme dans Ollama : "
+                               "descriptions nettement meilleures, mais réponse plus longue à venir. La réflexion "
+                               "s'affiche en direct (en gris) au-dessus de la réponse ; elle n'entre pas dans le "
+                               "prompt. Décochez pour aller vite.")
         self.free_chroma_var = tk.BooleanVar(value=True)
         free = ttk.Checkbutton(body, variable=self.free_chroma_var, text="Libérer Chroma avant (VRAM)")
-        free.pack(anchor="w", pady=(10, 0))
+        free.pack(anchor="w", pady=(6, 0))
         Tooltip(free, lambda: "Décharge les modèles Chroma gardés en mémoire avant d'appeler Ollama : avec 8 Go de "
                               "VRAM, les deux ne tiennent pas ensemble. Ils seront rechargés à la prochaine image.")
         self.keep_loaded_var = tk.BooleanVar(value=False)
@@ -6654,14 +6661,15 @@ class PromptIATab(ttk.Frame):
         style_key = data["styles"].get(style_label, (None, ""))[0]
         self.job = prompt_ia.Job(self.model_var.get(), request, style_key, self.image_path, self.studio_var.get(),
                                  temperature, self.keep_loaded_var.get(), data=data if "system_full" in data
-                                 else None)
+                                 else None, think=self.think_var.get())
         job, events = self.job, self.events
         meta = dict(style=style_label, request=request, image=self.image_path, model=job.model)
 
         def run():
             try:
                 text = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
-                               log=lambda msg: events.put(("log", msg)))
+                               log=lambda msg: events.put(("log", msg)),
+                               on_thinking=lambda chunk: events.put(("think", chunk)))
                 meta["photo_format"] = job.photo_format
                 events.put(("done", (text, job.stats, meta)))
             except prompt_ia.Cancelled:
@@ -6672,6 +6680,7 @@ class PromptIATab(ttk.Frame):
                 events.put(("error", f"Erreur inattendue : {e}\n\n{traceback.format_exc(limit=3)}"))
 
         self._set_raw("")
+        self._raw_phase = None   # None, "think" (réflexion en cours), "answer"
         self.run_btn.configure(text="■  Arrêter")
         self._status("Écriture du prompt…")
         self.worker = threading.Thread(target=run, daemon=True)
@@ -6681,7 +6690,15 @@ class PromptIATab(ttk.Frame):
         try:
             while True:
                 kind, payload = self.events.get_nowait()
-                if kind == "chunk":
+                if kind == "think":
+                    if getattr(self, "_raw_phase", None) != "think":
+                        self._raw_phase = "think"
+                        self._append_raw("Réflexion du modèle :\n", "thinking_head")
+                    self._append_raw(payload, "thinking")
+                elif kind == "chunk":
+                    if getattr(self, "_raw_phase", None) == "think":
+                        self._append_raw("\n\n── Réponse ──\n\n", "thinking_head")
+                    self._raw_phase = "answer"
                     self._append_raw(payload)
                 elif kind == "log":
                     self._status(payload, sticky=True)
@@ -6795,9 +6812,14 @@ class PromptIATab(ttk.Frame):
         self.raw.insert("1.0", text)
         self.raw.configure(state="disabled")
 
-    def _append_raw(self, text):
+    def _append_raw(self, text, tag=None):
         self.raw.configure(state="normal")
-        self.raw.insert("end", text)
+        if tag:   # réflexion en gris (couleurs du thème en cours)
+            self.raw.tag_configure("thinking", foreground=MUTED)
+            self.raw.tag_configure("thinking_head", foreground=MUTED, font=("Segoe UI", 9, "bold"))
+            self.raw.insert("end", text, tag)
+        else:
+            self.raw.insert("end", text)
         self.raw.see("end")
         self.raw.configure(state="disabled")
 
@@ -6815,7 +6837,7 @@ class PromptIATab(ttk.Frame):
         except (tk.TclError, ValueError):
             temperature = 0.8
         return dict(model=self.model_var.get(), style=self.style_var.get(), studio=self.studio_var.get(),
-                    temperature=temperature, free_chroma=self.free_chroma_var.get(),
+                    temperature=temperature, free_chroma=self.free_chroma_var.get(), think=self.think_var.get(),
                     keep_loaded=self.keep_loaded_var.get(), recommended=self.recommended_var.get(),
                     request=self.request.get("1.0", "end-1c"), image=self.image_path,
                     prompt=self.prompt.get("1.0", "end-1c"), negative=self.negative.get("1.0", "end-1c"),
@@ -6829,7 +6851,7 @@ class PromptIATab(ttk.Frame):
                 if state.get(key):
                     var.set(state[key])
             self._refresh_styles()   # style enregistré absent des consignes actuelles : premier de la liste
-            for var, key in ((self.studio_var, "studio"), (self.free_chroma_var, "free_chroma"),
+            for var, key in ((self.studio_var, "studio"), (self.free_chroma_var, "free_chroma"), (self.think_var, "think"),
                              (self.keep_loaded_var, "keep_loaded"), (self.recommended_var, "recommended")):
                 if key in state:
                     var.set(bool(state[key]))
