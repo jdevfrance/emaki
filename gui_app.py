@@ -2656,6 +2656,34 @@ CORRECT_TIPS = {
 }
 
 
+def release_gpu_models() -> list:
+    """Libère ce qu'Emaki garde en mémoire entre deux générations (Chroma, SDXL, face swap, détourage ; Wan ne garde
+    rien) avant d'appeler Ollama : avec 8 Go de VRAM, ils ne tiennent pas avec le modèle de langage. Rechargés à la
+    prochaine utilisation. Renvoie les noms libérés ; jamais bloquant."""
+    freed = []
+    try:
+        import chroma_t2i
+        if chroma_t2i._cache:
+            freed.append("Chroma")
+        chroma_t2i.release_cache()
+    except Exception as e:
+        print(f"Libération de Chroma impossible : {e}")
+    for name, module, cache, release in (("SDXL", sdxl_i2i, "_cache", "release"),
+                                         ("face swap", face_swap_engine, "_models", "release"),
+                                         ("détourage", detourage, "_session_cache", "release")):
+        try:
+            if getattr(module, cache, None):
+                freed.append(name)
+            getattr(module, release)()
+        except Exception as e:
+            print(f"Libération de {name} impossible : {e}")
+    try:
+        free_memory()
+    except Exception:
+        pass
+    return freed
+
+
 class CorrectionMixin:
     """Bouton « ✨ Corriger pour Chroma / Wan… » sous le prompt d'un onglet (② et ④ : Chroma, ⑤ : Wan image →
     vidéo, ⑥ : Wan son → vidéo). L'onglet a `prompt`, `negative`, et `app` (sauf l'application elle-même, qui porte
@@ -6547,10 +6575,14 @@ class PromptIATab(ttk.Frame):
                                "s'affiche en direct (en gris) au-dessus de la réponse ; elle n'entre pas dans le "
                                "prompt. Décochez pour aller vite.")
         self.free_chroma_var = tk.BooleanVar(value=True)
-        free = ttk.Checkbutton(body, variable=self.free_chroma_var, text="Libérer Chroma avant (VRAM)")
+        free = ttk.Checkbutton(body, variable=self.free_chroma_var,
+                               text="Libérer la VRAM avant (Chroma, SDXL, face swap…)")
         free.pack(anchor="w", pady=(6, 0))
-        Tooltip(free, lambda: "Décharge les modèles Chroma gardés en mémoire avant d'appeler Ollama : avec 8 Go de "
-                              "VRAM, les deux ne tiennent pas ensemble. Ils seront rechargés à la prochaine image.")
+        Tooltip(free, lambda: "Avant chaque appel à Ollama (prompt écrit ici, ou ✨ Corriger de ② ④ ⑤ ⑥) : décharge "
+                              "les modèles qu'Emaki garde en mémoire (Chroma, SDXL, face swap, détourage ; Wan ne "
+                              "garde rien) et les autres modèles chargés dans Ollama (Ollama Desktop…), sauf celui "
+                              "choisi ici. Avec 8 Go de VRAM, ils ne tiennent pas avec le modèle de langage. Ils "
+                              "seront rechargés à la prochaine image.")
         self.keep_loaded_var = tk.BooleanVar(value=False)
         keep = ttk.Checkbutton(body, variable=self.keep_loaded_var,
                                text="Garder le modèle chargé (prompts en série)")
@@ -6773,12 +6805,7 @@ class PromptIATab(ttk.Frame):
             return
         if self.app.is_busy():   # une génération utilise le GPU : on attend (message affiché par is_busy)
             return
-        if self.free_chroma_var.get():
-            try:
-                import chroma_t2i
-                chroma_t2i.release_cache()
-            except Exception as e:   # jamais bloquant
-                print(f"Libération de Chroma impossible : {e}")
+        freed = release_gpu_models() if self.free_chroma_var.get() else []
         data = self._refresh_styles()   # consignes relues : un fichier modifié s'applique tout de suite
         try:
             temperature = float(self.temperature_var.get())
@@ -6788,7 +6815,8 @@ class PromptIATab(ttk.Frame):
         style_key = data["styles"].get(style_label, (None, ""))[0]
         self.job = prompt_ia.Job(self.model_var.get(), request, style_key, self.image_path, self.studio_var.get(),
                                  temperature, self.keep_loaded_var.get(), data=data if "system_full" in data
-                                 else None, think=self.think_var.get(), raw=self.raw_var.get())
+                                 else None, think=self.think_var.get(), raw=self.raw_var.get(),
+                                 free_others=self.free_chroma_var.get())
         job, events = self.job, self.events
         meta = dict(style="Brut" if job.raw else style_label, request=request, image=self.image_path,
                     model=job.model)
@@ -6811,6 +6839,8 @@ class PromptIATab(ttk.Frame):
         self._raw_phase = None   # None, "think" (réflexion en cours), "answer"
         self.run_btn.configure(text="■  Arrêter")
         self._status("Écriture du prompt…")
+        if freed:   # gardé en tête de la réponse (le statut est remplacé par les messages suivants)
+            self._append_raw(f"[VRAM libérée : {', '.join(freed)}]\n\n")
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
 
@@ -6830,7 +6860,7 @@ class PromptIATab(ttk.Frame):
                     self._append_raw(payload)
                 elif kind == "log":
                     self._status(payload, sticky=True)
-                    if payload.startswith("Cadrage"):   # cadrage mesuré sur la photo : gardé en tête de la réponse
+                    if payload.startswith(("Cadrage", "Autres modèles")):   # gardés en tête de la réponse
                         self._append_raw(f"[{payload}]\n\n")
                 elif kind == "check":
                     self._show_check(*payload)
@@ -7124,12 +7154,8 @@ class PromptCorrectionDialog(tk.Toplevel):
         if self.app.is_busy():   # une génération a commencé entre-temps
             return
         ia = self.app.prompt_ia
-        if ia.free_chroma_var.get():
-            try:
-                import chroma_t2i
-                chroma_t2i.release_cache()
-            except Exception as e:   # jamais bloquant
-                print(f"Libération de Chroma impossible : {e}")
+        free = bool(ia.free_chroma_var.get())
+        freed = release_gpu_models() if free else []
         data = ia._data()   # consignes relues : un fichier modifié s'applique tout de suite
         wan = self.target != "chroma"
         key = "wan_correction_negative" if wan else "correction_negative"
@@ -7141,7 +7167,8 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.job = prompt_ia.Job(ia.model_var.get(), self.original, image_path=image,
                                  keep_loaded=ia.keep_loaded_var.get(),
                                  data=data if "wan_correction_system" in data else None, think=think, correct=True,
-                                 want_negative=want_negative, target=self.target, seconds=self.seconds)
+                                 want_negative=want_negative, target=self.target, seconds=self.seconds,
+                                 free_others=free)
         name = self.FILES[self.target]
         used = name in data.get("used", [])
         warning = next((w for w in data.get("warnings", []) if w.startswith(name)), "")
@@ -7152,11 +7179,13 @@ class PromptCorrectionDialog(tk.Toplevel):
                        + (f" · Clip : {self.seconds:.1f} s".replace(".", ",") if self.seconds else ""))
         meaning = ("rien n'est ajouté ni retiré à l'action" if wan
                    else "rien n'est ajouté ni retiré à la scène")
-        self.info.configure(text=f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} "
-                                 "(réglages de l'onglet ✍ Prompt IA) · Consigne : "
-                                 + (warning or (name if used else "par défaut")) + details
-                                 + f". Le sens est gardé : {meaning}.",
-                            foreground=WARNING if warning else MUTED)
+        vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer côté Emaki")) if free \
+            else " · VRAM non libérée (case décochée dans l'onglet ✍)"
+        self._info_text = (f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} "
+                           "(réglages de l'onglet ✍ Prompt IA) · Consigne : "
+                           + (warning or (name if used else "par défaut")) + details + vram
+                           + f". Le sens est gardé : {meaning}.")
+        self.info.configure(text=self._info_text, foreground=WARNING if warning else MUTED)
         job, events = self.job, self.events
 
         def run():
@@ -7204,6 +7233,9 @@ class PromptCorrectionDialog(tk.Toplevel):
                     self.after_text.see("end")
                 elif kind == "log":
                     self._status(payload, sticky=True)
+                    if payload.startswith("Autres modèles"):   # gardé dans la ligne d'infos
+                        self._info_text = self._info_text.rstrip(".") + " · " + payload + "."
+                        self.info.configure(text=self._info_text)
                 else:
                     self.again_btn.configure(state="normal")
                     self.cancel_btn.configure(text="Annuler")

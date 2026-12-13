@@ -105,8 +105,11 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
 5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
    recommandés du modèle Chroma.
 
-Mémoire : avec 8 Go de VRAM, Chroma et le modèle de langage ne tiennent pas ensemble. Par défaut, les modèles
-Chroma sont libérés avant l'appel et Ollama décharge son modèle dès le prompt écrit (`keep_alive 0`) ; pas de
+Mémoire : avec 8 Go de VRAM, Chroma et le modèle de langage ne tiennent pas ensemble. Par défaut (case « Libérer
+la VRAM avant »), avant chaque appel à Ollama (prompt écrit ici ou ✨ Corriger de ② ④ ⑤ ⑥), Emaki libère ce qu'il
+garde en mémoire (Chroma, SDXL, face swap, détourage ; Wan ne garde rien) et décharge les autres modèles chargés
+dans Ollama (Ollama Desktop…), sauf celui choisi ; ce qui a été libéré est affiché. Ollama décharge son modèle dès
+le prompt écrit (`keep_alive 0`) ; pas de
 génération d'image pendant que le modèle écrit. « Garder le modèle chargé » accélère une série de prompts ; il est
 alors déchargé avant l'envoi vers ②. La réflexion de Gemma 4 est désactivée (réponse plus rapide, jamais coupée).
 

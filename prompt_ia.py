@@ -148,6 +148,25 @@ def unload(model: str):
         pass
 
 
+def loaded_models() -> list[str]:
+    """Modèles chargés en mémoire par Ollama (ollama ps). Liste vide si Ollama ne répond pas."""
+    try:
+        with _request("/api/ps", timeout=CONNECT_TIMEOUT) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        return [m.get("name") or m.get("model") for m in data.get("models", []) if m.get("name") or m.get("model")]
+    except Exception:
+        return []
+
+
+def unload_others(model: str) -> list[str]:
+    """Décharge les autres modèles chargés par Ollama (un modèle resté ouvert dans Ollama Desktop…), pour que celui
+    d'Emaki ait la VRAM. Renvoie leurs noms ; ne lève jamais."""
+    others = [m for m in loaded_models() if not _same(m, model)]
+    for name in others:
+        unload(name)
+    return others
+
+
 # --- consignes du modèle ---------------------------------------------------------------------------------
 STYLES = {  # libellé affiché -> clé envoyée au modèle (None : décrire tel quel)
     "Aucun (décrire tel quel)": None,
@@ -761,7 +780,7 @@ class Job:
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
                  keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False,
-                 target="chroma", seconds=None):
+                 target="chroma", seconds=None, free_others=False):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
@@ -796,6 +815,7 @@ class Job:
             self.options = {"num_ctx": 12288 if self.think else 8192}
             self.options.update(self.data.get("raw_options") or {})
         self.keep_alive = "10m" if keep_loaded else 0
+        self.free_others = bool(free_others)   # décharger les autres modèles d'Ollama avant (VRAM)
         self.cancelled = threading.Event()
         self.photo_format = None
         self.framing = ""          # phrase de cadrage mesurée (anglais)
@@ -900,6 +920,10 @@ class Job:
             raise PromptIAError("Le prompt est vide : rien à corriger.")
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
+        if self.free_others:
+            others = unload_others(self.model)
+            if others:
+                log("Autres modèles d'Ollama déchargés (VRAM) : " + ", ".join(others))
         if self.image_path and measure_framing and self.data["framing_enabled"] and not self.raw \
                 and not self.correct:
             self._photo()   # image illisible : erreur claire tout de suite

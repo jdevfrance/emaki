@@ -51,6 +51,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Prompt IA : brut.json, consigne, réglages et demande par défaut du mode brut, modifiables (modèle livré dans templates) (version 2026.12.13-3) |
 | 2026-12-13 | — | ② et ④ : bouton « ✨ Corriger pour Chroma » (Ollama réécrit le prompt tapé sans en changer le sens ; original et correction côte à côte ; correction.json) (version 2026.12.13-4) |
 | 2026-12-13 | — | ⑤ et ⑥ : bouton « ✨ Corriger pour Wan » (prompt vidéo réécrit pour Wan 2.2 avec l'image de départ et la durée du clip ; correction_wan.json) (version 2026.12.13-5) |
+| 2026-12-13 | — | Prompt IA et ✨ Corriger : VRAM libérée avant chaque appel à Ollama (Chroma, SDXL, face swap, détourage, autres modèles d'Ollama), affiché (version 2026.12.13-6) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 
