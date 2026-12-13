@@ -345,7 +345,9 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # Modèles livrés avec Emaki (versionnés) : à copier dans DATA_DIR puis modifier. Générés depuis le code par
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
-DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json")
+DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json")
+RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
+RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
 SYSTEM_BASE, _PRESETS_TEXT = SYSTEM_PROMPT.split("\nSTYLE PRESETS\n", 1)
 SYSTEM_BASE = SYSTEM_BASE.rstrip()
@@ -410,6 +412,12 @@ HELP = {
     "options.json": ["Réglages d'Ollama pour l'écriture du prompt (température, top_k, num_ctx, num_predict…).",
                      "La température de l'onglet (Créativité) remplace celle-ci. Supprimer ce fichier : retour aux "
                      "valeurs du code."],
+    "brut.json": ["Mode brut (case « Mode brut » de l'onglet) : seul fichier lu dans ce mode, les autres sont ignorés.",
+                  "« system_prompt » : consigne envoyée au modèle (par défaut, la consigne Chroma tirée du code).",
+                  "« options » : réglages d'Ollama ; vide = réglages du modèle, comme dans Ollama (num_ctx est réglé "
+                  "par Emaki si absent).",
+                  "« default_request » : demande envoyée si le champ Demande est vide (photo seule).",
+                  "Supprimer ce fichier : retour aux valeurs du code."],
     "cadrage.json": ["Mesure du cadrage de la photo de référence avant le prompt. « enabled » : false pour la couper.",
                      "« question » : question posée au modèle ; « bottom_cuts » : où le bord bas coupe le corps "
                      "(clé -> plan en anglais « shot », phrase « cut », libellé français « fr ») ; "
@@ -431,6 +439,8 @@ def default_files() -> dict:
                          "bottom_cuts": {key: {"shot": shot, "cut": cut, "fr": FRAMING_FR.get(key, key)}
                                          for key, (cut, shot) in BOTTOM_CUTS.items()},
                          "space_above_head": dict(TOP_SPACE)},
+        "brut.json": {"_aide": HELP["brut.json"], "system_prompt": _lines(chroma_only_system()), "options": {},
+                      "default_request": RAW_DEFAULT_REQUEST},
     }
 
 
@@ -464,6 +474,19 @@ def _apply(name, content, data):
         if not isinstance(options, dict) or not all(isinstance(v, (int, float, bool)) for v in options.values()):
             raise ValueError("« options » doit associer des noms à des nombres")
         data["options"].update(options)
+    elif name == "brut.json":
+        if "system_prompt" in content:
+            text = _text(content["system_prompt"], "system_prompt").strip()
+            if not text:
+                raise ValueError("« system_prompt » est vide")
+            data["raw_system"] = text
+        if "options" in content:
+            options = content["options"]
+            if not isinstance(options, dict) or not all(isinstance(v, (int, float, bool)) for v in options.values()):
+                raise ValueError("« options » doit associer des noms à des nombres")
+            data["raw_options"] = dict(options)
+        if "default_request" in content:
+            data["raw_request"] = _text(content["default_request"], "default_request").strip() or RAW_DEFAULT_REQUEST
     elif name == "cadrage.json":
         if "enabled" in content:
             data["framing_enabled"] = bool(content["enabled"])
@@ -491,7 +514,8 @@ def load_data(folder=None) -> dict:
                 styles={label: (key, STYLE_PRESETS.get(key, "") if key else "") for label, key in STYLES.items()},
                 options=dict(OPTIONS), framing_enabled=True, framing_question=FRAMING_QUESTION,
                 bottom_cuts={k: (cut, shot, FRAMING_FR.get(k, k)) for k, (cut, shot) in BOTTOM_CUTS.items()},
-                top_space=dict(TOP_SPACE), used=[], warnings=[], folder=str(folder))
+                top_space=dict(TOP_SPACE), raw_system=chroma_only_system(), raw_options={},
+                raw_request=RAW_DEFAULT_REQUEST, used=[], warnings=[], folder=str(folder))
     for name in DATA_FILES:
         path = folder / name
         if not path.is_file():
@@ -599,13 +623,14 @@ class Job:
             self.options["num_predict"] = max(int(self.options.get("num_predict", 0)), 8000)
             self.options["num_ctx"] = max(int(self.options.get("num_ctx", 0)), 12288)
         self.thinking = ""   # texte de réflexion reçu (affiché, pas utilisé dans le prompt)
-        # Mode brut : comme Ollama directement, avec seulement la consigne Chroma (chroma_only_system) : ni
-        # system.json, ni styles, ni anatomie détaillée, ni cadrage, ni réglages d'Emaki ; la demande part telle
-        # quelle avec l'image, le modèle garde ses réglages par défaut. Seuls le contexte (image + réflexion) et la
-        # libération de la VRAM restent gérés.
+        # Mode brut : comme Ollama directement, avec seulement la consigne Chroma (chroma_only_system, ou
+        # brut.json s'il existe) : ni system.json, ni styles, ni anatomie détaillée, ni cadrage, ni réglages
+        # d'Emaki (sauf ceux de brut.json) ; la demande part telle quelle avec l'image. Seuls le contexte (image +
+        # réflexion) et la libération de la VRAM restent gérés.
         self.raw = bool(raw)
-        if self.raw:
+        if self.raw:   # réglages du modèle (comme Ollama) + ceux de brut.json ; contexte assez grand pour l'image
             self.options = {"num_ctx": 12288 if self.think else 8192}
+            self.options.update(self.data.get("raw_options") or {})
         self.keep_alive = "10m" if keep_loaded else 0
         self.cancelled = threading.Event()
         self.photo_format = None
@@ -629,11 +654,13 @@ class Job:
         images, size = self._photo()
         self.photo_format = format_for_size(*size) if size else None   # cadrage imposé par la photo
         if self.raw:   # demande telle quelle ; seule la consigne Chroma du code est gardée
-            message = {"role": "user", "content": (self.request or "").strip() or "Describe this image in detail."}
+            message = {"role": "user", "content": (self.request or "").strip()
+                       or self.data.get("raw_request") or RAW_DEFAULT_REQUEST}
             if images:
                 message["images"] = images
             payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
-                       "messages": [{"role": "system", "content": chroma_only_system()}, message]}
+                       "messages": [{"role": "system",
+                                     "content": self.data.get("raw_system") or chroma_only_system()}, message]}
             if with_think:
                 payload["think"] = self.think
             return payload

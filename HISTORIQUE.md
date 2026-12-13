@@ -48,6 +48,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-12 | — | Modèles des consignes de Prompt IA livrés dans templates\prompt_ia (générés depuis le code, test de cohérence) (version 2026.12.12-10) |
 | 2026-12-13 | — | Prompt IA : case « Réflexion » (thinking, cochée par défaut), réflexion affichée en direct au-dessus de la réponse (version 2026.12.13) |
 | 2026-12-13 | — | Prompt IA : « Mode brut » comme Ollama (demande telle quelle, consigne Chroma seule, ni fichiers ni réglages d'Emaki) (version 2026.12.13-2) |
+| 2026-12-13 | — | Prompt IA : brut.json, consigne, réglages et demande par défaut du mode brut, modifiables (modèle livré dans templates) (version 2026.12.13-3) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

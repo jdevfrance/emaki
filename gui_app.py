@@ -6440,9 +6440,10 @@ class PromptIATab(ttk.Frame):
                              "consigne Chroma (phrases et non mots-clés, médium en premier, indices de réalisme, "
                              "longueur, sujets adultes). Ni system.json, ni styles, ni anatomie détaillée, ni "
                              "cadrage, ni phrase studio, ni réglages d'Emaki (température, options.json) : le modèle "
-                             "garde les siens. Écrivez la demande comme dans Ollama (« décris cette image »). La "
-                             "réponse va dans le champ Prompt ; le format suit la photo. La case Réflexion "
-                             "s'applique.")
+                             "garde les siens. Seul brut.json (dossier des consignes) est lu : consigne, réglages et "
+                             "demande par défaut de ce mode. Écrivez la demande comme dans Ollama (« décris cette "
+                             "image »). La réponse va dans le champ Prompt ; le format suit la photo. La case "
+                             "Réflexion s'applique.")
         self.think_var = tk.BooleanVar(value=True)
         think = ttk.Checkbutton(body, variable=self.think_var, text="Réflexion (thinking) : plus lent, meilleur")
         think.pack(anchor="w", pady=(6, 0))
@@ -6554,14 +6555,19 @@ class PromptIATab(ttk.Frame):
         self._refresh_styles()
 
     def _show_data_status(self, data):
-        if getattr(self, "raw_var", None) is not None and self.raw_var.get():
-            self.data_status.configure(text="Mode brut : consigne Chroma seule, fichiers et réglages ignorés",
-                                       foreground=WARNING)
-            return
-        if data.get("warnings"):
-            text, color = "Consignes : " + " ; ".join(data["warnings"]), WARNING
-        elif data.get("used"):
-            text, color = "Consignes personnalisées : " + ", ".join(data["used"]), SUCCESS
+        raw_file = getattr(prompt_ia, "RAW_FILE", "brut.json")
+        raw = getattr(self, "raw_var", None) is not None and self.raw_var.get()
+        # seuls les fichiers du mode en cours : brut.json en mode brut, les autres sinon
+        mine = lambda name: (name == raw_file) == raw   # noqa: E731
+        warnings = [w for w in data.get("warnings", []) if mine(w.split(" ", 1)[0])]
+        used = [name for name in data.get("used", []) if mine(name)]
+        if warnings:
+            text, color = ("Mode brut : " if raw else "Consignes : ") + " ; ".join(warnings), WARNING
+        elif raw:
+            text, color = ("Mode brut : consigne Chroma " + ("personnalisée (brut.json)" if used else "par défaut")
+                           + ", autres fichiers ignorés"), (SUCCESS if used else WARNING)
+        elif used:
+            text, color = "Consignes personnalisées : " + ", ".join(used), SUCCESS
         else:
             text, color = "Consignes par défaut", MUTED
         self.data_status.configure(text=text, foreground=color)
@@ -6574,7 +6580,8 @@ class PromptIATab(ttk.Frame):
                     "Consignes de Prompt IA",
                     f"Le dossier des consignes est vide :\n{folder}\n\nEmaki utilise donc les valeurs par défaut.\n\n"
                     "Créer les fichiers avec ces valeurs, pour les modifier ?\n(system.json, styles.json, "
-                    "options.json, cadrage.json ; supprimez un fichier pour revenir aux valeurs par défaut)",
+                    "options.json, cadrage.json, et brut.json pour le mode brut ; supprimez un fichier pour revenir "
+                    "aux valeurs par défaut)",
                     parent=self.winfo_toplevel()):
                 if not prompt_ia.templates_up_to_date():   # copie des modèles livrés (templates\\prompt_ia)
                     for src in prompt_ia.TEMPLATES_DIR.glob("*.json"):

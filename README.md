@@ -77,7 +77,8 @@ Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la 
    premier, indices de réalisme, longueur, sujets adultes). Ni system.json, ni styles, ni anatomie détaillée, ni
    cadrage, ni réglages d'Emaki (température, options.json) : le modèle garde les siens. Écrivez la demande comme
    dans Ollama (« décris cette image ») ; la réponse va dans le champ Prompt. Style, studio et température sont
-   alors grisés.
+   alors grisés. Seul `brut.json` (dossier des consignes) est lu dans ce mode : sa consigne, ses réglages (vides par
+   défaut : ceux du modèle) et la demande envoyée quand le champ est vide.
 4. **✍ Écrire le prompt** : la réponse s'affiche en direct (bouton **■ Arrêter**), puis le prompt, le négatif et
    le format sont rangés à droite, modifiables, et gardés dans l'historique.
 5. **Envoyer vers ②** (ou **Envoyer et générer**) : prompt, négatif, format, et si coché les steps et le CFG
@@ -91,7 +92,8 @@ alors déchargé avant l'envoi vers ②. La réflexion de Gemma 4 est désactiv�
 Consignes modifiables : **📁 Consignes…** (carte « Modèle Ollama ») ouvre `%USERPROFILE%\emaki.data\prompt_ia`.
 S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fichiers modèles : `system.json`
 (consigne principale, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
-ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper). Un
+ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper), `brut.json`
+(mode brut seulement). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
 par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\` (versionnés) : copiez ce dossier dans
