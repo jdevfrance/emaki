@@ -148,11 +148,14 @@ ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAM
   `torch.compile` / Triton (≈ 6,9 s → 1,0 s par passe de 40 blocs sur RTX 4070). Sans Triton, le même code
   tourne non compilé, avec un résultat identique.
 - **SageAttention** quand elle est disponible.
-- **Calcul FP8 natif** (⑤, RTX 40 et plus récentes) : les grosses Linear des blocs Wan multiplient directement
-  en FP8 sur les tensor cores (`torch._scaled_mm`, activations quantifiées avec une échelle par ligne) au lieu
-  de déquantifier les poids en BF16 ; écart de calcul de 1 à 3 % par couche. Essai automatique au début de chaque
+- **Calcul FP8 natif** (②, ④ avec Chroma, ⑤ ; RTX 40 et plus récentes) : les grosses Linear des blocs
+  multiplient directement en FP8 sur les tensor cores (`torch._scaled_mm`, activations quantifiées avec une
+  échelle par ligne) au lieu de multiplier en BF16. Wan : poids déjà en FP8. Chroma : poids GGUF (Q8…) ou
+  safetensors BF16 déquantifiés comme avant, puis convertis en FP8 ligne par ligne à la volée. Écart de calcul
+  de 1 à 3 % par couche (l'image ou la vidéo change un peu à seed égal). Essai automatique au début de chaque
   génération (repli BF16 si la carte ne le permet pas ou si l'écart est trop grand), case « Calcul FP8 natif »
-  pour comparer à seed égal. Mesure sur sa carte : `.venv\Scripts\python.exe wan_aio.py --bench-fp8`.
+  pour comparer. Mesure sur sa carte : `.venv\Scripts\python.exe wan_aio.py --bench-fp8` (Wan) ou
+  `--bench-fp8 chroma`.
 - **Samplers et schedulers repris de ComfyUI** (`samplers.py`) : euler, euler_ancestral, heun, ipndm,
   dpmpp_2m, dpmpp_sde, uni_pc, uni_pc_bh2 ; beta, simple, normal, sgm_uniform, karras, exponential.
 - **Son → Vidéo en 8 Go** : les Linear fp8 des 40 blocs et des 12 injecteurs audio voyagent ensemble vers le GPU

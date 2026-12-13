@@ -2843,14 +2843,26 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                               "métadonnées), décoche « Aléatoire » et le copie dans le presse-papiers. Avec le même "
                               "prompt et les mêmes réglages, on retrouve la même image.")
         sage_ok = sage_available()
-        sage = ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
+        speed = ttk.Frame(body, style="Inner.TFrame")
+        speed.grid(row=12, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        sage = ttk.Checkbutton(speed, variable=self.sage_var, state="normal" if sage_ok else "disabled",
                                text="SageAttention : attention plus rapide" if sage_ok
                                else "SageAttention : paquet non installé")
-        sage.grid(row=12, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        sage.pack(anchor="w")
+        self.fp8_var = tk.BooleanVar(value=True)
+        fp8 = ttk.Checkbutton(speed, variable=self.fp8_var, text="Calcul FP8 natif (RTX 40 et +) : steps plus rapides")
+        fp8.pack(anchor="w", pady=(6, 0))
+        Tooltip(fp8, lambda: "Les grosses couches des blocs Chroma calculent en FP8 sur les tensor cores (environ deux "
+                             "fois plus de débit) : le poids (GGUF Q8, safetensors…) est converti en FP8 à la volée, "
+                             "ligne par ligne, au lieu de multiplier en BF16. Steps plus courts, écart de calcul de "
+                             "1 à 3 % par couche : l'image change un peu à seed égal. Essai automatique au début de "
+                             "chaque génération, retour au BF16 sur une carte qui ne le permet pas (journal). Pour "
+                             "comparer : même seed, case cochée puis décochée. Mesure sur votre carte : "
+                             "python wan_aio.py --bench-fp8 chroma")
         apg = ttk.Checkbutton(body, variable=self.apg_var,
                               text="Anti-saturation (APG) : couleurs et contraste naturels avec CFG > 1")
         apg.grid(row=13, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        self.chroma_widgets += [apg] + ([sage] if sage_ok else [])
+        self.chroma_widgets += [apg, fp8] + ([sage] if sage_ok else [])
         ttk.Button(body, text="Réglages recommandés pour ce modèle", command=self._apply_recommended).grid(
             row=14, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         ttk.Button(body, text="✨ Rendu naturel", command=self._apply_natural).grid(
@@ -3352,6 +3364,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             scheduler=self.scheduler_var.get(),
             sampler=self.sampler_var.get(),
             sage_attention=bool(self.sage_var.get()),
+            fp8_matmul=bool(self.fp8_var.get()),
             apg=bool(self.apg_var.get()),
             preview=self.preview_var.get() != PREVIEW_MODES[0],
             preview_full=self.preview_var.get() == PREVIEW_MODES[2],
@@ -3538,7 +3551,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                 "steps": self.steps_var, "cfg": self.cfg_var, "shift": self.shift_var,
                 "scheduler": self.scheduler_var, "sampler": self.sampler_var, "seed": self.seed_var,
                 "random_seed": self.random_seed,
-                "sage_attention": self.sage_var, "apg": self.apg_var, "send_prompt": self.send_prompt_var,
+                "sage_attention": self.sage_var, "fp8_matmul": self.fp8_var, "apg": self.apg_var,
+                "send_prompt": self.send_prompt_var,
                 "preview": self.preview_var, "analyze_prompt": self.analyze_var, "influence": self.influence_var,
                 "private_png": self.private_var,
                 "transformer": self.transformer, "text_encoder": self.text_encoder, "vae": self.vae,
