@@ -116,6 +116,10 @@ class T2ISettings:
     # Hors du masque, l'image de départ est conservée telle quelle ; `feather` = fondu des bords en pixels.
     mask: str | None = None
     feather: int = 16
+    # Force variable par pixel (« differential diffusion ») : carte en niveaux de gris, valeur = force du pixel
+    # (255 = 1,0), dans la zone du masque. `denoise` est alors la force la plus haute de la carte. Sert au collage
+    # d'une portion d'une autre photo : cœur de la partie collée peu redessiné, bords et ombres raccordés.
+    strength_map: str | None = None
     preview: bool = False  # aperçu de l'image à chaque step (événement status type="preview")
     preview_full: bool = False  # aperçu net : décodage VAE complet de chaque step (au lieu de l'aperçu approché)
     # Carte d'influence des mots : part de l'attention que chaque zone de l'image porte à chaque token du prompt,
@@ -547,6 +551,24 @@ def load_mask(path, width, height, feather):
     return mask
 
 
+FREE_RAMP = 0.04   # force variable : un pixel passe de « image d'origine » à « libre » sur cet écart de sigma
+
+
+def load_strength(path, width, height):
+    """Carte de force (force variable), recadrée comme l'image de départ, sans fondu : PIL « L »."""
+    strength = ImageOps.exif_transpose(Image.open(path)).convert("L")
+    return ImageOps.fit(strength, (width, height), Image.Resampling.BILINEAR)
+
+
+def free_mask(strength, sigma, ramp=FREE_RAMP):
+    """Force variable : part « libre » de chaque pixel à ce sigma. Un pixel de force f reste l'image d'origine
+    bruitée tant que sigma > f + ramp, puis il est redessiné comme en image → image de force f (même point de
+    départ : f · bruit + (1 − f) · image). Marche sur un tenseur torch ou un tableau numpy."""
+    x = (strength - float(sigma)) / ramp + 1.0
+    x = x.clamp(0.0, 1.0) if hasattr(x, "clamp") else x.clip(0.0, 1.0)
+    return x * (strength > 0.5 / 255)   # force nulle : jamais redessiné, même aux tout derniers steps
+
+
 def pack_mask(pipe, mask, width, height, channels, device):
     """Masque -> même forme que les latents empaquetés (1, jetons, canaux × 4), valeurs 0 à 1."""
     small = mask.resize((width // pipe.vae_scale_factor, height // pipe.vae_scale_factor), Image.Resampling.BILINEAR)
@@ -749,12 +771,22 @@ def _generate(s, log, progress, status, cancel):
                     noise = latents.float()
                     log(f"Retouche par zone : {float(m.mean()) * 100:.0f} % de l'image redessinée, fondu "
                         f"{s.feather} px")
+                    strength = None
+                    if s.strength_map:
+                        # force variable : chaque pixel est libéré quand sigma descend à sa force (dans la zone)
+                        strength = pack_mask(pipe, load_strength(s.strength_map, width, height), width, height,
+                                             x0.shape[-1] // 4, device) * m
+                        inside = strength[m > 0.5]
+                        if inside.numel():
+                            log(f"Force variable : de {float(inside.min()):.2f} à {float(inside.max()):.2f} dans "
+                                "la zone (cœur peu redessiné, bords et ombres raccordés)")
                     full_model = model
 
                     def model(x, sigma):
                         known = float(sigma) * noise + (1 - float(sigma)) * x0
-                        pred = full_model(m * x + (1 - m) * known, sigma)
-                        return m * pred + (1 - m) * x0
+                        mm = m if strength is None else free_mask(strength, sigma)
+                        pred = full_model(mm * x + (1 - mm) * known, sigma)
+                        return mm * pred + (1 - mm) * x0
             latest = {}
             if s.preview:  # garde la dernière prédiction de l'image finale pour l'aperçu de fin de step
                 predict = model
@@ -831,6 +863,8 @@ def _generate(s, log, progress, status, cancel):
         fields += [("init_image", Path(s.init_image).name), ("denoise", s.denoise),
                    ("colorize", "oui" if s.colorize and not inpaint else "non"),
                    ("mask", f"oui, fondu {s.feather} px" if inpaint else "non")]
+        if inpaint and s.strength_map:
+            fields.append(("strength", "variable (carte de force)"))
     image.save(output, pnginfo=png_info(fields, s.private))
     stage("save", "done")
     progress(1.0, "Terminé")

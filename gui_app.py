@@ -3623,6 +3623,8 @@ class I2ITab(T2ITab):
         self.mask_path = None
         self.mask_feather = 16
         self.mask_is_background = False   # masque issu du détourage : il couvre le fond, le sujet est hors masque
+        self.strength_zones = None   # collage : zones de la force variable (RGB réduit : cœur, bords, ombres)
+        self.zones_path = None
         self.result_jobs = {}              # résultat -> départ, masque, fondu, force (export pleine résolution)
         self._pending_job = None
         self._view_before = None           # ce qui était affiché avant la génération (rétabli si annulée)
@@ -3692,8 +3694,12 @@ class I2ITab(T2ITab):
                                                                                   pady=(0, 3))
         self.denoise_label = ttk.Label(body, text="", style="Muted.TLabel")
         self.denoise_label.grid(row=2, column=3, sticky="e", pady=(0, 3))
-        scale = ttk.Scale(body, from_=0.3, to=1.0, variable=self.denoise_var, command=lambda v: self._on_denoise())
-        scale.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(0, 4))
+        force_box = ttk.Frame(body, style="Inner.TFrame")
+        force_box.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(0, 4))
+        scale = self.denoise_scale = ttk.Scale(force_box, from_=0.3, to=1.0, variable=self.denoise_var,
+                                               command=lambda v: self._on_denoise())
+        scale.pack(fill="x")
+        self._build_variable_force(force_box)
         Tooltip(scale, lambda: "Part de bruit ajoutée à l'image avant que Chroma la redessine.\n\n"
                                "0,35-0,45 : affinage d'une image de ② (ex. Flash → HD) : peau, lumière et grain "
                                "refaits, composition et pose gardées.\n"
@@ -3703,6 +3709,71 @@ class I2ITab(T2ITab):
                                "0,94 : même chose sans colorisation (sinon la photo reste en noir et blanc).\n"
                                "0,97 et plus : le visage commence à changer.")
         self._update_denoise_label()
+
+    def _build_variable_force(self, box):
+        """Force variable après un collage (« ⧉ Portion d'une autre photo ») : cœur, bords, ombres. Caché sinon."""
+        self.variable_var = tk.BooleanVar(value=True)
+        self.core_var, self.edge_var, self.shadow_var = (tk.DoubleVar(value=v) for v in (
+            paste_editor.DEFAULT_STRENGTHS["core"], paste_editor.DEFAULT_STRENGTHS["edge"],
+            paste_editor.DEFAULT_STRENGTHS["shadow"]))
+        self.variable_box = frame = ttk.Frame(box, style="Inner.TFrame")
+        check = ttk.Checkbutton(frame, variable=self.variable_var, command=self._on_variable_force,
+                                text="Force variable (collage)")
+        check.pack(anchor="w", pady=(6, 4))
+        Tooltip(check, lambda: "Au lieu d'une seule force pour toute la zone (effet « copier-coller ») :\n"
+                               "• Cœur : intérieur de la partie collée, peu redessiné (forme et détails gardés).\n"
+                               "• Bords : contour (des deux côtés) et reste de la portion remplacée, fortement "
+                               "redessinés : raccord, lumière et couleurs de la photo.\n"
+                               "• Ombres : anneau autour, modérément redessiné : ombres de contact, lumière "
+                               "renvoyée. 0 : décor autour intact.\n"
+                               "Le masque modifié au pinceau ensuite revient à une force unique.")
+        row = ttk.Frame(frame, style="Inner.TFrame")
+        row.pack(fill="x")
+        self.variable_spins = []
+        for label, var, low, high, tip in (
+                ("Cœur", self.core_var, 0.15, 0.9, "0,3 : forme et détails gardés ; 0,45 : peau et lumière refaites"),
+                ("Bords", self.edge_var, 0.4, 1.0, "0,7-0,85 : raccord naturel ; 1,0 : contour entièrement redessiné"),
+                ("Ombres", self.shadow_var, 0.0, 0.9, "0,4-0,6 : ombres de contact ; 0 : décor autour intact")):
+            ttk.Label(row, text=label, style="Muted.TLabel").pack(side="left", padx=(0, 4))
+            spin = ttk.Spinbox(row, from_=low, to=high, increment=0.05, width=5, textvariable=var,
+                               command=self._on_variable_force)
+            spin.bind("<KeyRelease>", lambda e: self._on_variable_force(), add="+")
+            spin.pack(side="left", padx=(0, 10))
+            Tooltip(spin, lambda t=tip: t)
+            self.variable_spins.append(spin)
+
+    def _variable_values(self):
+        """(cœur, bords, ombres) bornés ; None si un champ est illisible (saisie en cours)."""
+        try:
+            core, edge, shadow = (float(v.get()) for v in (self.core_var, self.edge_var, self.shadow_var))
+        except (tk.TclError, ValueError):
+            return None
+        return (min(max(core, 0.05), 1.0), min(max(edge, 0.05), 1.0), min(max(shadow, 0.0), 1.0))
+
+    def _variable_active(self):
+        return self.strength_zones is not None and bool(self.variable_var.get())
+
+    def _on_variable_force(self):
+        """Force variable : le curseur montre la force la plus haute (départ du planning), grisé."""
+        active = self._variable_active()
+        self.denoise_scale.state(["disabled"] if active else ["!disabled"])
+        values = self._variable_values()
+        if active and values:
+            self.denoise_var.set(round(max(values), 2))
+            self._on_denoise()
+        self._update_denoise_label()
+
+    def _set_strength_zones(self, zones, save=True):
+        """Zones du collage (None : force unique). Enregistrées à côté du masque, pour les retrouver."""
+        self.strength_zones, self.zones_path = zones, None
+        if zones is not None:
+            if save and self.mask_path:
+                self.zones_path = str(Path(self.mask_path).with_name(Path(self.mask_path).stem + "_zones.png"))
+                zones.save(self.zones_path)
+            self.variable_box.pack(fill="x")
+        else:
+            self.variable_box.pack_forget()
+        self._on_variable_force()
 
     def _build_models(self, left, gap):
         """Transformer : celui de l'onglet ② par défaut, ou un autre choisi ici. Encodeur de texte, VAE, configs
@@ -4181,18 +4252,26 @@ class I2ITab(T2ITab):
                          self._paste_done)
 
     def _paste_done(self, result):
-        path, seam = result
+        path, seam, zones = (tuple(result) + (None,))[:3]
         if not self.load_source(path):
             return
         self._set_mask(seam, 20)
         self.mask_is_background = False
-        self.denoise_var.set(0.42)   # harmonisation : lumière, peau et couture refaites, forme gardée
+        self.denoise_var.set(0.42)   # force unique (sans zones) : lumière, peau et couture refaites, forme gardée
         self._on_denoise()
+        self._set_strength_zones(zones)
         self._update_mask_info()
-        messagebox.showinfo("Collage", "Montage prêt : il est maintenant l'image de départ, la jonction est masquée "
-                                       "et la force réglée à 0,42.\n\nDécrivez la zone dans le prompt (peau, "
-                                       "lumière de la photo), puis « Transformer l'image ». Force 0,35 : forme "
-                                       "gardée ; 0,5 : raccord plus naturel.")
+        if zones is not None:
+            text = ("Montage prêt : il est maintenant l'image de départ, la zone est masquée, avec une force "
+                    "variable : cœur de la partie collée peu redessiné, bords et ombres autour raccordés.\n\n"
+                    "Décrivez dans le prompt la scène telle qu'elle doit être (la partie collée dans la lumière "
+                    "de la photo), puis « Transformer l'image ». Encore « collé » : montez Bords ou Cœur ; "
+                    "partie trop changée : baissez Cœur.")
+        else:
+            text = ("Montage prêt : il est maintenant l'image de départ, la jonction est masquée et la force "
+                    "réglée à 0,42.\n\nDécrivez la zone dans le prompt (peau, lumière de la photo), puis "
+                    "« Transformer l'image ». Force 0,35 : forme gardée ; 0,5 : raccord plus naturel.")
+        messagebox.showinfo("Collage", text)
 
     # --- partir d'une référence ---
     def _from_reference(self):
@@ -4284,7 +4363,8 @@ class I2ITab(T2ITab):
         if self.mask_image is None:
             return
         covered = np.asarray(self.mask_image.resize((256, 256))).mean() / 255 * 100
-        what = "fond à remplacer" if self.mask_is_background else "zone redessinée"
+        what = ("fond à remplacer" if self.mask_is_background else
+                "collage, force variable" if self._variable_active() else "zone redessinée")
         self.mask_info.configure(text=f"Masque actif : {covered:.0f} % de l'image ({what}), fondu "
                                       f"{self.mask_feather} px", foreground=ACCENT)
 
@@ -4323,6 +4403,10 @@ class I2ITab(T2ITab):
     # ------------------------------------------------------------- actions
     def _update_denoise_label(self):
         value = float(self.denoise_var.get())
+        values = self._variable_values() if self._variable_active() else None
+        if values:
+            self.denoise_label.configure(text="variable {:.2f} · {:.2f} · {:.2f}".format(*values).replace(".", ","))
+            return
         if self._is_sdxl():
             hint = ("affinage (conseillé)" if value <= 0.4 else "visage et détails modifiés" if value < 0.7
                     else "image largement redessinée" if value < 0.95 else "image de départ IGNORÉE")
@@ -4423,6 +4507,8 @@ class I2ITab(T2ITab):
             self._clear_mask()
             return
         first = self.mask_image is None
+        if getattr(self, "strength_zones", None) is not None:   # masque changé : force unique
+            self._set_strength_zones(None)
         self.mask_image, self.mask_feather = mask, int(feather)
         if save:  # enregistré à côté des images, pour la génération et pour le retrouver au prochain lancement
             folder = Path(self.output_dir.get().strip() or IMAGES_DIR) / "masques"
@@ -4437,6 +4523,8 @@ class I2ITab(T2ITab):
         self._update_denoise_label()
 
     def _clear_mask(self, update=True):
+        if getattr(self, "strength_zones", None) is not None:
+            self._set_strength_zones(None)
         self.mask_image = self.mask_path = None
         self.mask_is_background = False
         if hasattr(self, "mask_info"):
@@ -4534,11 +4622,20 @@ class I2ITab(T2ITab):
         # vue avant la génération : l'image de départ (rien généré, ou « Voir l'original ») ou un résultat
         self._view_before = ("source" if self.base_image is None or self.compare_var.get() or not self.last_image
                              else "result")
+        denoise = round(float(self.denoise_var.get()), 2)
+        strength_map = None
+        if mask and self._variable_active():   # collage : carte de force (cœur, bords, ombres)
+            values = self._variable_values()
+            if values is None:
+                raise ValueError("Force variable : valeurs de Cœur, Bords et Ombres invalides.")
+            denoise = round(max(values), 2)
+            strength_map = str(Path(mask).with_name(Path(mask).stem + "_force.png"))
+            paste_editor.strength_map(self.strength_zones, *values).save(strength_map)
         self._pending_job = dict(source=self.source_path, mask=self.mask_image if mask else None,
-                                 feather=self.mask_feather, denoise=round(float(self.denoise_var.get()), 2))
-        return dict(init_image=self.source_path, denoise=round(float(self.denoise_var.get()), 2),
+                                 feather=self.mask_feather, denoise=denoise)
+        return dict(init_image=self.source_path, denoise=denoise,
                     width=width, height=height, colorize=bool(self.colorize_var.get()) and not mask,
-                    mask=mask, feather=self.mask_feather)
+                    mask=mask, feather=self.mask_feather, strength_map=strength_map)
 
     # --------------------------------------------------------- persistance
     def _vars(self):
@@ -4546,7 +4643,8 @@ class I2ITab(T2ITab):
         for key in ("format", "width", "height", "text_encoder", "vae", "base_dir", "output_dir"):
             variables.pop(key)  # pas de format ici ; encodeur, VAE et dossiers enregistrés par l'onglet ②
         variables.update(size=self.size_var, denoise=self.denoise_var, same_model=self.same_model,
-                         colorize=self.colorize_var, seg_model=self.seg_model_var)
+                         colorize=self.colorize_var, seg_model=self.seg_model_var, variable=self.variable_var,
+                         force_core=self.core_var, force_edge=self.edge_var, force_shadow=self.shadow_var)
         return variables
 
     def get_state(self):
@@ -4555,6 +4653,7 @@ class I2ITab(T2ITab):
         state["mask"] = self.mask_path if self.mask_image is not None else None
         state["mask_feather"] = self.mask_feather
         state["mask_is_background"] = self.mask_is_background
+        state["zones"] = self.zones_path if self.strength_zones is not None else None
         state["strength"] = "bruit-exact"  # sens de « denoise » depuis la correction du calcul de la force
         return state
 
@@ -4575,6 +4674,10 @@ class I2ITab(T2ITab):
                     self._set_mask(Image.open(state["mask"]).convert("L"), state.get("mask_feather", 16), save=False)
                     self.mask_path = state["mask"]
                     self.mask_is_background = bool(state.get("mask_is_background"))
+                    if state.get("zones") and Path(state["zones"]).is_file():   # collage : force variable
+                        with Image.open(state["zones"]) as zones:
+                            self._set_strength_zones(zones.convert("RGB"), save=False)
+                        self.zones_path = state["zones"]
                     self._update_mask_info()
                 except OSError:
                     pass

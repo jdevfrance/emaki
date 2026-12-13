@@ -259,9 +259,17 @@ titre et sur l'écran de démarrage ; elle est définie dans `version.py`.
      - **Rapprocher les couleurs** (à décocher pour un vêtement : sinon il prend la teinte de ce qu'il couvre) ;
      - **Garder la forme** : même calage, sans déformation du contour ni découpe sur la portion peinte
        (vêtements : coupe et plis gardés).
-  5. Montage en pleine résolution, qui devient l'image de départ ; jonction masquée, force 0,42. Chroma
-     harmonise peau, lumière et couture (0,35 : forme gardée ; 0,5 : raccord plus naturel). Pour une couture
-     encore visible : « Repartir du dernier résultat », masque sur la seule bande de jonction, force 0,7-0,8.
+  5. Montage en pleine résolution, qui devient l'image de départ, zone masquée avec une **force variable**
+     (au lieu d'une seule force, qui laissait l'effet « copier-coller ») :
+     - **Cœur** (0,35) : intérieur de la partie collée, peu redessiné : forme et détails gardés ;
+     - **Bords** (0,8) : contour, des deux côtés, et reste de la portion remplacée, fortement redessinés :
+       raccord, lumière et couleurs de la photo ;
+     - **Ombres** (0,5) : anneau autour, modérément redessiné : ombres de contact, lumière renvoyée (0 : décor
+       autour intact).
+     Chaque pixel reste l'image d'origine tant que le bruit est au-dessus de sa force, puis il est redessiné
+     (« differential diffusion ») ; la force la plus haute fixe le départ du planning (curseur grisé). Encore
+     « collé » : monter Bords ou Cœur ; partie trop changée : baisser Cœur. Décocher « Force variable » : force
+     unique (0,42 conseillé). Le masque retouché au pinceau ensuite revient à une force unique.
   Chroma ne corrige pas un angle de vue différent (face / trois-quarts) sans réinventer la portion : choisir
   des photos prises sous le même angle. Rien de peint sur la destination : placement libre de la partie.
 - **🧍 Partir d'une référence** : créer un nouveau personnage en gardant de la photo de référence ce que l'on

@@ -7,8 +7,12 @@ automatique, voir portion_fit.py, puis build_fitted_montage), ou placer libremen
 2. PasteEditor : on la place sur la cible (glisser, molette = taille, Maj+molette ou clic droit = rotation,
    M = miroir, flèches = ajustement fin), avec un réglage d'opacité pour aligner sur la partie remplacée.
 3. build_montage : montage en pleine résolution (cible et source à leur vraie taille), couleurs de la partie
-   collée rapprochées de la zone qu'elle recouvre, et masque de jonction (partie collée + marge) prêt pour
-   l'harmonisation dans ④ (force 0,35-0,5 : lumière, peau et couture refaites, forme gardée).
+   collée rapprochées de la zone qu'elle recouvre, et masque de jonction (partie collée + marge + zone d'ombre)
+   prêt pour l'harmonisation dans ④.
+4. strength_zones / strength_map : force variable pour cette harmonisation. Le cœur de la partie collée est peu
+   redessiné (forme et détails gardés), ses bords et la marge le sont fortement (raccord, lumière ambiante), et un
+   anneau autour l'est modérément (ombres de contact, lumière renvoyée), au lieu d'une seule force pour toute la
+   zone qui laissait l'effet « copier-coller ».
 """
 
 from __future__ import annotations
@@ -216,13 +220,64 @@ def _crop_padded(image: Image.Image, box):
     return canvas
 
 
+# --- force variable (harmonisation du collage) -------------------------------------------------------------
+EDGE_RATIO = 0.02     # bande des bords, de chaque côté du contour (part du grand côté de l'image)
+SHADOW_RATIO = 0.05   # anneau d'ombre autour de la zone (part du grand côté)
+ZONES_SIZE = 1024     # zones calculées sur une copie réduite (rapide même pour une photo de 40 Mpx)
+DEFAULT_STRENGTHS = dict(core=0.35, edge=0.8, shadow=0.5)
+
+
+def _erode(mask: Image.Image, px: float) -> Image.Image:
+    """Masque binaire rétréci d'environ `px` pixels (élargissement de l'extérieur)."""
+    from PIL import ImageOps
+    return ImageOps.invert(dilate(ImageOps.invert(mask), px))
+
+
+def strength_zones(element: Image.Image, zone: Image.Image):
+    """Zones de la force variable, à partir de la partie collée (`element`, alpha « L ») et de la zone de jonction
+    (`zone`, « L », partie collée + marge, portion remplacée comprise). Renvoie (zone élargie de l'anneau d'ombre,
+    pleine résolution, « L » binaire : le nouveau masque ; zones réduites « RGB » : R = cœur, G = bords, B = ombres).
+    Pour une partie fine (bretelle, bras), la bande des bords est réduite pour garder un cœur."""
+    full = element.size
+    factor = max(1.0, max(full) / ZONES_SIZE)
+    small = (max(1, round(full[0] / factor)), max(1, round(full[1] / factor)))
+    elem = element.convert("L").resize(small, Image.Resampling.BILINEAR).point(lambda v: 255 if v > 64 else 0)
+    z = np.maximum(np.asarray(zone.convert("L").resize(small, Image.Resampling.BILINEAR)) > 127,
+                   np.asarray(elem) > 127)
+    zone_small = Image.fromarray(z.astype(np.uint8) * 255)
+    band = max(2.0, max(small) * EDGE_RATIO)
+    area = (np.asarray(elem) > 127).sum()
+    core = _erode(elem, band)
+    while area and (np.asarray(core) > 127).sum() < 0.4 * area and band > 2:   # partie fine : bande réduite
+        band = max(2.0, band / 2)
+        core = _erode(elem, band)
+    ext = dilate(zone_small, max(band + 2, max(small) * SHADOW_RATIO))
+    c, zz, e = (np.asarray(im) > 127 for im in (core, zone_small, ext))
+    edge = zz & ~c
+    shadow = e & ~zz
+    zones = Image.merge("RGB", [Image.fromarray(a.astype(np.uint8) * 255) for a in (c, edge, shadow)])
+    mask = ext.resize(full, Image.Resampling.BILINEAR).point(lambda v: 255 if v > 127 else 0)
+    return mask, zones
+
+
+def strength_map(zones: Image.Image, core=0.35, edge=0.8, shadow=0.5, size=None) -> Image.Image:
+    """Carte de force (« L », 255 = 1,0) : cœur, bords et ombres à leur force, transitions adoucies. À la taille
+    des zones, ou `size`."""
+    r, g, b = (np.asarray(ch, dtype=np.float32) / 255 for ch in zones.convert("RGB").split())
+    hard = core * r + edge * g + shadow * b   # zones disjointes
+    img = Image.fromarray(np.clip(hard * 255, 0, 255).astype(np.uint8))
+    img = img.filter(ImageFilter.GaussianBlur(max(1.0, max(zones.size) * 0.008)))
+    return img.resize(size, Image.Resampling.BILINEAR) if size and tuple(size) != zones.size else img
+
+
 def build_montage(target_path, source_path, source_mask, placement, out_dir, harmonize=True, margin_ratio=0.02,
                   light="relative"):
     """Montage pleine résolution.
 
     placement : dict(cx, cy, scale, angle, flip) en coordonnées de la copie de travail de la cible, la partie
     étant mesurée sur la copie de travail de la source. Renvoie (chemin du montage, masque de jonction « L » à la
-    taille du montage : blanc = partie collée + marge, la zone à harmoniser dans ④)."""
+    taille du montage : blanc = partie collée + marge + anneau d'ombre, la zone à harmoniser dans ④ ; zones de la
+    force variable, voir strength_zones)."""
     target = detourage.open_rgb(target_path)
     source = detourage.open_rgb(source_path)
     _, t_factor = detourage.working_copy(target)
@@ -240,11 +295,12 @@ def build_montage(target_path, source_path, source_mask, placement, out_dir, har
     alpha.paste(part.getchannel("A"), (round(cx - part.width / 2), round(cy - part.height / 2)))
     margin = max(3, round(max(target.size) * margin_ratio))
     seam = dilate(alpha.point(lambda v: 255 if v > 64 else 0), margin)
+    seam, zones = strength_zones(alpha, seam)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"montage_{time.strftime('%Y%m%d-%H%M%S')}.png"
     montage.save(out, compress_level=4)
-    return str(out), seam
+    return str(out), seam, zones
 
 
 def build_fitted_montage(target_path, source_path, src_mask, dst_mask, fit, placement, out_dir, harmonize=True,
@@ -254,7 +310,8 @@ def build_fitted_montage(target_path, source_path, src_mask, dst_mask, fit, plac
     src_mask / dst_mask : masques de travail (source / cible). placement : réglage fin de l'éditeur, relatif à la
     portion calée (cx, cy en travail cible, scale, angle, flip). light : « full » / « relative » / « none ».
     keep_shape : pas de déformation du contour ni de découpe sur la portion cible (vêtements : coupe et plis
-    gardés). Renvoie (chemin du montage, masque de jonction : portion cible ∪ portion collée, élargies)."""
+    gardés). Renvoie (chemin du montage, masque de jonction : portion cible ∪ portion collée, élargies, avec
+    l'anneau d'ombre ; zones de la force variable)."""
     import portion_fit
 
     target = detourage.open_rgb(target_path)
@@ -279,12 +336,14 @@ def build_fitted_montage(target_path, source_path, src_mask, dst_mask, fit, plac
     alpha.paste(part.getchannel("A"), (round(cx - part.width / 2), round(cy - part.height / 2)))
     zone = Image.fromarray(np.maximum(np.asarray(alpha) > 64, np.asarray(dst_full) > 127).astype(np.uint8) * 255)
     seam = dilate(zone, max(3, round(max(target.size) * margin_ratio)))
+    log("Zones de la force variable (cœur, bords, ombres)")
+    seam, zones = strength_zones(alpha, seam)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"montage_{time.strftime('%Y%m%d-%H%M%S')}.png"
     log("Enregistrement du montage")
     montage.save(out, compress_level=4)
-    return str(out), seam
+    return str(out), seam, zones
 
 
 def dilate(mask: Image.Image, px: float) -> Image.Image:
