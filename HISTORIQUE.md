@@ -56,6 +56,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Arrêt immédiat des appels à Ollama (même pendant le chargement du modèle), modèle déchargé après l'arrêt, ✕ ferme la fenêtre de correction (version 2026.12.13-8) |
 | 2026-12-13 | — | Fenêtre de correction : case « Réflexion (thinking) » (même réglage que l'onglet ✍) (version 2026.12.13-9) |
 | 2026-12-13 | — | ④ collage d'une autre photo : force variable par pixel (cœur gardé, bords et ombres raccordés) au lieu d'une force unique (version 2026.12.13-10) |
+| 2026-12-13 | — | ④ fenêtre de placement du collage : outils Déformer (pousser les pixels) et Gommer, annulation, report en pleine résolution (version 2026.12.13-11) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

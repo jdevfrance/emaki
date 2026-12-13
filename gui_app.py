@@ -3964,7 +3964,8 @@ class I2ITab(T2ITab):
         Tooltip(paste, lambda: "Remplacer une portion de la personne (torse, bras, jambe…) par la même portion prise "
                                "sur une autre photo : peindre la portion à remplacer ici, puis la portion à prendre "
                                "sur la photo source ; Emaki cale automatiquement la source sur la destination "
-                               "(position, rotation, largeur et hauteur, contour), ajustable avant validation. "
+                               "(position, rotation, largeur et hauteur, contour), ajustable avant validation, "
+                               "avec déformation (pousser les pixels) et gomme. "
                                "Lumière : complète pour la peau, relative pour un vêtement ; « Garder la forme » "
                                "pour un vêtement. Rien peint sur la destination : placement libre. Montage en "
                                "pleine résolution, jonction masquée, force 0,42 pour l'harmonisation.")

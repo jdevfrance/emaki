@@ -20,7 +20,7 @@ from __future__ import annotations
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageTk
@@ -29,6 +29,67 @@ import detourage
 
 HELP = ("Glisser : déplacer · Molette : taille · Maj + molette ou clic droit glissé : rotation · M : miroir · "
         "Flèches : ajustement fin (Maj : ×10) · Entrée : valider · Échap : annuler")
+HELP_TOOLS = {
+    "move": HELP,
+    "warp": ("Déformer : glisser pour pousser les pixels sous le pinceau · Molette : taille du pinceau · "
+             "Ctrl+Z : annuler le dernier coup · Entrée : valider"),
+    "erase": ("Gommer : clic gauche glissé efface, clic droit glissé restaure · Molette : taille du pinceau · "
+              "Ctrl+Z : annuler le dernier coup · Entrée : valider"),
+}
+
+
+# --- retouches de la partie (déformation, gomme) ------------------------------------------------------------
+# Définies dans le repère de la partie elle-même (pixels de la copie de travail) : elles suivent la partie quand on
+# la déplace, la tourne ou la met en miroir, et se reportent sur la partie pleine résolution (même cadrage, à une
+# échelle près) avant le montage. dx, dy : déplacement « à rebours » (pixel de sortie p <- base(p + d(p))) ;
+# erase : 1 = gardé, 0 = gommé, dans le repère de la base (la gomme suit donc les pixels déformés).
+def _bilinear(arr, x, y):
+    """Lecture bilinéaire de `arr` (H×W ou H×W×C) aux positions flottantes x, y (bornées au bord)."""
+    h, w = arr.shape[:2]
+    x = np.clip(x, 0, w - 1)
+    y = np.clip(y, 0, h - 1)
+    x0 = np.floor(x).astype(np.int32)
+    y0 = np.floor(y).astype(np.int32)
+    x1, y1 = np.minimum(x0 + 1, w - 1), np.minimum(y0 + 1, h - 1)
+    fx, fy = (x - x0).astype(np.float32), (y - y0).astype(np.float32)
+    if arr.ndim == 3:
+        fx, fy = fx[..., None], fy[..., None]
+    top = arr[y0, x0] * (1 - fx) + arr[y0, x1] * fx
+    bottom = arr[y1, x0] * (1 - fx) + arr[y1, x1] * fx
+    return top * (1 - fy) + bottom * fy
+
+
+def edits_empty(edits) -> bool:
+    return (edits is None or (not np.any(edits["dx"]) and not np.any(edits["dy"])
+                              and bool(np.all(edits["erase"] >= 0.999))))
+
+
+def apply_edits(part: Image.Image, edits) -> Image.Image:
+    """Retouches de l'éditeur (déformation, gomme) appliquées à la partie RGBA `part`, de même cadrage que la partie
+    de l'éditeur à une échelle près (pleine résolution : champs agrandis, déplacements mis à l'échelle)."""
+    if edits_empty(edits):
+        return part
+    w0, h0 = edits["size"]
+    pw, ph = edits.get("pad", (0, 0))
+    if pw or ph:   # même marge transparente que dans l'éditeur (pixels poussés au-delà du bord), à l'échelle
+        fw, fh = round(pw * part.width / max(1, w0 - 2 * pw)), round(ph * part.height / max(1, h0 - 2 * ph))
+        padded = Image.new("RGBA", (part.width + 2 * fw, part.height + 2 * fh), (0, 0, 0, 0))
+        padded.paste(part.convert("RGBA"), (fw, fh))
+        part = padded
+    w, h = part.size
+    sx, sy = w / w0, h / h0
+    def grow(a):
+        if (w, h) == (w0, h0):
+            return a.astype(np.float32)
+        img = Image.fromarray(a.astype(np.float32), mode="F").resize((w, h), Image.Resampling.BILINEAR)
+        return np.asarray(img, np.float32)
+    dx, dy = grow(edits["dx"]) * sx, grow(edits["dy"]) * sy
+    base = np.asarray(part.convert("RGBA"), np.float32)
+    base = base.copy()
+    base[..., 3] *= grow(edits["erase"])
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    out = _bilinear(base, xx + dx, yy + dy)
+    return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8), "RGBA")
 
 
 def cut_out(image: Image.Image, mask: Image.Image, soften: float = 1.5) -> Image.Image:
@@ -283,6 +344,7 @@ def build_montage(target_path, source_path, source_mask, placement, out_dir, har
     _, t_factor = detourage.working_copy(target)
     _, s_factor = detourage.working_copy(source)
     part = cut_out(source, source_mask, soften=1.5 * s_factor)
+    part = apply_edits(part, placement.get("edits"))   # déformation et gomme de l'éditeur
     scale = placement["scale"] * t_factor / s_factor   # échelle travail -> échelle pleine résolution
     part = transform_part(part, scale, placement["angle"], placement["flip"])
     cx, cy = placement["cx"] * t_factor, placement["cy"] * t_factor
@@ -323,6 +385,9 @@ def build_fitted_montage(target_path, source_path, src_mask, dst_mask, fit, plac
         fit = dict(fit, field=None)
     part, _ = portion_fit.warp_portion(source, src_mask, s_factor, fit, dst_mask, t_factor, target.size,
                                        clip=not keep_shape)
+    if not edits_empty(placement.get("edits")):
+        log("Retouches de l'éditeur (déformation, gomme) en pleine résolution")
+        part = apply_edits(part, placement["edits"])
     part = transform_part(part, placement["scale"], placement["angle"], placement["flip"])
     cx, cy = placement["cx"] * t_factor, placement["cy"] * t_factor
     dst_full = dst_mask.convert("L").resize(target.size, Image.Resampling.BILINEAR)
@@ -394,10 +459,15 @@ class PasteEditor(tk.Toplevel):
         self._drag = None
         self._job = None
         self._cache = None   # (scale, angle, flip, display) -> partie transformée à l'échelle d'affichage
+        self.tool = tk.StringVar(value="move")   # move : placer ; warp : déformer ; erase : gommer
+        self.brush = 40.0                        # rayon du pinceau, en pixels d'écran
+        self._version = 0
+        self._init_edits(self.part)
 
         bar = ttk.Frame(self, padding=(12, 8, 12, 2))
         bar.pack(side="top", fill="x")
-        ttk.Label(bar, text=HELP).pack(side="left")
+        self.help = ttk.Label(bar, text=HELP)
+        self.help.pack(side="left")
         ttk.Button(bar, text="Valider", style="Accent.TButton", command=self._ok).pack(side="right")
         ttk.Button(bar, text="Annuler", command=self._cancel).pack(side="right", padx=(0, 8))
         opts = ttk.Frame(self, padding=(12, 2, 12, 6))
@@ -416,6 +486,19 @@ class PasteEditor(tk.Toplevel):
         ttk.Label(opts, text="Opacité (aperçu)").pack(side="left", padx=(0, 6))
         ttk.Scale(opts, from_=0.2, to=1.0, variable=self.opacity, length=140,
                   command=lambda v: self._schedule()).pack(side="left")
+        tools = ttk.Frame(self, padding=(12, 0, 12, 6))
+        tools.pack(side="top", fill="x")
+        ttk.Label(tools, text="Outil :").pack(side="left")
+        for value, label in (("move", "✥ Placer"), ("warp", "〰 Déformer"), ("erase", "⌫ Gommer")):
+            ttk.Radiobutton(tools, text=label, value=value, variable=self.tool,
+                            command=self._tool_changed).pack(side="left", padx=(8, 0))
+        self.undo_btn = ttk.Button(tools, text="↶ Annuler (Ctrl+Z)", command=self._undo_edit, state="disabled")
+        self.undo_btn.pack(side="left", padx=(16, 0))
+        self.reset_btn = ttk.Button(tools, text="Effacer les retouches", command=self._reset_edits,
+                                    state="disabled")
+        self.reset_btn.pack(side="left", padx=(8, 0))
+        self.brush_info = ttk.Label(tools, text="")
+        self.brush_info.pack(side="left", padx=(16, 0))
         self.info = ttk.Label(self, text="", padding=(12, 0, 12, 6))
         self.info.pack(side="top", fill="x")
         self.canvas = tk.Canvas(self, bg=colors.get("PLAYER_BG", "#141517"), highlightthickness=0)
@@ -429,6 +512,8 @@ class PasteEditor(tk.Toplevel):
         c.bind("<B3-Motion>", self._rotate_drag)
         c.bind("<ButtonRelease-1>", self._release)
         c.bind("<ButtonRelease-3>", self._release)
+        c.bind("<Motion>", self._hover)
+        c.bind("<Leave>", lambda e: self.canvas.delete("brush"))
         c.bind("<MouseWheel>", self._wheel)                  # Windows
         c.bind("<Button-4>", lambda e: self._zoom(1.05))     # Linux
         c.bind("<Button-5>", lambda e: self._zoom(1 / 1.05))
@@ -437,6 +522,8 @@ class PasteEditor(tk.Toplevel):
         for key, d in (("Left", (-1, 0)), ("Right", (1, 0)), ("Up", (0, -1)), ("Down", (0, 1))):
             self.bind(f"<{key}>", lambda e, d=d: self._nudge(d, 1))
             self.bind(f"<Shift-{key}>", lambda e, d=d: self._nudge(d, 10))
+        self.bind("<Control-z>", lambda e: self._undo_edit())
+        self.bind("<Control-Z>", lambda e: self._undo_edit())
         self.bind("<Return>", lambda e: self._ok())
         self.bind("<Escape>", lambda e: self._cancel())
         self.protocol("WM_DELETE_WINDOW", self._cancel)
@@ -463,7 +550,7 @@ class PasteEditor(tk.Toplevel):
                            self.target.resize(size, Image.Resampling.BILINEAR),
                            self.zone.resize(size, Image.Resampling.BILINEAR) if self.zone is not None else None)
         base, plain, zone = self._sized[1:]
-        key = (round(self.p["scale"], 4), round(self.p["angle"], 2), self.p["flip"], round(d, 4))
+        key = (round(self.p["scale"], 4), round(self.p["angle"], 2), self.p["flip"], round(d, 4), self._version)
         if self._cache is None or self._cache[0] != key:
             self._cache = (key, transform_part(self.part, self.p["scale"] * d, self.p["angle"], self.p["flip"]))
         part = self._cache[1]
@@ -480,6 +567,7 @@ class PasteEditor(tk.Toplevel):
         self._photo = ImageTk.PhotoImage(shown)
         self.canvas.delete("all")
         self.canvas.create_image(ox, oy, anchor="nw", image=self._photo)
+        self._draw_brush()
         self.info.configure(text=f"Taille {self.p['scale'] * 100:.0f} %  ·  rotation {self.p['angle']:.1f}°  ·  "
                                  f"{'miroir' if self.p['flip'] else 'sens normal'}  ·  centre "
                                  f"{self.p['cx']:.0f}, {self.p['cy']:.0f}")
@@ -490,15 +578,22 @@ class PasteEditor(tk.Toplevel):
         return (x - ox) / d, (y - oy) / d
 
     def _press(self, e):
+        if self.tool.get() != "move":
+            self._stroke_start(e, restore=False)
+            return
         self._drag = (e.x, e.y, self.p["cx"], self.p["cy"])
         self._dragging = True
 
     def _release(self, e):
         self._drag = None
+        self._stroke = None
         self._dragging = False
         self._schedule()
 
     def _move(self, e):
+        if self.tool.get() != "move":
+            self._stroke_move(e)
+            return
         if not self._drag:
             return
         d, _, _ = self._view()
@@ -507,10 +602,18 @@ class PasteEditor(tk.Toplevel):
         self._schedule()
 
     def _press_rot(self, e):
+        if self.tool.get() == "erase":   # gomme : clic droit = restaurer
+            self._stroke_start(e, restore=True)
+            return
+        if self.tool.get() != "move":
+            return
         self._drag = (e.x, e.y, self.p["angle"], None)
         self._dragging = True
 
     def _rotate_drag(self, e):
+        if self.tool.get() == "erase":
+            self._stroke_move(e)
+            return
         if not self._drag:
             return
         x0, _, angle, _ = self._drag
@@ -519,6 +622,9 @@ class PasteEditor(tk.Toplevel):
 
     def _wheel(self, e):
         step = 1 if e.delta > 0 else -1
+        if self.tool.get() != "move":   # outils de retouche : taille du pinceau
+            self._brush_size(1.1 if step > 0 else 1 / 1.1, e)
+            return
         if e.state & 0x0001:   # Maj : rotation
             self.p["angle"] += step * 1.0
             self._schedule()
@@ -526,8 +632,192 @@ class PasteEditor(tk.Toplevel):
             self._zoom(1.05 if step > 0 else 1 / 1.05)
 
     def _zoom(self, factor):
+        if self.tool.get() != "move":   # Linux (boutons 4 / 5) : taille du pinceau
+            self._brush_size(factor)
+            return
         self.p["scale"] = float(np.clip(self.p["scale"] * factor, 0.02, 20.0))
         self._schedule()
+
+    # --- retouches : déformation et gomme ---
+    UNDO_MAX = 8
+    PAD_RATIO = 0.15   # marge transparente autour de la partie : on peut pousser des pixels au-delà de son bord
+
+    def _init_edits(self, part):
+        """Nouvelle partie (ou retouches effacées) : base avec marge, champs nuls, gomme à 1."""
+        part = part.convert("RGBA")
+        pw, ph = round(part.width * self.PAD_RATIO), round(part.height * self.PAD_RATIO)
+        base = Image.new("RGBA", (part.width + 2 * pw, part.height + 2 * ph), (0, 0, 0, 0))
+        base.paste(part, (pw, ph))
+        self._pad = (pw, ph)
+        self._base = np.asarray(base, np.float32)
+        h, w = self._base.shape[:2]
+        self.dx = np.zeros((h, w), np.float32)
+        self.dy = np.zeros((h, w), np.float32)
+        self.erase = np.ones((h, w), np.float32)
+        self._undo = []
+        self._stroke = None
+        self._rebuild()
+
+    def _rebuild(self, box=None):
+        """Partie affichée recalculée (toute, ou seulement la boîte x0, y0, x1, y1 en pixels de la partie)."""
+        h, w = self.dx.shape
+        if box is None:
+            box = (0, 0, w, h)
+            self._out = np.zeros((h, w, 4), np.float32)
+            self._eff = self._base.copy()   # base avec la gomme appliquée (mise à jour par zone ensuite)
+            self._eff[..., 3] *= self.erase
+        x0, y0, x1, y1 = (int(max(0, box[0])), int(max(0, box[1])), int(min(w, box[2])), int(min(h, box[3])))
+        if x1 > x0 and y1 > y0:
+            yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+            self._out[y0:y1, x0:x1] = _bilinear(self._eff, xx + self.dx[y0:y1, x0:x1],
+                                                yy + self.dy[y0:y1, x0:x1])
+        self.part = Image.fromarray(np.clip(self._out + 0.5, 0, 255).astype(np.uint8), "RGBA")
+        self._version += 1
+        self._cache = None
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.configure(state="normal" if self._undo else "disabled")
+            self.reset_btn.configure(state="disabled" if self._is_plain() else "normal")
+
+    def _is_plain(self):
+        return not np.any(self.dx) and not np.any(self.dy) and bool(np.all(self.erase >= 0.999))
+
+    def edits(self):
+        """Retouches pour le montage pleine résolution (None : aucune)."""
+        if self._is_plain():
+            return None
+        h, w = self.dx.shape
+        return dict(dx=self.dx.copy(), dy=self.dy.copy(), erase=self.erase.copy(), size=(w, h), pad=self._pad)
+
+    def _screen_to_part(self, x, y):
+        """Point de l'écran -> pixel de la partie (avant taille, rotation, miroir)."""
+        d, _, _ = self._view()
+        X, Y = self._to_image(x, y)
+        return self._image_to_part(X, Y)
+
+    def _image_to_part(self, X, Y):
+        h, w = self.dx.shape
+        th = np.radians(self.p["angle"])
+        rx, ry = X - self.p["cx"], Y - self.p["cy"]
+        ux = (rx * np.cos(th) - ry * np.sin(th)) / self.p["scale"]
+        uy = (rx * np.sin(th) + ry * np.cos(th)) / self.p["scale"]
+        if self.p["flip"]:
+            ux = -ux
+        return ux + w / 2, uy + h / 2
+
+    def _part_radius(self):
+        d, _, _ = self._view()
+        return max(1.5, self.brush / (d * self.p["scale"]))
+
+    def _stroke_start(self, e, restore):
+        self._undo.append((self.dx.copy(), self.dy.copy(), self.erase.copy()))
+        del self._undo[:-self.UNDO_MAX]
+        self._stroke = dict(last=self._screen_to_part(e.x, e.y), restore=restore)
+        self._dragging = True
+        if self.tool.get() == "erase":
+            self._erase_at(*self._stroke["last"], restore)
+            self._schedule()
+
+    def _stroke_move(self, e):
+        self._hover(e)
+        if not self._stroke:
+            return
+        point = self._screen_to_part(e.x, e.y)
+        if self.tool.get() == "warp":
+            self._push(self._stroke["last"], point)
+        else:   # gomme : points intermédiaires, trait continu même en glissant vite
+            (ax, ay), (bx, by) = self._stroke["last"], point
+            r = self._part_radius()
+            n = max(1, int(np.hypot(bx - ax, by - ay) / max(1.0, r / 3)))
+            for t in np.linspace(1 / n, 1, n):
+                self._erase_at(ax + (bx - ax) * t, ay + (by - ay) * t, self._stroke["restore"])
+        self._stroke["last"] = point
+        self._schedule()
+
+    def _push(self, a, b):
+        """Déformation « pousser » : les pixels autour de a suivent le geste a -> b (atténuation douce)."""
+        (ax, ay), (bx, by) = a, b
+        ddx, ddy = bx - ax, by - ay
+        if not ddx and not ddy:
+            return
+        r = self._part_radius()
+        x0, y0 = int(ax - r - abs(ddx)) - 1, int(ay - r - abs(ddy)) - 1
+        x1, y1 = int(ax + r + abs(ddx)) + 2, int(ay + r + abs(ddy)) + 2
+        h, w = self.dx.shape
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        wgt = np.clip(1 - ((xx - ax) ** 2 + (yy - ay) ** 2) / (r * r), 0, 1) ** 2
+        qx, qy = xx - wgt * ddx, yy - wgt * ddy   # la sortie en p montre ce qui était en p − w·δ
+        new_dx = _bilinear(self.dx, qx, qy) - wgt * ddx
+        new_dy = _bilinear(self.dy, qx, qy) - wgt * ddy
+        self.dx[y0:y1, x0:x1] = new_dx
+        self.dy[y0:y1, x0:x1] = new_dy
+        self._rebuild((x0, y0, x1, y1))
+
+    def _erase_at(self, px, py, restore):
+        """Gomme (ou restauration) en un point de la partie affichée ; la gomme est posée sous les pixels
+        déformés (repère de la base), elle les suit donc si on déforme ensuite."""
+        h, w = self.dx.shape
+        r = self._part_radius()
+        qx = float(px + _bilinear(self.dx, np.float32(px), np.float32(py)))
+        qy = float(py + _bilinear(self.dy, np.float32(px), np.float32(py)))
+        x0, y0 = max(0, int(qx - r) - 1), max(0, int(qy - r) - 1)
+        x1, y1 = min(w, int(qx + r) + 2), min(h, int(qy + r) + 2)
+        if x1 <= x0 or y1 <= y0:
+            return
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        wgt = np.clip(1.25 - np.sqrt((xx - qx) ** 2 + (yy - qy) ** 2) / r, 0, 1)   # bord doux sur 20 %
+        zone = self.erase[y0:y1, x0:x1]
+        self.erase[y0:y1, x0:x1] = np.maximum(zone, wgt) if restore else np.minimum(zone, 1 - wgt)
+        self._eff[y0:y1, x0:x1, 3] = self._base[y0:y1, x0:x1, 3] * self.erase[y0:y1, x0:x1]
+        reach = float(np.abs(self.dx).max() + np.abs(self.dy).max()) + r + 2
+        self._rebuild((px - reach, py - reach, px + reach, py + reach))
+
+    def _undo_edit(self):
+        if not self._undo:
+            return
+        self.dx, self.dy, self.erase = self._undo.pop()
+        self._rebuild()
+        self._schedule()
+
+    def _reset_edits(self):
+        if self._is_plain():
+            return
+        self._undo.append((self.dx.copy(), self.dy.copy(), self.erase.copy()))
+        del self._undo[:-self.UNDO_MAX]
+        self.dx[:] = 0
+        self.dy[:] = 0
+        self.erase[:] = 1
+        self._rebuild()
+        self._schedule()
+
+    def _tool_changed(self):
+        tool = self.tool.get()
+        self.help.configure(text=HELP_TOOLS[tool])
+        self.canvas.configure(cursor="crosshair" if tool != "move" else "")
+        self.brush_info.configure(text="" if tool == "move" else f"Pinceau : {self.brush:.0f} px")
+        self.canvas.delete("brush")
+
+    def _brush_size(self, factor, e=None):
+        self.brush = float(np.clip(self.brush * factor, 4, 400))
+        self.brush_info.configure(text=f"Pinceau : {self.brush:.0f} px")
+        if e is not None:
+            self._hover(e)
+
+    def _hover(self, e):
+        self._mouse = (e.x, e.y)
+        self._draw_brush()
+
+    def _draw_brush(self):
+        self.canvas.delete("brush")
+        mouse = getattr(self, "_mouse", None)
+        if self.tool.get() == "move" or mouse is None:
+            return
+        x, y, r = mouse[0], mouse[1], self.brush
+        self.canvas.create_oval(x - r, y - r, x + r, y + r, outline="#ffffff", width=1, tags="brush")
+        self.canvas.create_oval(x - r - 1, y - r - 1, x + r + 1, y + r + 1, outline="#000000", width=1,
+                                tags="brush")
 
     def _flip(self):
         self.p["flip"] = not self.p["flip"]
@@ -545,17 +835,21 @@ class PasteEditor(tk.Toplevel):
     def _toggle_shape(self):
         """Bascule entre la partie calée déformée (contour épousé) et la partie calée sans déformation : le
         réglage fin déjà fait (décalage, taille, rotation, miroir) est conservé."""
+        if not self._is_plain() and not messagebox.askyesno(
+                "Garder la forme", "Les retouches (déformation, gomme) sont faites sur l'autre variante de la "
+                                   "partie : elles seront effacées.\n\nChanger quand même ?", parent=self):
+            self.keep_shape.set(not self.keep_shape.get())
+            return
         old = self.shape_options[not self.keep_shape.get()]
         new = self.shape_options[self.keep_shape.get()]
         self.p["cx"] += new[1]["cx"] - old[1]["cx"]
         self.p["cy"] += new[1]["cy"] - old[1]["cy"]
-        self.part = new[0]
-        self._cache = None
+        self._init_edits(new[0])
         self._schedule()
 
     def _ok(self):
         placement = dict(self.p, harmonize=bool(self.harmonize.get()), light=self._light_mode(),
-                         keep_shape=bool(self.keep_shape.get()))
+                         keep_shape=bool(self.keep_shape.get()), edits=self.edits())
         self.grab_release()
         self.destroy()
         if self.on_done:

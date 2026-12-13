@@ -258,7 +258,12 @@ titre et sur l'écran de démarrage ; elle est définie dans `version.py`.
        un kilt clair posé sur un short noir reste clair) ou *aucune* ;
      - **Rapprocher les couleurs** (à décocher pour un vêtement : sinon il prend la teinte de ce qu'il couvre) ;
      - **Garder la forme** : même calage, sans déformation du contour ni découpe sur la portion peinte
-       (vêtements : coupe et plis gardés).
+       (vêtements : coupe et plis gardés) ;
+     - **Outil** : *✥ Placer* (ci-dessus), *〰 Déformer* (glisser pousse les pixels sous le pinceau, façon
+       « Fluidité », pour épouser un contour) ou *⌫ Gommer* (clic gauche efface, clic droit restaure) ; molette :
+       taille du pinceau (cercle affiché), **Ctrl+Z** annule le dernier coup, « Effacer les retouches ». Les
+       retouches suivent la partie (taille, rotation, miroir) et sont reportées sur le montage en pleine
+       résolution ; la gomme suit les pixels déformés.
   5. Montage en pleine résolution, qui devient l'image de départ, zone masquée avec une **force variable**
      (au lieu d'une seule force, qui laissait l'effet « copier-coller ») :
      - **Cœur** (0,35) : intérieur de la partie collée, peu redessiné : forme et détails gardés ;
