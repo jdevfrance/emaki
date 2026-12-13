@@ -7106,6 +7106,13 @@ class PromptCorrectionDialog(tk.Toplevel):
         buttons.pack(side="bottom", fill="x", pady=(12, 0))
         self.again_btn = ttk.Button(buttons, text="↻  Recommencer", command=self.start)
         self.again_btn.pack(side="left")
+        # même variable que la case de l'onglet ✍ : un seul réglage, appliqué à la prochaine correction
+        self.think_check = ttk.Checkbutton(buttons, variable=self.app.prompt_ia.think_var,
+                                           text="Réflexion (thinking) : plus lent, meilleur")
+        self.think_check.pack(side="left", padx=(14, 0))
+        Tooltip(self.think_check, lambda: "Le modèle raisonne avant de corriger (affiché en gris en bas) : plus "
+                                          "lent, souvent plus juste. Même réglage que la case de l'onglet ✍ Prompt "
+                                          "IA. Changé pendant une correction : appliqué avec « Recommencer ».")
         self.replace_btn = ttk.Button(buttons, text="Remplacer le prompt", style="Accent.TButton",
                                       command=self._replace, state="disabled")
         self.replace_btn.pack(side="right")

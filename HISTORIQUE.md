@@ -54,6 +54,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Prompt IA et ✨ Corriger : VRAM libérée avant chaque appel à Ollama (Chroma, SDXL, face swap, détourage, autres modèles d'Ollama), affiché (version 2026.12.13-6) |
 | 2026-12-13 | — | ✨ Corriger à CFG 1 (Wan AIO, Chroma Flash) : pas de négatif proposé, négations réécrites en formulations positives (version 2026.12.13-7) |
 | 2026-12-13 | — | Arrêt immédiat des appels à Ollama (même pendant le chargement du modèle), modèle déchargé après l'arrêt, ✕ ferme la fenêtre de correction (version 2026.12.13-8) |
+| 2026-12-13 | — | Fenêtre de correction : case « Réflexion (thinking) » (même réglage que l'onglet ✍) (version 2026.12.13-9) |
 
 ## Préversion locale (29 septembre → 9 octobre 2026)
 

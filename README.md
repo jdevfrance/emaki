@@ -37,7 +37,8 @@ le réécrit pour Chroma **sans en changer le sens** : rien d'ajouté ni de reti
 phrases, traduction en anglais, médium en premier, indices de réalisme pour une photo, poids `(mot:1.2)`,
 `masterpiece`, `8k` et noms de photographes retirés ou décrits. Une fenêtre montre l'original et la correction
 côte à côte (mots retirés barrés, ajoutés surlignés), la liste des changements et la réflexion en direct ; la
-correction reste modifiable. **Remplacer le prompt** la place dans le champ (un Ctrl+Z dans le champ rend
+correction reste modifiable. La case **Réflexion (thinking)** de la fenêtre est le même réglage que celle de
+l'onglet ✍ (cochée par défaut) ; changée, elle s'applique avec **↻ Recommencer**. **Remplacer le prompt** la place dans le champ (un Ctrl+Z dans le champ rend
 l'ancien) ; si le négatif est vide, un négatif est proposé. Bouton grisé pendant une génération ; sans Ollama,
 un message explique quoi faire. Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
 Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
