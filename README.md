@@ -45,6 +45,15 @@ l'ancien) ; si le négatif est vide, un négatif est proposé. Bouton grisé pen
 un message explique quoi faire. Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
 Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
 
+Améliorer d'après l'image (② et ④) : **🔁 Améliorer d'après l'image…** sous le prompt ouvre une fenêtre avec la
+dernière image et le prompt qui l'a produite (lu dans le PNG ; à défaut, celui du champ). Écrivez ce qui ne va pas
+(facultatif : « les pieds sont coupés », « la peau fait plastique »), puis **Analyser et améliorer** : le modèle de
+l'onglet ✍ (avec vision) compare l'image au prompt, liste les **écarts constatés**, réécrit le prompt pour les
+corriger sans changer l'intention (élément ignoré remonté et précisé, cadrage explicite, anatomie décrite, médium
+réaffirmé) et ajuste le négatif (CFG > 1), avec des **conseils** si le prompt ne suffit pas (seed, CFG, steps,
+masque). **Remplacer et générer** relance (même seed si « Garder le seed » est coché) et la nouvelle image s'affiche
+dans la fenêtre pour un nouvel essai. Consigne et réglages : `amelioration.json`.
+
 Même principe pour la vidéo (⑤ et ⑥) : **✨ Corriger pour Wan…** sous le prompt réécrit le prompt pour Wan 2.2,
 sans changer l'action. Le prompt décrit alors **le mouvement** plutôt que l'image (déjà donnée par l'image de
 départ) : sujet, action dans l'ordre avec vitesse et direction, mouvements secondaires (cheveux, tissu), une
@@ -129,7 +138,8 @@ S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fich
 (consigne principale, section « plusieurs personnes » `several_people`, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
 ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper), `brut.json`
 (mode brut seulement), `correction.json` (bouton « ✨ Corriger pour Chroma » de ② et ④ : consigne, réglages,
-`propose_negative`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥). Un
+`propose_negative`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥),
+`amelioration.json` (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
 par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\` (versionnés) : copiez ce dossier dans

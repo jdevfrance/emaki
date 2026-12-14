@@ -2701,6 +2701,32 @@ class CorrectionMixin:
         self.correct_btn.pack(fill="x", pady=pady)
         Tooltip(self.correct_btn, lambda: CORRECT_TIPS[target])
         self._correct_busy = None
+        self.improve_btn = None
+        if target == "chroma":   # ② et ④ : améliorer le prompt d'après l'image produite
+            self.improve_btn = ttk.Button(body, text="🔁  Améliorer d'après l'image…", command=self._open_improve,
+                                          state="disabled")
+            self.improve_btn.pack(fill="x", pady=(6, 0))
+            Tooltip(self.improve_btn, lambda: "Image pas satisfaisante ? Une fenêtre montre la dernière image et le "
+                                              "prompt qui l'a produite (lu dans le PNG) ; écrivez ce qui ne va pas "
+                                              "(facultatif). Le modèle d'Ollama de l'onglet ✍ regarde l'image, liste "
+                                              "les écarts avec le prompt, réécrit le prompt pour les corriger (sans "
+                                              "changer votre intention) et ajuste le négatif. « Remplacer et "
+                                              "générer » relance (même seed si coché) ; la nouvelle image s'affiche "
+                                              "dans la fenêtre pour un nouvel essai. Consigne : amelioration.json.")
+
+    def _open_improve(self):
+        """Fenêtre « Améliorer d'après l'image » (une seule à la fois)."""
+        app = self._correction_app()
+        dialog = getattr(app, "improve_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_set()
+            return
+        if not self.last_image or not Path(self.last_image).is_file():
+            messagebox.showinfo("Améliorer d'après l'image", "Pas encore d'image : générez-en une d'abord.",
+                                parent=self.winfo_toplevel())
+            return
+        app.improve_dialog = ImproveDialog(self)
 
     def _correction_context(self):
         """Image de départ et durée du clip (secondes) envoyées avec le prompt ; rien pour Chroma."""
@@ -2744,9 +2770,12 @@ class CorrectionMixin:
         if button is None:
             return
         busy = self._correction_app().gpu_busy()
-        if busy != self._correct_busy:
-            self._correct_busy = busy
+        has_image = bool(getattr(self, "last_image", None))
+        if (busy, has_image) != self._correct_busy:
+            self._correct_busy = (busy, has_image)
             button.configure(state="disabled" if busy else "normal")
+            if getattr(self, "improve_btn", None) is not None:
+                self.improve_btn.configure(state="disabled" if busy or not has_image else "normal")
 
 
 class T2ITab(CorrectionMixin, ttk.Frame):
@@ -7164,6 +7193,420 @@ class PromptIATab(ttk.Frame):
             pass
 
 
+def replace_text_undoable(widget, text):
+    """Remplace le contenu d'un champ en un seul pas d'annulation (un Ctrl+Z rend l'ancien texte)."""
+    widget.edit_separator()
+    widget.configure(autoseparators=False)
+    try:
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+    finally:
+        widget.configure(autoseparators=True)
+    widget.edit_separator()
+    widget.see("1.0")
+
+
+def read_png_fields(path):
+    """Champs texte d'un PNG d'Emaki (prompt, negative_prompt, seed, cfg…) ; {} si illisible."""
+    try:
+        with Image.open(path) as im:
+            return {k: str(v) for k, v in im.info.items() if isinstance(v, str)}
+    except Exception:
+        return {}
+
+
+class ImproveDialog(tk.Toplevel):
+    """« 🔁 Améliorer d'après l'image » (② et ④) : la dernière image et le prompt qui l'a produite (lu dans le PNG),
+    une remarque facultative de l'utilisateur ; le modèle d'Ollama de l'onglet ✍ (avec vision) compare l'image au
+    prompt, liste les écarts et réécrit le prompt (et le négatif si CFG > 1) pour les corriger sans changer
+    l'intention ; consigne d'amelioration.json. « Remplacer et générer » relance (même seed si coché) ; la nouvelle
+    image s'affiche dans la fenêtre pour un nouvel essai. Sans Ollama : message, rien ne plante."""
+
+    def __init__(self, tab):
+        super().__init__(tab)
+        self.tab, self.app = tab, tab.app
+        self.events = queue.Queue()
+        self.worker = None   # vu par App.gpu_busy()
+        self.job = None
+        self.image_path = None
+        self.meta = {}
+        self.cfg = None
+        self.waiting = False   # « Remplacer et générer » : attend la nouvelle image de l'onglet
+        self.source_prompt = ""
+        self.from_png = False
+        self._idle_since = None
+        self.title("Améliorer le prompt d'après l'image")
+        self.configure(bg=CARD)
+        self.transient(tab.winfo_toplevel())
+        self.geometry("1320x860")
+        self.minsize(980, 640)
+        self.keep_seed = tk.BooleanVar(value=True)
+        self._diff_job = None
+        self._info_text = ""
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Escape>", lambda e: self._close())
+        self._poll_job = self.after(100, self._poll)
+        self._load_image(tab.last_image)
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        body = ttk.Frame(self, padding=16, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="🔁  Améliorer le prompt d'après l'image", style="CardTitle.TLabel").pack(anchor="w")
+        self.info = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1260)
+        self.info.pack(anchor="w", pady=(4, 8))
+
+        buttons = ttk.Frame(body, style="Inner.TFrame")
+        buttons.pack(side="bottom", fill="x", pady=(10, 0))
+        seed = ttk.Checkbutton(buttons, variable=self.keep_seed, text="Garder le seed de cette image")
+        seed.pack(side="left")
+        Tooltip(seed, lambda: "Relancer avec le même seed : la composition de départ reste proche, on juge l'effet "
+                              "du prompt amélioré. Décoché : seed de l'onglet (aléatoire s'il est coché).")
+        self.generate_btn = ttk.Button(buttons, text="Remplacer et générer", style="Accent.TButton",
+                                       command=lambda: self._replace(generate=True), state="disabled")
+        self.generate_btn.pack(side="right")
+        self.replace_btn = ttk.Button(buttons, text="Remplacer", command=self._replace, state="disabled")
+        self.replace_btn.pack(side="right", padx=(0, 8))
+        ttk.Button(buttons, text="Fermer", command=self._close).pack(side="right", padx=(0, 8))
+        self.status = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1260)
+        self.status.pack(side="bottom", anchor="w", pady=(8, 0))
+
+        main = ttk.Frame(body, style="Inner.TFrame")
+        main.pack(fill="both", expand=True)
+        main.columnconfigure(0, weight=5, uniform="c")
+        main.columnconfigure(1, weight=6, uniform="c")
+        main.rowconfigure(0, weight=1)
+
+        left = ttk.Frame(main, style="Inner.TFrame")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        # rangés depuis le bas : les commandes gardent leur place, l'image prend le reste
+        row = ttk.Frame(left, style="Inner.TFrame")
+        row.pack(side="bottom", fill="x", pady=(8, 0))
+        self.analyze_btn = ttk.Button(row, text="🔍  Analyser et améliorer", style="Accent.TButton",
+                                      command=self.start)
+        self.analyze_btn.pack(side="left")
+        ttk.Checkbutton(row, variable=self.app.prompt_ia.think_var,
+                        text="Réflexion (thinking)").pack(side="left", padx=(14, 0))
+        self.remark = text_area(left, 3)
+        self.remark.pack(side="bottom", fill="x")
+        ttk.Label(left, text="Ce qui ne va pas (facultatif, en français) : « les mains sont ratées », « je voulais "
+                             "un plan plus large »…", style="Muted.TLabel", wraplength=560,
+                  justify="left").pack(side="bottom", anchor="w", pady=(10, 4))
+        self.caption = ttk.Label(left, text="", style="Muted.TLabel")
+        self.caption.pack(side="bottom", anchor="w", pady=(6, 0))
+        self.viewer = ImageViewer(left, "Dernière image de l'onglet")
+        self.viewer.pack(fill="both", expand=True)
+
+        right = ttk.Frame(main, style="Inner.TFrame")
+        right.grid(row=0, column=1, sticky="nsew")
+        self.source_label = ttk.Label(right, text="Prompt de l'image · barré : retiré ou changé",
+                                      style="Muted.TLabel")
+        self.source_label.pack(anchor="w", pady=(0, 4))
+        self.before = tk.Text(right, height=7, wrap="word", font=prompt_font(), relief="flat", bg=SOFT_BG, fg=TEXT,
+                              padx=10, pady=8, highlightthickness=1, highlightbackground=BORDER)
+        self.before.pack(fill="x")
+        self.before.tag_configure("removed", overstrike=True, foreground=DANGER)
+        self.before.configure(state="disabled")
+        ttk.Label(right, text="Prompt amélioré (modifiable) · surligné : ajouté ou changé",
+                  style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
+        self.after_text = text_area(right, 9)
+        self.after_text.pack(fill="both", expand=True)
+        self.after_text.tag_configure("added", background=blend(CARD, SUCCESS, 0.30))
+        self.after_text.bind("<KeyRelease>", lambda e: self._schedule_diff(), add="+")
+        self.negative_box = ttk.Frame(right, style="Inner.TFrame")   # CFG > 1 seulement
+        self.negative_label = ttk.Label(self.negative_box, text="Négatif amélioré (modifiable)",
+                                        style="Muted.TLabel")
+        self.negative_label.pack(anchor="w", pady=(10, 4))
+        self.negative = text_area(self.negative_box, 2)
+        self.negative.pack(fill="x")
+        self.issues = ttk.Label(right, text="", style="Inner.TLabel", justify="left", wraplength=640,
+                                foreground=WARNING)
+        self.issues.pack(anchor="w", pady=(10, 0))
+        self.advice = ttk.Label(right, text="", style="Inner.TLabel", justify="left", wraplength=640)
+        self.advice.pack(anchor="w", pady=(6, 0))
+        self.think_box = ttk.Frame(right, style="Inner.TFrame")
+        ttk.Label(self.think_box, text="Réflexion du modèle (en direct)", style="Muted.TLabel").pack(
+            anchor="w", pady=(8, 4))
+        self.thinking = tk.Text(self.think_box, height=4, wrap="word", relief="flat", bg=SOFT_BG, fg=MUTED,
+                                font=("Segoe UI", 9), padx=10, pady=6, highlightthickness=1,
+                                highlightbackground=BORDER)
+        self.thinking.pack(fill="x")
+        self.thinking.configure(state="disabled")
+
+    # ------------------------------------------------------------------ image
+    def _load_image(self, path):
+        """Image à améliorer et son prompt (lu dans le PNG ; à défaut, celui du champ de l'onglet)."""
+        self.image_path = str(path) if path else None
+        self.waiting = False
+        if not self.image_path or not Path(self.image_path).is_file():
+            self._status("Pas d'image à analyser.", warning=True)
+            return
+        try:
+            with Image.open(self.image_path) as im:
+                image = ImageOps.exif_transpose(im).convert("RGB")
+        except Exception as e:
+            self._status(f"Impossible d'ouvrir l'image : {e}", warning=True)
+            return
+        self.viewer.show(image)
+        self.meta = read_png_fields(self.image_path)
+        prompt = self.meta.get("prompt", "").strip()
+        self.from_png = bool(prompt)
+        if not prompt:   # image « privée » (sans prompt dans le PNG) ou d'un autre programme
+            prompt = self.tab.prompt.get("1.0", "end").strip()
+            self.meta.setdefault("negative_prompt", self.tab.negative.get("1.0", "end").strip())
+        try:
+            self.cfg = float(self.meta.get("cfg", "") or self.tab.cfg_var.get())
+        except (ValueError, tk.TclError):
+            self.cfg = None
+        self.source_prompt = prompt
+        seed = self.meta.get("seed", "")
+        self.caption.configure(text=f"{Path(self.image_path).name} · {image.width}×{image.height}"
+                                    + (f" · seed {seed}" if seed else "")
+                                    + (f" · CFG {self.cfg:g}".replace(".", ",") if self.cfg is not None else ""))
+        self.source_label.configure(text=("Prompt de l'image (lu dans le PNG)" if self.from_png else
+                                          "Prompt du champ de l'onglet (le PNG ne contient pas de prompt)")
+                                    + " · barré : retiré ou changé")
+        self.before.configure(state="normal")
+        self.before.delete("1.0", "end")
+        self.before.insert("1.0", prompt)
+        self.before.configure(state="disabled")
+        PromptCorrectionDialog._set_text(self.after_text, "")
+        PromptCorrectionDialog._set_text(self.negative, "")
+        self.negative_box.pack_forget()
+        self.issues.configure(text="")
+        self.advice.configure(text="")
+        self._set_diff([], [])
+        for button in (self.replace_btn, self.generate_btn):
+            button.configure(state="disabled")
+        self.analyze_btn.configure(state="normal" if prompt else "disabled")
+        self.info.configure(text="Décrivez ce qui ne va pas (ou laissez vide), puis « Analyser et améliorer ». "
+                                 "Le modèle de l'onglet ✍ regarde l'image et la compare au prompt.",
+                            foreground=MUTED)
+        if not prompt:
+            self._status("Pas de prompt pour cette image (ni dans le PNG, ni dans le champ).", warning=True)
+
+    # ------------------------------------------------------------------ analyse
+    def start(self):
+        if self.worker and self.worker.is_alive():
+            return
+        if not self.image_path or not self.source_prompt:
+            return
+        ia = self.app.prompt_ia
+        if getattr(ia, "ollama_vision", None) is False:
+            messagebox.showinfo("Améliorer d'après l'image", "Le modèle choisi dans l'onglet ✍ Prompt IA ne lit "
+                                                             "pas les images : choisissez un modèle avec vision "
+                                                             "(Gemma 4, par exemple).", parent=self)
+            return
+        if self.app.is_busy():
+            return
+        free = bool(ia.free_chroma_var.get())
+        freed = release_gpu_models() if free else []
+        data = ia._data()
+        no_negative = self.cfg is not None and abs(self.cfg - 1.0) < 1e-6
+        want_negative = bool(data.get("improve_negative", True)) and not no_negative
+        think = bool(ia.think_var.get())
+        self.job = prompt_ia.Job(ia.model_var.get(), self.source_prompt, image_path=self.image_path,
+                                 keep_loaded=ia.keep_loaded_var.get(),
+                                 data=data if "improve_system" in data else None, think=think, correct=True,
+                                 target="improve", free_others=free, no_negative=no_negative,
+                                 want_negative=want_negative, negative=self.meta.get("negative_prompt", ""),
+                                 remark=self.remark.get("1.0", "end").strip())
+        used = "amelioration.json" in data.get("used", [])
+        warning = next((w for w in data.get("warnings", []) if w.startswith("amelioration.json")), "")
+        vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer côté Emaki")) if free \
+            else " · VRAM non libérée (case décochée dans l'onglet ✍)"
+        self._info_text = (f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} · Consigne : "
+                           + (warning or ("amelioration.json" if used else "par défaut"))
+                           + (" · CFG 1 : sans négatif, négations réécrites en positif" if no_negative else "")
+                           + vram + ". L'intention du prompt est gardée : rien n'est ajouté ni retiré.")
+        self.info.configure(text=self._info_text, foreground=WARNING if warning else MUTED)
+        job, events = self.job, self.events
+
+        def run():
+            try:
+                text = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
+                               log=lambda msg: events.put(("log", msg)),
+                               on_thinking=lambda chunk: events.put(("think", chunk)))
+                events.put(("done", (text, job.stats)))
+            except prompt_ia.Cancelled:
+                events.put(("cancelled", None))
+            except prompt_ia.PromptIAError as e:
+                events.put(("error", str(e)))
+            except Exception as e:   # erreur imprévue : affichée, jamais fatale
+                events.put(("error", f"Erreur inattendue : {e}\n\n{traceback.format_exc(limit=3)}"))
+
+        PromptCorrectionDialog._set_text(self.after_text, "")
+        PromptCorrectionDialog._set_text(self.thinking, "", readonly=True)
+        self.negative_box.pack_forget()
+        self.issues.configure(text="")
+        self.advice.configure(text="")
+        if think:
+            self.think_box.pack(fill="x")
+        else:
+            self.think_box.pack_forget()
+        self._set_diff([], [])
+        for button in (self.replace_btn, self.generate_btn):
+            button.configure(state="disabled")
+        self.analyze_btn.configure(text="■  Arrêter", command=self._stop)
+        self._status("Analyse de l'image…", sticky=True)
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+
+    def _stop(self):
+        if self.job:
+            self.job.cancel()
+        self._status("Arrêt demandé…", warning=True)
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "think":
+                    self.thinking.configure(state="normal")
+                    self.thinking.insert("end", payload)
+                    self.thinking.see("end")
+                    self.thinking.configure(state="disabled")
+                elif kind == "chunk":
+                    self.after_text.insert("end", payload)
+                    self.after_text.see("end")
+                elif kind == "log":
+                    self._status(payload, sticky=True)
+                    if payload.startswith("Autres modèles"):
+                        self._info_text = self._info_text.rstrip(".") + " · " + payload + "."
+                        self.info.configure(text=self._info_text)
+                else:
+                    self.analyze_btn.configure(text="🔍  Analyser et améliorer", command=self.start)
+                    if kind == "done":
+                        self._finish(*payload)
+                    elif kind == "cancelled":
+                        self._status("Arrêté.", warning=True)
+                    else:
+                        self._status("Échec — voir le message.", warning=True)
+                        messagebox.showerror("Améliorer d'après l'image", payload, parent=self)
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        except Exception:
+            traceback.print_exc()
+        try:
+            self._check_new_image()
+        except tk.TclError:
+            return
+        except Exception:
+            traceback.print_exc()
+        try:
+            self._poll_job = self.after(150, self._poll)
+        except tk.TclError:
+            pass
+
+    def _check_new_image(self):
+        """« Remplacer et générer » : la nouvelle image de l'onglet arrive dans la fenêtre."""
+        tab_busy = self.tab.worker is not None and self.tab.worker.is_alive()
+        if self.waiting and tab_busy:
+            self._idle_since = None
+        elif self.waiting and self.tab.last_image and self.tab.last_image != self.image_path:
+            self._load_image(self.tab.last_image)
+            self._status("Nouvelle image : dites ce qui ne va pas encore (ou laissez vide), puis « Analyser et "
+                         "améliorer ».")
+        elif self.waiting:   # génération finie sans nouvelle image : on laisse à l'onglet le temps de l'afficher
+            self._idle_since = self._idle_since or time.monotonic()
+            if time.monotonic() - self._idle_since > 2.0:
+                self.waiting = False   # génération annulée ou en erreur
+                self._status("Pas de nouvelle image (génération annulée ou en erreur).", warning=True)
+
+    def _finish(self, text, stats):
+        result = prompt_ia.parse_improve(text)
+        if not result["prompt"]:
+            self._status("Réponse reçue, mais sans prompt lisible : la réponse brute est à droite (modifiable).",
+                         warning=True)
+            for button in (self.replace_btn, self.generate_btn):
+                button.configure(state="normal")
+            return
+        PromptCorrectionDialog._set_text(self.after_text, result["prompt"])
+        self._refresh_diff()
+        if result["negative"] and self.job.want_negative:
+            current = self.meta.get("negative_prompt", "").strip()
+            self.negative_label.configure(text="Négatif amélioré (modifiable)" + (
+                " · actuel : " + (current[:90] + "…" if len(current) > 90 else current) if current else ""))
+            PromptCorrectionDialog._set_text(self.negative, result["negative"])
+            self.negative_box.pack(fill="x", after=self.after_text)
+        self.issues.configure(text=("Écarts constatés :\n" + "\n".join("• " + i for i in result["issues"]))
+                              if result["issues"] else "")
+        self.advice.configure(text=("Conseils :\n" + "\n".join("• " + a for a in result["advice"]))
+                              if result["advice"] else "")
+        for button in (self.replace_btn, self.generate_btn):
+            button.configure(state="normal")
+        speed = stats.get("speed")
+        note = f"Prompt amélioré en {stats.get('seconds', 0):.0f} s" + (f" · {speed:.1f} tokens/s" if speed else "")
+        if stats.get("reason") == "length":
+            note += " · réponse coupée (limite de longueur) : relisez la fin"
+        self._status(note, warning=stats.get("reason") == "length")
+
+    # ------------------------------------------------------------------ différences
+    def _schedule_diff(self):
+        if self._diff_job:
+            self.after_cancel(self._diff_job)
+        self._diff_job = self.after(300, self._refresh_diff)
+
+    def _refresh_diff(self):
+        self._diff_job = None
+        if self.worker and self.worker.is_alive():
+            return
+        removed, added = prompt_ia.word_diff(self.source_prompt, self.after_text.get("1.0", "end-1c"))
+        self._set_diff(removed, added)
+
+    def _set_diff(self, removed, added):
+        PromptCorrectionDialog._set_diff(self, removed, added)
+
+    # ------------------------------------------------------------------ remplacer
+    def _replace(self, generate=False):
+        prompt = " ".join(self.after_text.get("1.0", "end").split())
+        if not prompt:
+            return
+        tab = self.tab
+        if generate and self.app.is_busy():
+            return
+        replace_text_undoable(tab.prompt, prompt)
+        negative = " ".join(self.negative.get("1.0", "end").split())
+        if self.negative_box.winfo_ismapped() and negative:
+            replace_text_undoable(tab.negative, negative)
+        seed = self.meta.get("seed", "").strip()
+        if self.keep_seed.get() and seed.isdigit():
+            tab.random_seed.set(False)
+            tab.seed_var.set(seed)
+            tab._toggle_seed()
+        ia = self.app.prompt_ia
+        if ia.keep_loaded_var.get() and self.job:   # le modèle gardé chargé libère la VRAM pour Chroma
+            threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
+        if not generate:
+            self._status("Prompt remplacé dans l'onglet (Ctrl+Z dans le champ pour revenir).")
+            return
+        tab._generate()
+        if tab.worker is not None and tab.worker.is_alive():
+            self.waiting = True
+            self._idle_since = None
+            for button in (self.replace_btn, self.generate_btn):
+                button.configure(state="disabled")
+            self._status("Génération en cours dans l'onglet… la nouvelle image s'affichera ici.", sticky=True)
+
+    # ------------------------------------------------------------------ fin
+    def _close(self):
+        if self.worker and self.worker.is_alive() and self.job:
+            self.job.cancel()
+        try:
+            self.after_cancel(self._poll_job)
+        except (tk.TclError, ValueError):
+            pass
+        if getattr(self.app, "improve_dialog", None) is self:
+            self.app.improve_dialog = None
+        self.destroy()
+
+    def _status(self, message, warning=False, sticky=False):
+        self.status.configure(text=message, foreground=WARNING if warning else (MUTED if sticky else SUCCESS))
+
+
 class PromptCorrectionDialog(tk.Toplevel):
     """« ✨ Corriger pour Chroma / Wan » : le modèle d'Ollama de l'onglet ✍ Prompt IA réécrit le prompt tapé sans en
     changer le sens. target « chroma » (② et ④ : phrases, anglais, médium en premier, indices de réalisme ;
@@ -7803,9 +8246,9 @@ class App(CorrectionMixin, tk.Tk):
     def gpu_busy(self):
         """Vrai si une génération (ou un appel à Ollama) occupe le GPU ; sans message."""
         tabs = [getattr(self, name, None) for name in ("t2i", "i2i", "faceswap", "s2v", "prompt_ia")]
-        dialog = getattr(self, "correction_dialog", None)
+        dialogs = [getattr(self, name, None) for name in ("correction_dialog", "improve_dialog")]
         workers = [getattr(self, "worker", None)] + [getattr(t, "worker", None) for t in tabs if t is not None]
-        workers.append(getattr(dialog, "worker", None))
+        workers += [getattr(d, "worker", None) for d in dialogs if d is not None]
         return any(w is not None and w.is_alive() for w in workers)
 
     def is_busy(self):

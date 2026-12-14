@@ -475,7 +475,49 @@ NOTES:
 <2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- description du décor raccourcie", "- vitesse du mouvement précisée", "- caméra fixe précisée"), and the "⚠" lines if the prompt contradicts the image. Write "- rien à corriger" if the prompt was already good.>
 """
 WAN_CORRECTION_OPTIONS = dict(CORRECTION_OPTIONS)
-CORRECTION_TARGETS = ("chroma", "i2v", "s2v")   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ; ⑥ : Wan son → vidéo
+
+# Amélioration d'après l'image (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④) : le modèle regarde l'image
+# produite, la compare au prompt qui l'a produite (et à la remarque de l'utilisateur), puis réécrit le prompt pour
+# corriger les écarts, sans changer l'intention. Consigne modifiable dans amelioration.json.
+IMPROVE_PROMPT = """You improve a prompt for Chroma1-HD, a FLUX-based text-to-image model (8.9B, T5 text encoder) running locally in a program called Emaki, after looking at an image it produced.
+The attached image was generated from the prompt given in the message. The prompt and the user's remark are the intention; the image is a failed or imperfect attempt. Rewrite the prompt so that the next image matches the intention better.
+All subjects are adults who appear at least 25 years old.
+
+STEP 1 - COMPARE (only what you really see, never invent)
+- List every visible difference between what the prompt asks and what the image shows: missing or extra elements, number of people, pose, framing and crop (where the edges cut the body), camera angle, lighting, colours, medium or style drift (illustration, 3D or painted look instead of a photograph), anatomy errors (hands, fingers, limbs, faces, and for a nude the body and genitals), skin rendering (plastic, waxy, airbrushed), text or watermark.
+- The user's remark has priority: it says what matters to them.
+- Do not list what is correct.
+
+STEP 2 - REWRITE THE PROMPT TO FIX THE DIFFERENCES
+- Keep the intention: keep every element of the prompt; never change the scene to match the image, never add new content (object, person, clothing, action, place) unless the remark asks for it, never remove what the user asked.
+- An element the image ignored: move it earlier, state it more explicitly with simple concrete words, and attach it to the subject it belongs to.
+- A wrong framing: use explicit framing words (full body shot showing the feet, framed from the knees up, close-up of the face, wide shot with space around the subject).
+- Wrong anatomy: describe it precisely and plainly (both hands resting on the knees with five fingers each, realistic proportions).
+- A style drift: state the medium and realism clearly in the first sentence and add the photographic realism cues (natural skin texture with visible pores, true-to-life lighting, camera and lens).
+- Remove or rephrase parts that are vague or contradict each other and probably caused the problem.
+- Follow the Chroma rules: plain English sentences, no weights like (word:1.2), no filler such as masterpiece or 8k, details ordered by category (medium and genre, subject, pose, body, clothing or nudity, setting, lighting, camera and framing, rendering), one paragraph of 120 to 300 words.
+- Nudity: keep it exactly as asked, stated plainly and factually with neutral anatomical words; never sexualise it, never remove it.
+
+STEP 3 - ADVICE
+If a better prompt is probably not enough (the defect comes from the seed or the settings), give short advice in French: change the seed, raise or lower the CFG, more steps, a larger image size, a mask in Image → Image for a local defect.
+
+OUTPUT FORMAT (exactly these blocks, nothing before or after, no markdown)
+PROMPT:
+<the improved paragraph, in English>
+
+NEGATIVE:
+<only when the message asks for a negative prompt, otherwise leave out this block. One comma-separated line: keep the useful terms of the current negative and add terms against the defects you saw (for example extra fingers, deformed hands, plastic skin, cropped feet, illustration).>
+
+ISSUES:
+<2 to 8 very short lines in French, each starting with "- ", one per difference you saw (for example "- les pieds sont coupés alors que le prompt demande un plein pied", "- la peau a un aspect plastique"). Write "- aucun écart visible" if the image matches.>
+
+ADVICE:
+<0 to 3 very short lines in French, each starting with "- ", or "- aucun".>
+"""
+IMPROVE_OPTIONS = dict(temperature=0.4, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
+                       num_ctx=8192, num_predict=2000)
+CORRECTION_TARGETS = ("chroma", "i2v", "s2v", "improve")   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ;
+# ⑥ : Wan son → vidéo ; improve : amélioration d'après l'image produite (② et ④)
 
 # --- consignes modifiables (fichiers JSON) ---------------------------------------------------------------
 # Les valeurs ci-dessus sont celles par défaut. Pour les changer sans toucher au code : fichiers JSON dans le
@@ -494,7 +536,7 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
 DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json",
-              "correction_wan.json")
+              "correction_wan.json", "amelioration.json")
 RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
 RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
@@ -592,6 +634,11 @@ HELP = {
                             "quand celui de l'onglet est vide.",
                             "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
                             "retour aux valeurs du code."],
+    "amelioration.json": ["Fenêtre « 🔁 Améliorer d'après l'image » de ② et ④ : le modèle compare l'image produite "
+                          "au prompt qui l'a produite (et à votre remarque), liste les écarts et réécrit le prompt.",
+                          "« system_prompt » : consigne (en anglais) ; « options » : réglages d'Ollama.",
+                          "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA (le modèle doit lire les "
+                          "images). Supprimer ce fichier : retour aux valeurs du code."],
     "cadrage.json": ["Mesure du cadrage de la photo de référence avant le prompt. « enabled » : false pour la couper.",
                      "« question » : question posée au modèle ; « bottom_cuts » : où le bord bas coupe le corps "
                      "(clé -> plan en anglais « shot », phrase « cut », libellé français « fr ») ; "
@@ -617,6 +664,8 @@ def default_files() -> dict:
                       "default_request": RAW_DEFAULT_REQUEST},
         "correction.json": {"_aide": HELP["correction.json"], "system_prompt": _lines(CORRECTION_PROMPT.rstrip()),
                             "options": dict(CORRECTION_OPTIONS), "propose_negative": True},
+        "amelioration.json": {"_aide": HELP["amelioration.json"], "system_prompt": _lines(IMPROVE_PROMPT.rstrip()),
+                              "options": dict(IMPROVE_OPTIONS)},
         "correction_wan.json": {"_aide": HELP["correction_wan.json"],
                                 "system_prompt": _lines(WAN_CORRECTION_PROMPT.rstrip()),
                                 "options": dict(WAN_CORRECTION_OPTIONS), "propose_negative": True},
@@ -668,8 +717,9 @@ def _apply(name, content, data):
             data["raw_options"] = dict(options)
         if "default_request" in content:
             data["raw_request"] = _text(content["default_request"], "default_request").strip() or RAW_DEFAULT_REQUEST
-    elif name in ("correction.json", "correction_wan.json"):
-        prefix = "correction" if name == "correction.json" else "wan_correction"
+    elif name in ("correction.json", "correction_wan.json", "amelioration.json"):
+        prefix = {"correction.json": "correction", "correction_wan.json": "wan_correction",
+                  "amelioration.json": "improve"}[name]
         if "system_prompt" in content:
             text = _text(content["system_prompt"], "system_prompt").strip()
             if not text:
@@ -714,6 +764,7 @@ def load_data(folder=None) -> dict:
                 correction_options=dict(CORRECTION_OPTIONS), correction_negative=True,
                 wan_correction_system=WAN_CORRECTION_PROMPT.rstrip(), wan_correction_options=dict(WAN_CORRECTION_OPTIONS),
                 wan_correction_negative=True,
+                improve_system=IMPROVE_PROMPT.rstrip(), improve_options=dict(IMPROVE_OPTIONS), improve_negative=True,
                 used=[], warnings=[], folder=str(folder))
     for name in DATA_FILES:
         path = folder / name
@@ -853,13 +904,31 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
     return "\n".join(lines)
 
 
+def build_improve_message(prompt: str, negative: str = "", remark: str = "", no_negative: bool = False,
+                          want_negative: bool = True) -> str:
+    """Message d'amélioration : le prompt qui a produit l'image jointe, son négatif, la remarque de l'utilisateur."""
+    lines = ["Improve this Chroma1-HD prompt after looking at the attached image, which it produced.", REORDER_CORRECTION,
+             SEVERAL_PEOPLE_CORRECTION, "", "<prompt>", prompt.strip(), "</prompt>"]
+    if negative.strip():
+        lines += ["", "<current_negative>", negative.strip(), "</current_negative>"]
+    lines += [""]
+    lines.append(f"User remark (in French, it has priority): {remark.strip()}" if remark.strip()
+                 else "No remark from the user: find the problems yourself.")
+    lines.append("")
+    if no_negative:
+        lines.append(NO_NEGATIVE_RULE)
+    else:
+        lines.append("Also write a NEGATIVE block." if want_negative else "Do not write a NEGATIVE block.")
+    return "\n".join(lines)
+
+
 # --- écriture du prompt (en flux) -----------------------------------------------------------------------
 class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
                  keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False,
-                 target="chroma", seconds=None, free_others=False, no_negative=False):
+                 target="chroma", seconds=None, free_others=False, no_negative=False, negative="", remark=""):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
@@ -876,7 +945,8 @@ class Job:
             self.style, self.studio, raw = None, False, False
             if self.target == "chroma":
                 self.image_path = None
-        prefix = "correction" if self.target == "chroma" else "wan_correction"
+        self.negative, self.remark = negative or "", remark or ""   # amélioration : négatif utilisé, remarque
+        prefix = {"chroma": "correction", "improve": "improve"}.get(self.target, "wan_correction")
         self.options = dict(self.data[f"{prefix}_options"] if self.correct else self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
@@ -969,6 +1039,12 @@ class Job:
                 system = self.data["correction_system"]
                 message = {"role": "user", "content": build_correction_message(self.request, self.want_negative,
                                                                                 self.no_negative)}
+            elif self.target == "improve":
+                system = self.data["improve_system"]
+                message = {"role": "user", "content": build_improve_message(
+                    self.request, self.negative, self.remark, self.no_negative, self.want_negative)}
+                if images:
+                    message["images"] = images
             else:
                 system = self.data["wan_correction_system"]
                 message = {"role": "user", "content": build_wan_correction_message(
@@ -1150,7 +1226,7 @@ class Job:
 
 
 # --- lecture de la réponse -------------------------------------------------------------------------------
-_HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES)[ \t*_`]*:[ \t*_`]*",
+_HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES|ISSUES|ADVICE)[ \t*_`]*:[ \t*_`]*",
                      re.IGNORECASE | re.MULTILINE)
 
 
@@ -1183,6 +1259,25 @@ def parse(text: str) -> dict:
             fmt = "square" if abs(w - h) < 64 else ("tall" if h > 1.6 * w else "portrait" if h > w
                                                     else "wide" if w > 1.6 * h else "landscape")
     return dict(prompt=" ".join(prompt.split()), negative=negative, format=fmt)
+
+
+def _list_block(text, name):
+    """Lignes d'un bloc « NAME: » (puces retirées), [] s'il manque."""
+    m = next((m for m in _HEADER.finditer(text or "") if m.group(1).upper() == name), None)
+    if not m:
+        return []
+    following = [n.start() for n in _HEADER.finditer(text) if n.start() > m.start()]
+    block = text[m.end():following[0] if following else len(text)]
+    lines = [line.strip().lstrip("-•*").strip() for line in block.strip().splitlines()]
+    return [line for line in lines if line]
+
+
+def parse_improve(text: str) -> dict:
+    """Réponse d'une amélioration : dict(prompt, negative, issues, advice) ; « aucun » retiré des conseils."""
+    result = parse(text)
+    advice = [a for a in _list_block(text, "ADVICE") if a.lower().rstrip(".") not in ("aucun", "aucune", "none")]
+    return dict(prompt=result["prompt"], negative=result["negative"], issues=_list_block(text, "ISSUES"),
+                advice=advice)
 
 
 def parse_correction(text: str) -> dict:
