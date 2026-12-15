@@ -29,16 +29,18 @@ import detourage
 
 HELP = ("Glisser : déplacer · Molette : taille · Maj + molette ou clic droit glissé : rotation · M : miroir · "
         "Flèches : ajustement fin (Maj : ×10) · Entrée : valider · Échap : annuler")
+GRID_LABELS = {2: "2 × 2", 3: "3 × 3", 4: "4 × 4", 6: "6 × 6"}   # cases de la grille de torsion
+GRID_DEFAULT = 3                                                    # comme Photoshop
 HELP_TOOLS = {
     "move": HELP,
-    "warp": ("Déformer : glisser pour pousser les pixels sous le pinceau · Molette : taille du pinceau · "
-             "Ctrl+Z : annuler le dernier coup · Entrée : valider"),
+    "warp": ("Torsion : glisser un point de la grille, ou l'intérieur de la grille pour tordre la zone · "
+             "Grille : plus de points pour un réglage plus local · Ctrl+Z : annuler · Entrée : valider"),
     "erase": ("Gommer : clic gauche glissé efface, clic droit glissé restaure · Molette : taille du pinceau · "
               "Ctrl+Z : annuler le dernier coup · Entrée : valider"),
 }
 
 
-# --- retouches de la partie (déformation, gomme) ------------------------------------------------------------
+# --- retouches de la partie (torsion, gomme) ----------------------------------------------------------------
 # Définies dans le repère de la partie elle-même (pixels de la copie de travail) : elles suivent la partie quand on
 # la déplace, la tourne ou la met en miroir, et se reportent sur la partie pleine résolution (même cadrage, à une
 # échelle près) avant le montage. dx, dy : déplacement « à rebours » (pixel de sortie p <- base(p + d(p))) ;
@@ -59,13 +61,110 @@ def _bilinear(arr, x, y):
     return top * (1 - fy) + bottom * fy
 
 
+# --- torsion (grille façon Photoshop) ------------------------------------------------------------------------
+# Une grille de (n + 1) × (n + 1) points posée sur la partie (sans sa marge). Chaque point peut être déplacé ; la
+# surface qui passe par les points (spline de Catmull-Rom, interpolante : chaque pixel sous un point le suit
+# exactement) donne le déplacement « vers l'avant » D(q) des pixels de la base. Le champ « à rebours » dx, dy utilisé
+# par apply_edits s'en déduit en inversant q + D(q) = p (point fixe amorti), sur une grille réduite puis agrandie :
+# la torsion est lisse, le champ réduit suffit. Au-delà de la grille, le déplacement du bord est prolongé.
+def _cr_weights(t, n):
+    """Poids des n + 1 points d'une ligne de grille aux paramètres t (0..n) : Catmull-Rom, points fictifs aux bouts
+    prolongés en ligne droite (grille au repos reproduite exactement)."""
+    t = np.clip(np.asarray(t, np.float64).ravel(), 0, n)
+    i = np.minimum(np.floor(t).astype(np.int64), n - 1)
+    s = t - i
+    w = np.zeros((t.size, n + 3))
+    rows = np.arange(t.size)
+    for k, b in enumerate(((-s ** 3 + 2 * s ** 2 - s) / 2, (3 * s ** 3 - 5 * s ** 2 + 2) / 2,
+                           (-3 * s ** 3 + 4 * s ** 2 + s) / 2, (s ** 3 - s ** 2) / 2)):
+        np.add.at(w, (rows, i + k), b)                 # colonne c <-> point c - 1
+    out = w[:, 1:n + 2].copy()
+    out[:, 0] += 2 * w[:, 0]                           # P(-1) = 2 P(0) - P(1)
+    out[:, 1] -= w[:, 0]
+    out[:, n] += 2 * w[:, n + 2]                       # P(n + 1) = 2 P(n) - P(n - 1)
+    out[:, n - 1] -= w[:, n + 2]
+    return out
+
+
+def mesh_rest(box, n):
+    """Grille au repos sur la boîte x0, y0, x1, y1 : tableau (n + 1, n + 1, 2) [ligne, colonne, (x, y)]."""
+    x0, y0, x1, y1 = box
+    xx, yy = np.meshgrid(np.linspace(x0, x1, n + 1), np.linspace(y0, y1, n + 1))
+    return np.stack([xx, yy], -1)
+
+
+def mesh_params(box, n, x, y):
+    x0, y0, x1, y1 = box
+    return (np.asarray(x, np.float64) - x0) / max(1e-6, x1 - x0) * n, \
+        (np.asarray(y, np.float64) - y0) / max(1e-6, y1 - y0) * n
+
+
+def mesh_displacement(mesh, box, n, qx, qy):
+    """Déplacement vers l'avant D(q) aux points de la base qx, qy (mêmes formes)."""
+    qx, qy = np.asarray(qx, np.float64), np.asarray(qy, np.float64)
+    u, v = mesh_params(box, n, qx, qy)
+    wx, wy = _cr_weights(u, n), _cr_weights(v, n)
+    g = mesh - mesh_rest(box, n)
+    dx = np.einsum("mj,ji,mi->m", wy, g[..., 0], wx).reshape(qx.shape)
+    dy = np.einsum("mj,ji,mi->m", wy, g[..., 1], wx).reshape(qx.shape)
+    return dx, dy
+
+
+def _interp_matrix(n_out, n_in):
+    """Matrice (n_out, n_in) d'interpolation linéaire, bords alignés."""
+    a = np.zeros((n_out, n_in), np.float32)
+    if n_in == 1:
+        a[:, 0] = 1
+        return a
+    pos = np.arange(n_out) * (n_in - 1) / max(1, n_out - 1)
+    i0 = np.minimum(np.floor(pos).astype(np.int64), n_in - 2)
+    f = (pos - i0).astype(np.float32)
+    rows = np.arange(n_out)
+    a[rows, i0] = 1 - f
+    a[rows, i0 + 1] += f
+    return a
+
+
+def mesh_fields(mesh, box, n, size, low=160, iterations=30):
+    """Champ à rebours dx, dy (taille `size` = w, h) de la torsion : la sortie en p montre la base en p + d(p)."""
+    w, h = size
+    if not np.any(np.abs(mesh - mesh_rest(box, n)) > 1e-9):
+        return np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
+    lw, lh = min(w, max(16, min(low, -(-w // 4)))), min(h, max(16, min(low, -(-h // 4))))
+    px, py = np.meshgrid(np.linspace(0, w - 1, lw), np.linspace(0, h - 1, lh))
+    qx, qy = px.copy(), py.copy()
+    for k in range(iterations):                      # q + D(q) = p ; amorti : torsions fortes comprises
+        dx, dy = mesh_displacement(mesh, box, n, qx, qy)
+        step = 1.0 if k < 4 else 0.7
+        qx += step * (px - dx - qx)
+        qy += step * (py - dy - qy)
+    ax, ay = _interp_matrix(w, lw), _interp_matrix(h, lh)
+    fx = ay @ (qx - px).astype(np.float32) @ ax.T
+    fy = ay @ (qy - py).astype(np.float32) @ ax.T
+    return fx.astype(np.float32), fy.astype(np.float32)
+
+
+def _remap(arr, mx, my):
+    """Lecture bilinéaire de `arr` aux positions mx, my (OpenCV si présent, bords prolongés)."""
+    mx, my = np.asarray(mx, np.float32), np.asarray(my, np.float32)
+    try:
+        import cv2
+        out = cv2.remap(np.ascontiguousarray(arr, np.float32), np.ascontiguousarray(mx),
+                        np.ascontiguousarray(my), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if isinstance(out, np.ndarray) and out.shape == mx.shape + arr.shape[2:]:
+            return out
+    except Exception:   # OpenCV absent ou carte refusée : lecture numpy
+        pass
+    return _bilinear(arr, mx, my)
+
+
 def edits_empty(edits) -> bool:
     return (edits is None or (not np.any(edits["dx"]) and not np.any(edits["dy"])
                               and bool(np.all(edits["erase"] >= 0.999))))
 
 
 def apply_edits(part: Image.Image, edits) -> Image.Image:
-    """Retouches de l'éditeur (déformation, gomme) appliquées à la partie RGBA `part`, de même cadrage que la partie
+    """Retouches de l'éditeur (torsion, gomme) appliquées à la partie RGBA `part`, de même cadrage que la partie
     de l'éditeur à une échelle près (pleine résolution : champs agrandis, déplacements mis à l'échelle)."""
     if edits_empty(edits):
         return part
@@ -88,7 +187,7 @@ def apply_edits(part: Image.Image, edits) -> Image.Image:
     base = base.copy()
     base[..., 3] *= grow(edits["erase"])
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    out = _bilinear(base, xx + dx, yy + dy)
+    out = _remap(base, xx + dx, yy + dy)
     return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8), "RGBA")
 
 
@@ -344,7 +443,7 @@ def build_montage(target_path, source_path, source_mask, placement, out_dir, har
     _, t_factor = detourage.working_copy(target)
     _, s_factor = detourage.working_copy(source)
     part = cut_out(source, source_mask, soften=1.5 * s_factor)
-    part = apply_edits(part, placement.get("edits"))   # déformation et gomme de l'éditeur
+    part = apply_edits(part, placement.get("edits"))   # torsion et gomme de l'éditeur
     scale = placement["scale"] * t_factor / s_factor   # échelle travail -> échelle pleine résolution
     part = transform_part(part, scale, placement["angle"], placement["flip"])
     cx, cy = placement["cx"] * t_factor, placement["cy"] * t_factor
@@ -386,7 +485,7 @@ def build_fitted_montage(target_path, source_path, src_mask, dst_mask, fit, plac
     part, _ = portion_fit.warp_portion(source, src_mask, s_factor, fit, dst_mask, t_factor, target.size,
                                        clip=not keep_shape)
     if not edits_empty(placement.get("edits")):
-        log("Retouches de l'éditeur (déformation, gomme) en pleine résolution")
+        log("Retouches de l'éditeur (torsion, gomme) en pleine résolution")
         part = apply_edits(part, placement["edits"])
     part = transform_part(part, placement["scale"], placement["angle"], placement["flip"])
     cx, cy = placement["cx"] * t_factor, placement["cy"] * t_factor
@@ -459,7 +558,8 @@ class PasteEditor(tk.Toplevel):
         self._drag = None
         self._job = None
         self._cache = None   # (scale, angle, flip, display) -> partie transformée à l'échelle d'affichage
-        self.tool = tk.StringVar(value="move")   # move : placer ; warp : déformer ; erase : gommer
+        self.tool = tk.StringVar(value="move")   # move : placer ; warp : torsion ; erase : gommer
+        self.grid_n = tk.StringVar(value=GRID_LABELS[GRID_DEFAULT])
         self.brush = 40.0                        # rayon du pinceau, en pixels d'écran
         self._version = 0
         self._init_edits(self.part)
@@ -489,9 +589,14 @@ class PasteEditor(tk.Toplevel):
         tools = ttk.Frame(self, padding=(12, 0, 12, 6))
         tools.pack(side="top", fill="x")
         ttk.Label(tools, text="Outil :").pack(side="left")
-        for value, label in (("move", "✥ Placer"), ("warp", "〰 Déformer"), ("erase", "⌫ Gommer")):
+        for value, label in (("move", "✥ Placer"), ("warp", "⌗ Torsion"), ("erase", "⌫ Gommer")):
             ttk.Radiobutton(tools, text=label, value=value, variable=self.tool,
                             command=self._tool_changed).pack(side="left", padx=(8, 0))
+        ttk.Label(tools, text="Grille :").pack(side="left", padx=(16, 0))
+        grid_box = ttk.Combobox(tools, textvariable=self.grid_n, values=list(GRID_LABELS.values()),
+                                state="readonly", width=6)
+        grid_box.pack(side="left", padx=(6, 0))
+        grid_box.bind("<<ComboboxSelected>>", lambda e: self._grid_changed())
         self.undo_btn = ttk.Button(tools, text="↶ Annuler (Ctrl+Z)", command=self._undo_edit, state="disabled")
         self.undo_btn.pack(side="left", padx=(16, 0))
         self.reset_btn = ttk.Button(tools, text="Effacer les retouches", command=self._reset_edits,
@@ -513,7 +618,7 @@ class PasteEditor(tk.Toplevel):
         c.bind("<ButtonRelease-1>", self._release)
         c.bind("<ButtonRelease-3>", self._release)
         c.bind("<Motion>", self._hover)
-        c.bind("<Leave>", lambda e: self.canvas.delete("brush"))
+        c.bind("<Leave>", lambda e: (setattr(self, "_mouse", None), self.canvas.delete("brush")))
         c.bind("<MouseWheel>", self._wheel)                  # Windows
         c.bind("<Button-4>", lambda e: self._zoom(1.05))     # Linux
         c.bind("<Button-5>", lambda e: self._zoom(1 / 1.05))
@@ -567,6 +672,7 @@ class PasteEditor(tk.Toplevel):
         self._photo = ImageTk.PhotoImage(shown)
         self.canvas.delete("all")
         self.canvas.create_image(ox, oy, anchor="nw", image=self._photo)
+        self._draw_mesh()
         self._draw_brush()
         self.info.configure(text=f"Taille {self.p['scale'] * 100:.0f} %  ·  rotation {self.p['angle']:.1f}°  ·  "
                                  f"{'miroir' if self.p['flip'] else 'sens normal'}  ·  centre "
@@ -586,6 +692,11 @@ class PasteEditor(tk.Toplevel):
 
     def _release(self, e):
         self._drag = None
+        if self._stroke and self._stroke.get("mesh0") is not None:
+            self._stroke = None
+            self._dragging = False
+            self._apply_mesh()   # torsion définitive (dernier mouvement compris)
+            return
         self._stroke = None
         self._dragging = False
         self._schedule()
@@ -622,7 +733,9 @@ class PasteEditor(tk.Toplevel):
 
     def _wheel(self, e):
         step = 1 if e.delta > 0 else -1
-        if self.tool.get() != "move":   # outils de retouche : taille du pinceau
+        if self.tool.get() == "warp":
+            return
+        if self.tool.get() != "move":   # gomme : taille du pinceau
             self._brush_size(1.1 if step > 0 else 1 / 1.1, e)
             return
         if e.state & 0x0001:   # Maj : rotation
@@ -632,15 +745,18 @@ class PasteEditor(tk.Toplevel):
             self._zoom(1.05 if step > 0 else 1 / 1.05)
 
     def _zoom(self, factor):
+        if self.tool.get() == "warp":
+            return
         if self.tool.get() != "move":   # Linux (boutons 4 / 5) : taille du pinceau
             self._brush_size(factor)
             return
         self.p["scale"] = float(np.clip(self.p["scale"] * factor, 0.02, 20.0))
         self._schedule()
 
-    # --- retouches : déformation et gomme ---
-    UNDO_MAX = 8
-    PAD_RATIO = 0.15   # marge transparente autour de la partie : on peut pousser des pixels au-delà de son bord
+    # --- retouches : torsion et gomme ---
+    UNDO_MAX = 12
+    PAD_RATIO = 0.2    # marge transparente autour de la partie : la torsion peut l'étirer au-delà de son bord
+    HIT = 9            # rayon de prise d'un point de la grille, en pixels d'écran
 
     def _init_edits(self, part):
         """Nouvelle partie (ou retouches effacées) : base avec marge, champs nuls, gomme à 1."""
@@ -654,8 +770,12 @@ class PasteEditor(tk.Toplevel):
         self.dx = np.zeros((h, w), np.float32)
         self.dy = np.zeros((h, w), np.float32)
         self.erase = np.ones((h, w), np.float32)
+        self._box = (pw, ph, pw + part.width - 1, ph + part.height - 1)
+        self._n = self._grid_value()
+        self.mesh = mesh_rest(self._box, self._n)
         self._undo = []
         self._stroke = None
+        self._mesh_job = None
         self._rebuild()
 
     def _rebuild(self, box=None):
@@ -669,8 +789,7 @@ class PasteEditor(tk.Toplevel):
         x0, y0, x1, y1 = (int(max(0, box[0])), int(max(0, box[1])), int(min(w, box[2])), int(min(h, box[3])))
         if x1 > x0 and y1 > y0:
             yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
-            self._out[y0:y1, x0:x1] = _bilinear(self._eff, xx + self.dx[y0:y1, x0:x1],
-                                                yy + self.dy[y0:y1, x0:x1])
+            self._out[y0:y1, x0:x1] = _remap(self._eff, xx + self.dx[y0:y1, x0:x1], yy + self.dy[y0:y1, x0:x1])
         self.part = Image.fromarray(np.clip(self._out + 0.5, 0, 255).astype(np.uint8), "RGBA")
         self._version += 1
         self._cache = None
@@ -708,52 +827,157 @@ class PasteEditor(tk.Toplevel):
         d, _, _ = self._view()
         return max(1.5, self.brush / (d * self.p["scale"]))
 
-    def _stroke_start(self, e, restore):
-        self._undo.append((self.dx.copy(), self.dy.copy(), self.erase.copy()))
+    def _snapshot(self):
+        self._undo.append((self.dx.copy(), self.dy.copy(), self.erase.copy(), self.mesh.copy(), self._n))
         del self._undo[:-self.UNDO_MAX]
+
+    def _stroke_start(self, e, restore):
+        if self.tool.get() == "warp":
+            self._mesh_start(e)
+            return
+        self._snapshot()
         self._stroke = dict(last=self._screen_to_part(e.x, e.y), restore=restore)
         self._dragging = True
-        if self.tool.get() == "erase":
-            self._erase_at(*self._stroke["last"], restore)
-            self._schedule()
+        self._erase_at(*self._stroke["last"], restore)
+        self._schedule()
 
     def _stroke_move(self, e):
         self._hover(e)
         if not self._stroke:
             return
         point = self._screen_to_part(e.x, e.y)
-        if self.tool.get() == "warp":
-            self._push(self._stroke["last"], point)
-        else:   # gomme : points intermédiaires, trait continu même en glissant vite
-            (ax, ay), (bx, by) = self._stroke["last"], point
-            r = self._part_radius()
-            n = max(1, int(np.hypot(bx - ax, by - ay) / max(1.0, r / 3)))
-            for t in np.linspace(1 / n, 1, n):
-                self._erase_at(ax + (bx - ax) * t, ay + (by - ay) * t, self._stroke["restore"])
+        if self._stroke.get("mesh0") is not None:   # torsion
+            self._mesh_drag(point)
+            return
+        # gomme : points intermédiaires, trait continu même en glissant vite
+        (ax, ay), (bx, by) = self._stroke["last"], point
+        r = self._part_radius()
+        n = max(1, int(np.hypot(bx - ax, by - ay) / max(1.0, r / 3)))
+        for t in np.linspace(1 / n, 1, n):
+            self._erase_at(ax + (bx - ax) * t, ay + (by - ay) * t, self._stroke["restore"])
         self._stroke["last"] = point
         self._schedule()
 
-    def _push(self, a, b):
-        """Déformation « pousser » : les pixels autour de a suivent le geste a -> b (atténuation douce)."""
-        (ax, ay), (bx, by) = a, b
-        ddx, ddy = bx - ax, by - ay
-        if not ddx and not ddy:
-            return
-        r = self._part_radius()
-        x0, y0 = int(ax - r - abs(ddx)) - 1, int(ay - r - abs(ddy)) - 1
-        x1, y1 = int(ax + r + abs(ddx)) + 2, int(ay + r + abs(ddy)) + 2
+    # --- torsion ---
+    def _grid_value(self):
+        label = self.grid_n.get() if hasattr(self, "grid_n") else GRID_LABELS[GRID_DEFAULT]
+        return next((k for k, v in GRID_LABELS.items() if v == label), GRID_DEFAULT)
+
+    def _part_to_screen(self, px, py):
+        """Pixel de la partie -> point de l'écran (inverse de _screen_to_part)."""
+        d, ox, oy = self._view()
         h, w = self.dx.shape
-        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
-        if x1 <= x0 or y1 <= y0:
+        a = (np.asarray(px, np.float64) - w / 2) * self.p["scale"]
+        b = (np.asarray(py, np.float64) - h / 2) * self.p["scale"]
+        if self.p["flip"]:
+            a = -a
+        th = np.radians(self.p["angle"])
+        rx, ry = a * np.cos(th) + b * np.sin(th), -a * np.sin(th) + b * np.cos(th)
+        return ox + (self.p["cx"] + rx) * d, oy + (self.p["cy"] + ry) * d
+
+    def _hit_point(self, x, y):
+        """Point de la grille sous le curseur (ligne, colonne) ou None."""
+        sx, sy = self._part_to_screen(self.mesh[..., 0], self.mesh[..., 1])
+        dist = np.hypot(sx - x, sy - y)
+        j, i = np.unravel_index(int(np.argmin(dist)), dist.shape)
+        return (j, i) if dist[j, i] <= self.HIT else None
+
+    def _mesh_param_at(self, x, y):
+        """Paramètres (u, v) de la grille sous le point d'écran (via le champ actuel), None hors de la grille."""
+        px, py = self._screen_to_part(x, y)
+        h, w = self.dx.shape
+        if not (0 <= px <= w - 1 and 0 <= py <= h - 1):
+            return None
+        qx = px + float(_bilinear(self.dx, np.float32(px), np.float32(py)))
+        qy = py + float(_bilinear(self.dy, np.float32(px), np.float32(py)))
+        u, v = mesh_params(self._box, self._n, qx, qy)
+        n = self._n
+        return (float(u), float(v)) if -1e-6 <= u <= n + 1e-6 and -1e-6 <= v <= n + 1e-6 else None
+
+    def _mesh_start(self, e):
+        hit = self._hit_point(e.x, e.y)
+        n = self._n
+        if hit is not None:
+            weights = np.zeros((n + 1, n + 1))
+            weights[hit] = 1.0
+        else:
+            uv = self._mesh_param_at(e.x, e.y)
+            if uv is None:   # hors de la grille : rien à tordre
+                self._stroke = None
+                return
+            # glisser l'intérieur : les points voisins suivent (atténuation bilinéaire), normalisés pour que le
+            # pixel saisi suive exactement le curseur
+            u, v = uv
+            ii, jj = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
+            fall = np.clip(1 - np.abs(ii - u), 0, 1) * np.clip(1 - np.abs(jj - v), 0, 1)
+            basis = _cr_weights([v], n)[0][:, None] * _cr_weights([u], n)[0][None, :]
+            weights = fall / max(1e-6, float((basis * fall).sum()))
+        self._snapshot()
+        self._stroke = dict(start=self._screen_to_part(e.x, e.y), mesh0=self.mesh.copy(), weights=weights,
+                            point=hit, restore=False)
+        self._dragging = True
+        self._schedule()
+
+    def _mesh_drag(self, point):
+        st = self._stroke
+        ddx, ddy = point[0] - st["start"][0], point[1] - st["start"][1]
+        self.mesh = st["mesh0"] + st["weights"][..., None] * np.array([ddx, ddy])
+        self._draw_mesh()   # la grille suit le curseur tout de suite ; l'image dès que possible
+        if self._mesh_job is None:
+            self._mesh_job = self.after(12, lambda: self._apply_mesh(fast=True))
+
+    def _apply_mesh(self, fast=False):
+        """Champ de la torsion recalculé ; fast : pendant le glisser, champ plus grossier (recalculé finement au
+        relâcher)."""
+        if self._mesh_job is not None:
+            try:
+                self.after_cancel(self._mesh_job)
+            except (tk.TclError, ValueError):
+                pass
+        self._mesh_job = None
+        h, w = self.dx.shape
+        self.dx, self.dy = mesh_fields(self.mesh, self._box, self._n, (w, h),
+                                       **(dict(low=80, iterations=24) if fast else {}))
+        self._rebuild()
+        self._schedule()
+
+    def _grid_changed(self):
+        """Nouvelle finesse de grille : la torsion en cours est reprise par la nouvelle grille."""
+        n = self._grid_value()
+        if n == self._n:
             return
-        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
-        wgt = np.clip(1 - ((xx - ax) ** 2 + (yy - ay) ** 2) / (r * r), 0, 1) ** 2
-        qx, qy = xx - wgt * ddx, yy - wgt * ddy   # la sortie en p montre ce qui était en p − w·δ
-        new_dx = _bilinear(self.dx, qx, qy) - wgt * ddx
-        new_dy = _bilinear(self.dy, qx, qy) - wgt * ddy
-        self.dx[y0:y1, x0:x1] = new_dx
-        self.dy[y0:y1, x0:x1] = new_dy
-        self._rebuild((x0, y0, x1, y1))
+        self._snapshot()
+        rest = mesh_rest(self._box, n)
+        dx, dy = mesh_displacement(self.mesh, self._box, self._n, rest[..., 0], rest[..., 1])
+        self.mesh = rest + np.stack([dx, dy], -1)
+        self._n = n
+        self._apply_mesh()
+
+    def _draw_mesh(self):
+        self.canvas.delete("mesh")
+        if self.tool.get() != "warp":
+            return
+        n, steps = self._n, 12
+        t = np.linspace(0, n, n * steps + 1)
+        lines = []
+        for k in range(n + 1):   # lignes de la grille, courbes : la surface évaluée le long de chaque ligne
+            for u, v in ((t, np.full_like(t, k)), (np.full_like(t, k), t)):
+                x0, y0, x1, y1 = self._box
+                qx, qy = x0 + u / n * (x1 - x0), y0 + v / n * (y1 - y0)
+                dx, dy = mesh_displacement(self.mesh, self._box, n, qx, qy)
+                lines.append(self._part_to_screen(qx + dx, qy + dy))
+        for colour, width in (("#000000", 3), ("#ffffff", 1)):
+            for sx, sy in lines:
+                self.canvas.create_line(*np.stack([sx, sy], 1).ravel().tolist(), fill=colour, width=width,
+                                        tags="mesh")
+        sx, sy = self._part_to_screen(self.mesh[..., 0], self.mesh[..., 1])
+        active = self._stroke.get("point") if self._stroke else None
+        for j in range(n + 1):
+            for i in range(n + 1):
+                r = 5 if active == (j, i) else 4
+                self.canvas.create_rectangle(sx[j, i] - r, sy[j, i] - r, sx[j, i] + r, sy[j, i] + r,
+                                             fill="#ffffff" if active != (j, i) else "#3b82f6", outline="#000000",
+                                             tags="mesh")
 
     def _erase_at(self, px, py, restore):
         """Gomme (ou restauration) en un point de la partie affichée ; la gomme est posée sous les pixels
@@ -777,27 +1001,32 @@ class PasteEditor(tk.Toplevel):
     def _undo_edit(self):
         if not self._undo:
             return
-        self.dx, self.dy, self.erase = self._undo.pop()
+        if self._mesh_job is not None:
+            self.after_cancel(self._mesh_job)
+            self._mesh_job = None
+        self.dx, self.dy, self.erase, self.mesh, self._n = self._undo.pop()
+        self.grid_n.set(GRID_LABELS[self._n])
         self._rebuild()
         self._schedule()
 
     def _reset_edits(self):
         if self._is_plain():
             return
-        self._undo.append((self.dx.copy(), self.dy.copy(), self.erase.copy()))
-        del self._undo[:-self.UNDO_MAX]
+        self._snapshot()
         self.dx[:] = 0
         self.dy[:] = 0
         self.erase[:] = 1
+        self.mesh = mesh_rest(self._box, self._n)
         self._rebuild()
         self._schedule()
 
     def _tool_changed(self):
         tool = self.tool.get()
         self.help.configure(text=HELP_TOOLS[tool])
-        self.canvas.configure(cursor="crosshair" if tool != "move" else "")
-        self.brush_info.configure(text="" if tool == "move" else f"Pinceau : {self.brush:.0f} px")
+        self.canvas.configure(cursor="crosshair" if tool == "erase" else "")
+        self.brush_info.configure(text=f"Pinceau : {self.brush:.0f} px" if tool == "erase" else "")
         self.canvas.delete("brush")
+        self._draw_mesh()
 
     def _brush_size(self, factor, e=None):
         self.brush = float(np.clip(self.brush * factor, 4, 400))
@@ -807,12 +1036,16 @@ class PasteEditor(tk.Toplevel):
 
     def _hover(self, e):
         self._mouse = (e.x, e.y)
+        if self.tool.get() == "warp" and not self._stroke:   # curseur : point saisissable / zone à tordre
+            cursor = "hand2" if self._hit_point(e.x, e.y) else ("fleur" if self._mesh_param_at(e.x, e.y) else "")
+            if str(self.canvas.cget("cursor")) != cursor:
+                self.canvas.configure(cursor=cursor)
         self._draw_brush()
 
     def _draw_brush(self):
         self.canvas.delete("brush")
         mouse = getattr(self, "_mouse", None)
-        if self.tool.get() == "move" or mouse is None:
+        if self.tool.get() != "erase" or mouse is None:
             return
         x, y, r = mouse[0], mouse[1], self.brush
         self.canvas.create_oval(x - r, y - r, x + r, y + r, outline="#ffffff", width=1, tags="brush")
@@ -836,7 +1069,7 @@ class PasteEditor(tk.Toplevel):
         """Bascule entre la partie calée déformée (contour épousé) et la partie calée sans déformation : le
         réglage fin déjà fait (décalage, taille, rotation, miroir) est conservé."""
         if not self._is_plain() and not messagebox.askyesno(
-                "Garder la forme", "Les retouches (déformation, gomme) sont faites sur l'autre variante de la "
+                "Garder la forme", "Les retouches (torsion, gomme) sont faites sur l'autre variante de la "
                                    "partie : elles seront effacées.\n\nChanger quand même ?", parent=self):
             self.keep_shape.set(not self.keep_shape.get())
             return

@@ -5,8 +5,9 @@ portion source est calée sur la portion cible :
 
 1. Calage global : centre, orientation et étendue des deux silhouettes (moments d'ordre 2), puis optimisation
    de la superposition (IoU) sur translation, rotation et échelles horizontale / verticale indépendantes
-   (une épaule plus large, un torse plus long s'ajustent). Les deux sens de l'axe principal sont essayés ; les
-   rotations fortes sont légèrement pénalisées (personnes en général debout sur les deux photos).
+   (une épaule plus large, un torse plus long s'ajustent). Départs essayés : partie droite (sans rotation) et
+   axes principaux alignés dans les deux sens ; la rotation est pénalisée (personnes en général droites sur les
+   deux photos), une vraie inclinaison reste trouvée.
 2. Déformation souple (option) : le contour de la portion source est rapproché de celui de la cible par une
    spline de plaque mince lissée et bornée (pas de déformation brutale à l'intérieur).
 3. Warp pleine résolution : la portion source, à sa vraie taille, est ré-échantillonnée directement dans le
@@ -53,6 +54,16 @@ def _moments(a: np.ndarray):
     vals, vecs = np.linalg.eigh(cov)          # valeurs croissantes
     order = vals.argsort()[::-1]
     return c, np.sqrt(np.maximum(vals[order], 1e-6)), vecs[:, order]
+
+
+ROTATION_PENALTY = 0.15   # coût d'un quart de tour (en points de superposition) : les personnes sont en général
+                          # droites sur les deux photos ; une vraie inclinaison (bras à 40°) reste trouvée
+
+
+def _axis_spread(a: np.ndarray):
+    """Étendue horizontale et verticale (écarts-types) d'une silhouette."""
+    ys, xs = np.nonzero(a > 0.5)
+    return np.array([max(xs.std(), 1e-3), max(ys.std(), 1e-3)])
 
 
 def _rot(theta):
@@ -119,22 +130,30 @@ def fit_portions(src_mask: Image.Image, dst_mask: Image.Image, soft=True, allow_
     ang_d = np.arctan2(vec_d[1, 0], vec_d[0, 0])
     scale0 = sig_d / sig_s                              # étendues le long des axes principaux
 
+    upright = _axis_spread(d) / _axis_spread(s)          # sans rotation : largeurs et hauteurs rapprochées
     best = None
     mirrors = (False, True) if allow_mirror else (False,)
     for mirror in mirrors:
         src = s[:, ::-1] if mirror else s
         c_src = np.array([src.shape[1] - 1 - cs[0], cs[1]]) if mirror else cs
         a_s = (np.pi - ang_s) if mirror else ang_s
+        # Départs : « droit » (sans rotation, toujours essayé : sinon, quand la portion source est plus haute que
+        # large et la destination plus large que haute, seuls des départs à ±90° étaient essayés et la partie
+        # arrivait tournée d'un quart de tour), puis axes principaux alignés (dans les deux sens).
+        starts = [np.array([0.0, 0.0, 0.0, np.log(upright[0]), np.log(upright[1])])]
         for flip_axis in (0.0, np.pi):                  # sens de l'axe principal ambigu
             ang0 = ang_d - a_s + flip_axis
             ang0 = (ang0 + np.pi) % (2 * np.pi) - np.pi
             # échelles initiales exprimées dans le repère des axes (approximation : axes alignés après rotation)
-            p0 = np.array([0.0, 0.0, ang0, np.log(scale0.mean()), np.log(scale0.mean())])
+            starts.append(np.array([0.0, 0.0, ang0, np.log(scale0.mean()), np.log(scale0.mean())]))
+        for p0 in starts:
 
             def cost(p, src=src, c_src=c_src):
                 m = affine_from_params(p, c_src, cd)
                 w = warp_mask_np(src, m, d.shape)
-                return -_iou(w, d) + 0.02 * abs(p[2]) / np.pi + 0.05 * abs(p[3] - p[4])
+                ang = (p[2] + np.pi) % (2 * np.pi) - np.pi
+                return (-_iou(w, d) + ROTATION_PENALTY * (ang / (np.pi / 2)) ** 2
+                        + 0.05 * abs(p[3] - p[4]))
 
             res = minimize(cost, p0, method="Nelder-Mead",
                            options=dict(maxiter=600, xatol=1e-3, fatol=1e-4,

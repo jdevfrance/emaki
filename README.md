@@ -288,11 +288,16 @@ titre et sur l'écran de démarrage ; elle est définie dans `version.py`.
      - **Rapprocher les couleurs** (à décocher pour un vêtement : sinon il prend la teinte de ce qu'il couvre) ;
      - **Garder la forme** : même calage, sans déformation du contour ni découpe sur la portion peinte
        (vêtements : coupe et plis gardés) ;
-     - **Outil** : *✥ Placer* (ci-dessus), *〰 Déformer* (glisser pousse les pixels sous le pinceau, façon
-       « Fluidité », pour épouser un contour) ou *⌫ Gommer* (clic gauche efface, clic droit restaure) ; molette :
-       taille du pinceau (cercle affiché), **Ctrl+Z** annule le dernier coup, « Effacer les retouches ». Les
-       retouches suivent la partie (taille, rotation, miroir) et sont reportées sur le montage en pleine
-       résolution ; la gomme suit les pixels déformés.
+     - **Outil** : *✥ Placer* (ci-dessus), *⌗ Torsion* ou *⌫ Gommer* :
+       - *Torsion* (comme l'outil Torsion de Photoshop) : une grille est posée sur la partie ; glisser un
+         **point** de la grille le déplace (le pixel dessous le suit exactement, la surface reste lisse), glisser
+         l'**intérieur** d'une case la tord (les points voisins suivent, le pixel saisi reste sous le curseur).
+         **Grille** : 2 × 2, 3 × 3 (défaut), 4 × 4 ou 6 × 6 cases, plus de points pour un réglage plus local ;
+         changer de grille garde la torsion en cours. Main sur un point, croix dans la grille ;
+       - *Gommer* : clic gauche efface, clic droit restaure ; molette : taille du pinceau (cercle affiché) ;
+       - **Ctrl+Z** annule la dernière retouche, « Effacer les retouches » remet la grille au repos. Les
+         retouches suivent la partie (taille, rotation, miroir) et sont reportées sur le montage en pleine
+         résolution ; la gomme suit les pixels tordus.
   5. Montage en pleine résolution, qui devient l'image de départ, zone masquée avec une **force variable**
      (au lieu d'une seule force, qui laissait l'effet « copier-coller ») :
      - **Cœur** (0,35) : intérieur de la partie collée, peu redessiné : forme et détails gardés ;
@@ -389,7 +394,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `face_swap_engine.py`, `gfpgan_arch.py` | face swap et réseau GFPGAN |
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
-| `paste_editor.py` | collage d'une partie d'une photo source : placement, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
+| `paste_editor.py` | collage d'une partie d'une photo source : placement, torsion (grille façon Photoshop) et gomme, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
 | `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④ pour Chroma, de ⑤ et ⑥ pour Wan) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
