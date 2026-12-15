@@ -92,6 +92,20 @@ Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la mê
 Aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
 et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.
 
+## Prompt négatif en deux champs (② et ④)
+
+- **Prompt négatif de cette image** : ce qu'on veut éviter sur l'image en cours (barbe, HDR, objet en trop…). C'est
+  lui que remplacent Prompt IA, « ✨ Corriger », « 🔁 Améliorer d'après l'image », « Rendu naturel » et les prompts
+  enregistrés.
+- **+ négatif générique** : les défauts à éviter sur toutes les images (anatomie, membres, mains, doigts, visage
+  déformés). Gardé d'une image et d'une session à l'autre, jamais remplacé ; ↺ le remet par défaut ; décoché, il
+  n'est pas utilisé. Chaque onglet (② et ④) a le sien.
+- À la génération (et dans « Comment le modèle lit ce prompt »), les deux sont **concaténés** : le négatif de l'image
+  tel quel, puis les termes du générique qu'il ne contient pas déjà (comparaison sans tenir compte de la casse). Le
+  PNG garde le négatif complet. Un négatif proposé par Prompt IA ou par la correction perd les termes déjà présents
+  dans le générique, pour ne pas les avoir en double.
+- Comme tout négatif, il n'agit qu'avec un **CFG supérieur à 1** (Chroma HD) : sans effet avec Chroma Flash (CFG 1).
+
 ## Prompt IA (✍)
 
 Un modèle de langage local écrit le prompt à votre place. Rien ne sort de la machine.

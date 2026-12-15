@@ -24,6 +24,7 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 import functools
 import json
 import random
+import re
 import struct
 import time
 from dataclasses import dataclass
@@ -67,6 +68,51 @@ STAGES_T2I = [
 # Prompt négatif proposé par l'auteur de Chroma (utile seulement si CFG > 1).
 DEFAULT_NEGATIVE = ("low quality, ugly, unfinished, out of focus, deformed, disfigure, blurry, smudged, "
                     "restricted palette, flat colors")
+
+# Négatif générique : défauts de corps qu'on veut éviter sur toutes les images. Saisi à part dans ② et ④, il est
+# ajouté à la suite du négatif propre à l'image au moment de générer (termes déjà présents non répétés).
+DEFAULT_GENERIC_NEGATIVE = ("bad anatomy, deformed body, disproportionate body, malformed limbs, extra limbs, "
+                            "missing limbs, extra arms, fused arms, deformed elbows, extra legs, deformed hands, "
+                            "bad hands, extra fingers, missing fingers, fused fingers, deformed feet, deformed face, "
+                            "asymmetrical eyes, disfigured, mutated")
+
+
+def negative_terms(text):
+    """Termes d'un prompt négatif (séparés par des virgules ou des retours à la ligne), espaces nettoyés."""
+    return [" ".join(t.split()) for t in re.split(r"[,\n]", text or "") if t.strip(" \t\r.;")]
+
+
+def _term_key(term):
+    return " ".join(term.lower().strip(" \t\r.;").split())
+
+
+def merge_negatives(specific, generic):
+    """Négatif envoyé au modèle : celui de l'image tel quel, puis les termes du générique qu'il n'a pas déjà.
+    Sans terme nouveau, le négatif de l'image est rendu inchangé (même image à seed égal)."""
+    specific = (specific or "").strip()
+    seen = {_term_key(t) for t in negative_terms(specific)}
+    extra = []
+    for term in negative_terms(generic):
+        key = _term_key(term)
+        if key and key not in seen:
+            seen.add(key)
+            extra.append(term)
+    if not extra:
+        return specific
+    if not specific:
+        return ", ".join(extra)
+    return specific.rstrip(" ,") + ", " + ", ".join(extra)
+
+
+def strip_generic_terms(text, generic):
+    """Retire d'un négatif (proposé par Prompt IA, la correction, lu dans un PNG…) les termes du générique, qui
+    sont déjà ajoutés à la génération. Rendu inchangé si aucun terme n'est retiré."""
+    keys = {_term_key(t) for t in negative_terms(generic)}
+    if not keys or not text:
+        return text
+    terms = negative_terms(text)
+    kept = [t for t in terms if _term_key(t) not in keys]
+    return text if len(kept) == len(terms) else ", ".join(kept)
 
 # Préréglage « Rendu naturel » : négatif qui repousse la sursaturation au lieu des couleurs ternes,
 # CFG un peu plus bas et APG (anti-saturation).

@@ -69,6 +69,7 @@ import sdxl_i2i
 from chroma_t2i import REQUIRED_BASE_FILES as CHROMA_BASE_FILES
 from chroma_t2i import (
     CHROMA_BASE,
+    DEFAULT_GENERIC_NEGATIVE,
     DEFAULT_NEGATIVE,
     IMAGES_DIR,
     NATURAL_PRESET,
@@ -78,6 +79,8 @@ from chroma_t2i import (
     fit_init_size,
     is_grayscale,
     generate_t2i,
+    merge_negatives,
+    strip_generic_terms,
     recommended,
 )
 
@@ -2824,11 +2827,12 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         self._build_prompt_tools(body)
         ttk.Button(body, text="Envoyer ce prompt vers ⑤ Image → Vidéo  →",
                    command=self._send_prompt_only).pack(fill="x", pady=(8, 0))
-        ttk.Label(body, text="Prompt négatif · utilisé seulement si CFG > 1", style="Muted.TLabel").pack(
+        ttk.Label(body, text="Prompt négatif de cette image · utilisé seulement si CFG > 1", style="Muted.TLabel").pack(
             anchor="w", pady=(12, 6))
         self.negative = text_area(body, 3)
         self.negative.pack(fill="x")
         library.attach(self.prompt, self.negative)
+        self._build_generic_negative(body)
 
         outer, body = card(left, "Paramètres")
         outer.pack(**gap)
@@ -2927,6 +2931,49 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             "Rapide : image approchée, floue, sans coût notable.\nNet : chaque step décodé par le VAE comme "
             "l'image finale (en demi-taille au-delà de 900 px : ≈ 0,1 à 0,3 s de plus par step).")
         self._build_models(left, gap)
+
+    def _build_generic_negative(self, body):
+        """Négatif générique (corps, mains, visage déformés…) : gardé d'une image à l'autre, ajouté à la suite du
+        négatif de l'image au moment de générer."""
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(10, 6))
+        self.generic_var = tk.BooleanVar(value=True)
+        use = ttk.Checkbutton(head, variable=self.generic_var, text="+ négatif générique (corps, mains, visage…)",
+                              command=self._toggle_generic)
+        use.pack(side="left")
+        Tooltip(use, lambda: "Défauts à éviter sur toutes les images. À la génération, ces termes sont ajoutés à la "
+                             "suite du négatif de l'image (ceux qu'il contient déjà ne sont pas répétés). Ce champ "
+                             "n'est jamais remplacé : ni par Prompt IA, ni par « Corriger » ou « Améliorer », ni par "
+                             "un prompt enregistré. Le PNG garde le négatif complet.")
+        reset = ttk.Button(head, text="↺", width=3, command=self._reset_generic)
+        reset.pack(side="right")
+        Tooltip(reset, lambda: "Remettre le négatif générique par défaut.")
+        self.negative_generic = text_area(body, 3)
+        self.negative_generic.pack(fill="x")
+
+    def _toggle_generic(self):
+        self.negative_generic.configure(state="normal" if self.generic_var.get() else "disabled",
+                                        foreground=TEXT if self.generic_var.get() else MUTED)
+
+    def _reset_generic(self):
+        if self.negative_generic.cget("state") == "disabled":
+            self.generic_var.set(True)
+            self._toggle_generic()
+        replace_text_undoable(self.negative_generic, DEFAULT_GENERIC_NEGATIVE)
+
+    def generic_negative(self):
+        """Négatif générique actif ("" si décoché)."""
+        if not self.generic_var.get():
+            return ""
+        return self.negative_generic.get("1.0", "end").strip()
+
+    def full_negative(self):
+        """Négatif envoyé au modèle : celui de l'image, puis le générique."""
+        return merge_negatives(self.negative.get("1.0", "end").strip(), self.generic_negative())
+
+    def specific_negative(self, text):
+        """Négatif venant d'ailleurs (Prompt IA, correction, PNG) sans les termes du générique, déjà ajoutés."""
+        return strip_generic_terms(text, self.generic_negative())
 
     def _build_prompt_tools(self, body):
         """Boutons en plus sous le prompt : assistant de description (l'onglet Image → Image a les siens)."""
@@ -3344,6 +3391,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                                      "constructeur ?\n(Ctrl+Z dans la zone de texte pour annuler)",
                 parent=self.winfo_toplevel()):  # au-dessus d'Emaki, pas derrière
             return False
+        if negative:
+            negative = self.specific_negative(negative)
         for widget, text in ((self.prompt, prompt), (self.negative, negative)):
             if text is not None:
                 widget.edit_separator()
@@ -3376,7 +3425,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         extra = self._extra_settings()  # image de départ, force et taille (onglet Image → Image)
         return T2ISettings(
             prompt=prompt,
-            negative_prompt=self.negative.get("1.0", "end").strip(),
+            negative_prompt=self.full_negative(),
             transformer=self.transformer.get().strip(),
             text_encoder=self.text_encoder.get().strip(),
             vae=self.vae.get().strip(),
@@ -3516,8 +3565,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             cfg = float(self.cfg_var.get()) != 1.0
         except (ValueError, tk.TclError):
             cfg = True
-        analysis = prompt_analysis.analyze(tokenizer, prompt, self.negative.get("1.0", "end").strip(), cfg=cfg,
-                                           chunk=chunk)
+        analysis = prompt_analysis.analyze(tokenizer, prompt, self.full_negative(), cfg=cfg, chunk=chunk)
         analysis["prompt"] = prompt
         dialog = PromptAnalysisDialog(self, analysis, encoder, before_generate=before_generate,
                                       ask_var=self.analyze_var)
@@ -3593,7 +3641,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             except tk.TclError:
                 pass
         state.update(prompt=self.prompt.get("1.0", "end-1c"), negative_prompt=self.negative.get("1.0", "end-1c"),
-                     last_image=self.last_image)
+                     negative_generic=self.negative_generic.get("1.0", "end-1c"),
+                     use_generic_negative=bool(self.generic_var.get()), last_image=self.last_image)
         return state
 
     def set_state(self, state, hint=None):
@@ -3621,6 +3670,10 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             self.output_dir.set(str(IMAGES_DIR))
         self.prompt.insert("1.0", state.get("prompt", ""))
         self.negative.insert("1.0", state.get("negative_prompt", DEFAULT_NEGATIVE))
+        self.negative_generic.insert("1.0", state.get("negative_generic", DEFAULT_GENERIC_NEGATIVE))
+        self.negative_generic.edit_reset()
+        self.generic_var.set(bool(state.get("use_generic_negative", True)))
+        self._toggle_generic()
         self._toggle_seed()
         self._check_models()
         if state.get("last_image") and Path(state["last_image"]).is_file():
@@ -7354,7 +7407,8 @@ class ImproveDialog(tk.Toplevel):
         self.from_png = bool(prompt)
         if not prompt:   # image « privée » (sans prompt dans le PNG) ou d'un autre programme
             prompt = self.tab.prompt.get("1.0", "end").strip()
-            self.meta.setdefault("negative_prompt", self.tab.negative.get("1.0", "end").strip())
+            self.meta.setdefault("negative_prompt", self.tab.full_negative() if hasattr(self.tab, "full_negative")
+                                 else self.tab.negative.get("1.0", "end").strip())
         try:
             self.cfg = float(self.meta.get("cfg", "") or self.tab.cfg_var.get())
         except (ValueError, tk.TclError):
@@ -7570,6 +7624,8 @@ class ImproveDialog(tk.Toplevel):
             return
         replace_text_undoable(tab.prompt, prompt)
         negative = " ".join(self.negative.get("1.0", "end").split())
+        if hasattr(tab, "specific_negative"):   # termes du négatif générique : déjà ajoutés à la génération
+            negative = tab.specific_negative(negative)
         if self.negative_box.winfo_ismapped() and negative:
             replace_text_undoable(tab.negative, negative)
         seed = self.meta.get("seed", "").strip()
@@ -7901,6 +7957,8 @@ class PromptCorrectionDialog(tk.Toplevel):
             return
         targets = [(tab.prompt, prompt)]
         negative = " ".join(self.negative.get("1.0", "end").split())
+        if hasattr(tab, "specific_negative"):   # termes du négatif générique : déjà ajoutés à la génération
+            negative = tab.specific_negative(negative)
         if self.negative_box.winfo_ismapped() and self.negative_var.get() and negative \
                 and not tab.negative.get("1.0", "end").strip():
             targets.append((tab.negative, negative))

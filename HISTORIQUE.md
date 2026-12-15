@@ -63,6 +63,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Prompt IA : section « plusieurs personnes » (étiquettes, disposition, points de contact), cadrage de groupe, règle dans les corrections (version 2026.12.13-15) |
 | 2026-12-13 | — | ✨ Corriger (Chroma et Wan) : détails remis dans l'ordre par catégorie même dans un prompt en phrases ; la phrase la plus récente gagne (version 2026.12.13-16) |
 | 2026-12-13 | — | Prompt IA → ② : une réponse sans négatif (mode brut) ne vide plus le négatif de ② (version 2026.12.13-17) |
+| 2026-12-15 | — | ② et ④ : prompt négatif en deux champs, celui de l'image et un négatif générique (corps, mains, visage) gardé d'une image à l'autre, fusionnés sans doublon à la génération (version 2026.12.15-2) |
 | 2026-12-15 | — | ④ collage : outil ⌗ Torsion façon Photoshop (grille 2 × 2 à 6 × 6, points et cases à glisser) à la place du pinceau « Déformer » ; correctif : la partie calée n'arrive plus tournée d'un quart de tour quand les deux portions ont des proportions opposées (version 2026.12.15-1) |
 | 2026-12-14 | — | ② et ④ : fenêtre « 🔁 Améliorer d'après l'image » (écarts image / prompt, prompt et négatif réécrits, relance au même seed, amelioration.json) (version 2026.12.14-1) |
 
