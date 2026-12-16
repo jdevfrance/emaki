@@ -58,6 +58,7 @@ import image_adjust
 import face_swap_engine
 import mask_editor
 import paste_editor
+import preferences_window
 import prompt_analysis
 import portion_fit
 import reference
@@ -328,8 +329,12 @@ def scroll_column(parent, button_text, command):
     scroll = ttk.Scrollbar(sidebar, orient="vertical", command=canvas.yview)
     scroll.grid(row=0, column=0, sticky="nse")
     canvas.configure(yscrollcommand=scroll.set)
-    button = ttk.Button(sidebar, text=button_text, style="Accent.TButton", command=command)
-    button.grid(row=1, column=0, sticky="ew", padx=(0, 14), pady=(14, 0))
+    bottom = ttk.Frame(sidebar)
+    bottom.grid(row=1, column=0, sticky="ew", padx=(0, 14), pady=(14, 0))
+    bottom.columnconfigure(1, weight=1)
+    sidebar.bottom = bottom   # la roue dentée des préférences s'y place (App._add_gears)
+    button = ttk.Button(bottom, text=button_text, style="Accent.TButton", command=command)
+    button.grid(row=0, column=1, sticky="ew")
     content = ttk.Frame(canvas)
     window = canvas.create_window((0, 0), window=content, anchor="nw", width=SIDEBAR_WIDTH - 14)
     content.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -376,6 +381,49 @@ def split_panes(parent, button_text, command):
     return paned, content, button, canvas, right
 
 
+def hidden_holder(owner):
+    """Cadre jamais affiché : y vivent les champs passés dans la fenêtre des préférences (les variables et les
+    widgets restent, l'onglet les utilise comme avant ; la fenêtre affiche ses propres champs)."""
+    holder = getattr(owner, "_prefs_hidden", None)
+    if holder is None:
+        holder = owner._prefs_hidden = ttk.Frame(owner)
+    return ttk.Frame(holder)   # un cadre par appel : pack et grid ne s'y mélangent pas
+
+
+def prefs_summary(body, app, page, text_fn, watch=(), button="⚙ Préférences…"):
+    """Ligne « résumé » d'un onglet (modèle utilisé…) avec un bouton qui ouvre sa page de préférences."""
+    row = ttk.Frame(body, style="Inner.TFrame")
+    row.pack(fill="x", pady=(0, 6))
+    label = ttk.Label(row, text="", style="Muted.TLabel", justify="left", wraplength=SIDEBAR_WIDTH - 170)
+    label.pack(side="left", fill="x", expand=True)
+    ttk.Button(row, text=button, command=lambda: app.open_preferences(page)).pack(side="right", padx=(8, 0))
+
+    def refresh(*_a):
+        try:
+            label.configure(text=text_fn())
+        except tk.TclError:
+            pass
+
+    for var in watch:
+        var.trace_add("write", refresh)
+    row.bind("<Configure>", lambda e: label.configure(wraplength=max(e.width - 150, 120)), add="+")
+    refresh()
+    return label
+
+
+def open_folder(folder):
+    """Ouvre un dossier dans l'Explorateur (Windows) ; ailleurs, affiche son chemin."""
+    if hasattr(os, "startfile"):
+        os.startfile(folder)
+    else:
+        messagebox.showinfo("Dossier", str(folder))
+
+
+def short_path(path, empty="non choisi"):
+    path = str(path or "").strip()
+    return Path(path).name if path else empty
+
+
 def path_row(body, label, var, browse):
     ttk.Label(body, text=label, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
     row = ttk.Frame(body, style="Inner.TFrame")
@@ -390,6 +438,7 @@ class Tooltip:
     def __init__(self, widget, text_fn, delay=450):
         self.widget, self.text_fn, self.delay = widget, text_fn, delay
         self.tip = self.job = None
+        widget._tooltip_fn = text_fn   # reprise par la fenêtre des préférences
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
@@ -1660,9 +1709,8 @@ class BuilderTab(ttk.Frame):
             ttk.Button(line, text=text, command=command).pack(side="right", padx=(8, 0))
         line = ttk.Frame(body, style="Inner.TFrame")
         line.pack(fill="x", pady=(10, 0))
-        for text, command in (("Exporter…", self._export), ("Importer…", self._import),
-                              ("Modifier le JSON", self._edit_json), ("Listes d'origine", self._reset_options)):
-            ttk.Button(line, text=text, command=command).pack(side="left", padx=(0, 8))
+        ttk.Button(line, text="⚙ Listes d'options…", command=lambda: self.app.open_preferences("builder")).pack(
+            side="left", padx=(0, 8))
         self.options_status = ttk.Label(line, text="", style="Muted.TLabel")
         self.options_status.pack(side="left", padx=(4, 0))
         Tooltip(self.options_status, lambda: "\n".join(self.builder.report.get("errors", [])))
@@ -2876,7 +2924,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                               "métadonnées), décoche « Aléatoire » et le copie dans le presse-papiers. Avec le même "
                               "prompt et les mêmes réglages, on retrouve la même image.")
         sage_ok = sage_available()
-        speed = ttk.Frame(body, style="Inner.TFrame")
+        hidden = hidden_holder(self)   # réglages de la fenêtre des préférences
+        speed = ttk.Frame(hidden, style="Inner.TFrame")
         speed.grid(row=12, column=0, columnspan=4, sticky="w", pady=(12, 0))
         sage = ttk.Checkbutton(speed, variable=self.sage_var, state="normal" if sage_ok else "disabled",
                                text="SageAttention : attention plus rapide" if sage_ok
@@ -2892,26 +2941,24 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                              "de calcul de 1 à 3 % par couche : l'image change un peu à seed égal.")
         apg = ttk.Checkbutton(body, variable=self.apg_var,
                               text="Anti-saturation (APG) : couleurs et contraste naturels avec CFG > 1")
-        apg.grid(row=13, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        apg.grid(row=13, column=0, columnspan=4, sticky="w", pady=(12, 0))
         self.chroma_widgets += [apg, fp8] + ([sage] if sage_ok else [])
         ttk.Button(body, text="Réglages recommandés pour ce modèle", command=self._apply_recommended).grid(
             row=14, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         ttk.Button(body, text="✨ Rendu naturel", command=self._apply_natural).grid(
             row=14, column=2, columnspan=2, sticky="ew", pady=(12, 0), padx=(12, 0))
         self.preview_var = tk.StringVar(value=PREVIEW_MODES[2])
-        ttk.Label(body, text="Aperçu à chaque step", style="Muted.TLabel").grid(row=15, column=0, sticky="w",
-                                                                              pady=(12, 3))
-        preview = ttk.Combobox(body, textvariable=self.preview_var, values=PREVIEW_MODES, state="readonly")
+        preview = ttk.Combobox(hidden, textvariable=self.preview_var, values=PREVIEW_MODES, state="readonly")
         preview.grid(row=16, column=0, columnspan=4, sticky="ew")
         self.chroma_widgets.append(preview)
         self.analyze_var = tk.BooleanVar(value=False)
         self.influence_var = tk.BooleanVar(value=False)
-        analyze = ttk.Checkbutton(body, variable=self.analyze_var,
+        analyze = ttk.Checkbutton(hidden, variable=self.analyze_var,
                                   text="Lecture du prompt : l'afficher avant chaque génération")
         analyze.grid(row=17, column=0, columnspan=4, sticky="w", pady=(12, 0))
         Tooltip(analyze, lambda: "Avant de générer, une fenêtre montre comment l'encodeur lit le prompt (tokens, "
                                  "ordre, mots ignorés) : « Générer » pour continuer, « Modifier le prompt » sinon.")
-        influence = ttk.Checkbutton(body, variable=self.influence_var,
+        influence = ttk.Checkbutton(hidden, variable=self.influence_var,
                                     text="Carte d'influence des mots (mesurée pendant la génération)")
         influence.grid(row=18, column=0, columnspan=4, sticky="w", pady=(6, 0))
         Tooltip(influence, lambda: "Mesure, pendant la génération, à quels mots du prompt chaque zone de l'image a "
@@ -2919,7 +2966,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                                    "lent et un peu plus de mémoire GPU.")
         self.chroma_widgets.append(influence)
         self.private_var = tk.BooleanVar(value=False)
-        private = ttk.Checkbutton(body, variable=self.private_var,
+        private = ttk.Checkbutton(hidden, variable=self.private_var,
                                   text="Images à partager : ne pas écrire le prompt dans le PNG")
         private.grid(row=19, column=0, columnspan=4, sticky="w", pady=(6, 0))
         Tooltip(private, lambda: "Par défaut, comme ComfyUI, le PNG garde le prompt, le prompt négatif et les "
@@ -2930,6 +2977,9 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         preview.tooltip_detail = lambda: (
             "Rapide : image approchée, floue, sans coût notable.\nNet : chaque step décodé par le VAE comme "
             "l'image finale (en demi-taille au-delà de 900 px : ≈ 0,1 à 0,3 s de plus par step).")
+        Tooltip(preview, preview.tooltip_detail)
+        self.pref_widgets = dict(sage=sage, fp8=fp8, preview=preview, analyze=analyze, influence=influence,
+                                 private=private)
         self._build_models(left, gap)
 
     def _build_generic_negative(self, body):
@@ -2938,6 +2988,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         head = ttk.Frame(body, style="Inner.TFrame")
         head.pack(fill="x", pady=(10, 6))
         self.generic_var = tk.BooleanVar(value=True)
+        self.generic_default_var = tk.StringVar(value=DEFAULT_GENERIC_NEGATIVE)   # bouton ↺ (préférences)
         use = ttk.Checkbutton(head, variable=self.generic_var, text="+ négatif générique (corps, mains, visage…)",
                               command=self._toggle_generic)
         use.pack(side="left")
@@ -2947,7 +2998,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                              "un prompt enregistré. Le PNG garde le négatif complet.")
         reset = ttk.Button(head, text="↺", width=3, command=self._reset_generic)
         reset.pack(side="right")
-        Tooltip(reset, lambda: "Remettre le négatif générique par défaut.")
+        Tooltip(reset, lambda: "Remettre la liste par défaut (modifiable dans les Préférences de l'onglet).")
         self.negative_generic = text_area(body, 3)
         self.negative_generic.pack(fill="x")
 
@@ -2959,7 +3010,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         if self.negative_generic.cget("state") == "disabled":
             self.generic_var.set(True)
             self._toggle_generic()
-        replace_text_undoable(self.negative_generic, DEFAULT_GENERIC_NEGATIVE)
+        replace_text_undoable(self.negative_generic, self.generic_default_var.get().strip()
+                              or DEFAULT_GENERIC_NEGATIVE)
 
     def generic_negative(self):
         """Négatif générique actif ("" si décoché)."""
@@ -2991,22 +3043,15 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         field(2, 2, "Hauteur", ttk.Spinbox(body, from_=256, to=2048, increment=16, textvariable=self.height_var))
 
     def _build_models(self, left, gap):
-        outer, body = card(left, "Chemins des modèles")
+        outer, body = card(left, "Modèles")
         outer.pack(**gap)
         self.transformer = tk.StringVar()
         self.text_encoder = tk.StringVar()
         self.vae = tk.StringVar()
         self.base_dir = tk.StringVar(value=str(CHROMA_BASE))
         self.output_dir = tk.StringVar(value=str(IMAGES_DIR))
-        path_row(body, "Transformer Chroma (.gguf ou .safetensors)", self.transformer, self._browse_transformer)
-        path_row(body, "Encodeur de texte T5-XXL (.safetensors)", self.text_encoder,
-                 lambda: self._browse_file(self.text_encoder, "Encodeur T5-XXL", [("safetensors", "*.safetensors")]))
-        path_row(body, "VAE Flux (ae.safetensors)", self.vae,
-                 lambda: self._browse_file(self.vae, "VAE Flux", [("safetensors", "*.safetensors")]))
-        path_row(body, "Configs + tokenizer Chroma (dossier)", self.base_dir,
-                 lambda: self._browse_dir(self.base_dir, "Dossier des configs Chroma"))
-        path_row(body, "Dossier de sortie des images", self.output_dir,
-                 lambda: self._browse_dir(self.output_dir, "Dossier de sortie"))
+        prefs_summary(body, self.app, "t2i", lambda: f"Transformer : {short_path(self.transformer.get())}",
+                      (self.transformer,), button="⚙ Chemins…")
         self.models_status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                                        justify="left")
         self.models_status.pack(anchor="w")
@@ -3642,7 +3687,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                 pass
         state.update(prompt=self.prompt.get("1.0", "end-1c"), negative_prompt=self.negative.get("1.0", "end-1c"),
                      negative_generic=self.negative_generic.get("1.0", "end-1c"),
-                     use_generic_negative=bool(self.generic_var.get()), last_image=self.last_image)
+                     use_generic_negative=bool(self.generic_var.get()),
+                     negative_generic_default=self.generic_default_var.get(), last_image=self.last_image)
         return state
 
     def set_state(self, state, hint=None):
@@ -3670,7 +3716,9 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             self.output_dir.set(str(IMAGES_DIR))
         self.prompt.insert("1.0", state.get("prompt", ""))
         self.negative.insert("1.0", state.get("negative_prompt", DEFAULT_NEGATIVE))
-        self.negative_generic.insert("1.0", state.get("negative_generic", DEFAULT_GENERIC_NEGATIVE))
+        if state.get("negative_generic_default"):
+            self.generic_default_var.set(state["negative_generic_default"])
+        self.negative_generic.insert("1.0", state.get("negative_generic", self.generic_default_var.get()))
         self.negative_generic.edit_reset()
         self.generic_var.set(bool(state.get("use_generic_negative", True)))
         self._toggle_generic()
@@ -3879,18 +3927,19 @@ class I2ITab(T2ITab):
         self.same_model = tk.BooleanVar(value=True)
         outer, body = card(left, "Modèle")
         outer.pack(**gap)
-        ttk.Checkbutton(body, text="Même transformer que « ② Texte → Image »", variable=self.same_model,
+        hidden = hidden_holder(self)   # réglages de la fenêtre des préférences
+        ttk.Checkbutton(hidden, text="Même transformer que « ② Texte → Image »", variable=self.same_model,
                         command=self._sync_model).pack(anchor="w", pady=(0, 8))
-        ttk.Label(body, text="Transformer Chroma (.gguf, .safetensors) ou checkpoint SDXL", style="Muted.TLabel").pack(
-            anchor="w", pady=(0, 3))
-        row = ttk.Frame(body, style="Inner.TFrame")
+        row = ttk.Frame(hidden, style="Inner.TFrame")
         row.pack(fill="x", pady=(0, 8))
         self.model_entry = ttk.Entry(row, textvariable=self.transformer)
         self.model_entry.pack(side="left", fill="x", expand=True)
         self.model_btn = ttk.Button(row, text="…", width=3, command=self._browse_own_model)
         self.model_btn.pack(side="left", padx=(6, 0))
-        ttk.Label(body, text="Encodeur de texte, VAE et dossier de sortie : ceux de l'onglet ②.",
-                  style="Muted.TLabel").pack(anchor="w")
+        prefs_summary(body, self.app, "i2i",
+                      lambda: "Transformer : " + (f"celui de ② ({short_path(t2i.transformer.get())})"
+                                                  if self.same_model.get() else short_path(self.transformer.get())),
+                      (self.transformer, self.same_model, t2i.transformer), button="⚙ Modèle…")
         self.models_status = ttk.Label(body, text="", style="Muted.TLabel", justify="left",
                                        wraplength=SIDEBAR_WIDTH - 60)
         self.models_status.pack(anchor="w", pady=(6, 0))
@@ -4081,7 +4130,7 @@ class I2ITab(T2ITab):
                              "visage, le décor, la lumière. Image de départ, masque, force et prompt sont préparés "
                              "automatiquement ; il reste à décrire le nouveau personnage.")
         self.seg_model_var = tk.StringVar(value="")
-        row = ttk.Frame(body, style="Inner.TFrame")
+        row = ttk.Frame(hidden_holder(self), style="Inner.TFrame")   # dans les préférences
         row.pack(fill="x", pady=(6, 0))
         ttk.Label(row, text="Modèle de détourage", style="Muted.TLabel").pack(side="left")
         ttk.Button(row, text="…", width=3, command=self._browse_seg_model).pack(side="right")
@@ -5134,12 +5183,9 @@ class FaceSwapTab(ttk.Frame):
         self.detector_dir = tk.StringVar(value=str(face_swap_engine.DEFAULT_DETECTOR_DIR))
         self.swapper_path = tk.StringVar(value=str(face_swap_engine.DEFAULT_SWAPPER))
         self.gfpgan_path = tk.StringVar(value=str(face_swap_engine.DEFAULT_GFPGAN))
-        path_row(body, "Détection + empreinte InsightFace (dossier buffalo_l)", self.detector_dir,
-                 lambda: self._browse_dir(self.detector_dir))
-        path_row(body, "Remplacement (inswapper_128.onnx)", self.swapper_path,
-                 lambda: self._browse_file(self.swapper_path, [("ONNX", "*.onnx")]))
-        path_row(body, "Restauration (GFPGANv1.4.pth)", self.gfpgan_path,
-                 lambda: self._browse_file(self.gfpgan_path, [("PyTorch", "*.pth")]))
+        prefs_summary(body, self.app, "faceswap",
+                      lambda: f"{short_path(self.swapper_path.get())} · {short_path(self.gfpgan_path.get())}",
+                      (self.swapper_path, self.gfpgan_path), button="⚙ Chemins…")
         self.models_status = ttk.Label(body, text="", style="Muted.TLabel", justify="left",
                                        wraplength=SIDEBAR_WIDTH - 60)
         self.models_status.pack(anchor="w")
@@ -6140,8 +6186,9 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         field(6, 0, "Sampler", sampler_combo(body, self.sampler_var))
         field(6, 2, "Scheduler", scheduler_combo(body, self.scheduler_var))
         field(8, 0, "Shift", ttk.Spinbox(body, from_=1.0, to=20.0, increment=0.5, textvariable=self.shift_var))
-        field(8, 2, "Qualité H.264", ttk.Combobox(body, textvariable=self.quality_var, state="readonly",
-                                                  values=[label for label, _, _ in VIDEO_QUALITY.values()]))
+        hidden = hidden_holder(self)   # réglages de la fenêtre des préférences
+        ttk.Combobox(hidden, textvariable=self.quality_var, state="readonly",
+                     values=[label for label, _, _ in VIDEO_QUALITY.values()])
         ttk.Label(body, text="Seed", style="Muted.TLabel").grid(row=10, column=0, sticky="w", pady=(0, 3))
         seed = ttk.Frame(body, style="Inner.TFrame")
         seed.grid(row=11, column=0, columnspan=4, sticky="ew")
@@ -6150,10 +6197,9 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         ttk.Checkbutton(seed, text="Aléatoire", variable=self.random_seed, command=self._toggle_seed).pack(
             side="left", padx=(12, 0))
         sage_ok = sage_available()
-        ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
-                        text="SageAttention : attention plus rapide" if sage_ok
-                        else "SageAttention : paquet non installé").grid(row=12, column=0, columnspan=4, sticky="w",
-                                                                         pady=(12, 0))
+        self.sage_check = ttk.Checkbutton(hidden, variable=self.sage_var, state="normal" if sage_ok else "disabled",
+                                          text="SageAttention : attention plus rapide" if sage_ok
+                                          else "SageAttention : paquet non installé")
         recommended = ttk.Button(body, text="Réglages du workflow ComfyUI", command=self._apply_recommended)
         recommended.grid(row=13, column=0, columnspan=4, sticky="ew", pady=(12, 0))
         Tooltip(recommended, lambda: "uni_pc / simple, shift 8 ; avec un LoRA : 4 steps, CFG 1 ; sans LoRA : "
@@ -6163,12 +6209,10 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         outer, body = card(left, "LoRA d'accélération (facultatif)")
         outer.pack(**gap)
         self.lora_var, self.lora_strength = tk.StringVar(), tk.DoubleVar(value=1.0)
-        path_row(body, "LoRA lightx2v 4 steps (.safetensors)", self.lora_var, self._browse_lora)
-        row = ttk.Frame(body, style="Inner.TFrame")
-        row.pack(fill="x")
-        ttk.Label(row, text="Force", style="Muted.TLabel").pack(side="left")
-        ttk.Spinbox(row, from_=0.0, to=2.0, increment=0.05, textvariable=self.lora_strength, width=8).pack(
-            side="left", padx=(8, 0))
+        prefs_summary(body, self.app, "s2v",
+                      lambda: (f"LoRA : {short_path(self.lora_var.get(), 'aucun')} · force "
+                               f"{self.lora_strength.get():g}" if self.lora_var.get().strip() else "LoRA : aucun"),
+                      (self.lora_var, self.lora_strength), button="⚙ LoRA…")
         self._note(body, "Avec le LoRA (ex. wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise) : 4 steps, CFG 1. "
                          "Sans LoRA : 20 steps, CFG 6, environ 10 fois plus long.")
         self.lora_var.trace_add("write", lambda *a: self._update_badge())
@@ -6176,24 +6220,13 @@ class S2VTab(CorrectionMixin, ttk.Frame):
             var.trace_add("write", lambda *a: self._update_badge())
 
         # Chemins des modèles
-        outer, body = card(left, "Chemins des modèles")
+        outer, body = card(left, "Modèles")
         outer.pack(**gap)
         self.checkpoint, self.audio_encoder = tk.StringVar(), tk.StringVar()
         self.text_encoder, self.vae = tk.StringVar(), tk.StringVar()
         self.base_dir, self.output_dir = tk.StringVar(value=str(BASE_DIR)), tk.StringVar(value=str(OUTPUTS_DIR))
-        st = [("safetensors", "*.safetensors")]
-        path_row(body, "Transformer S2V (wan2.2_s2v_14B_fp8_scaled.safetensors)", self.checkpoint,
-                 lambda: self._browse_file(self.checkpoint, "Transformer Wan 2.2 S2V", st))
-        path_row(body, "Encodeur audio (wav2vec2_large_english_fp16.safetensors)", self.audio_encoder,
-                 lambda: self._browse_file(self.audio_encoder, "Encodeur audio wav2vec2", st))
-        path_row(body, "Encodeur de texte UMT5 : checkpoint AIO de ⑤, ou umt5_xxl_fp8…", self.text_encoder,
-                 lambda: self._browse_file(self.text_encoder, "Encodeur de texte", st))
-        path_row(body, "VAE Wan 2.1 : checkpoint AIO de ⑤, ou wan_2.1_vae.safetensors", self.vae,
-                 lambda: self._browse_file(self.vae, "VAE Wan 2.1", st))
-        path_row(body, "Composants : configs, tokenizer (dossier, comme ⑤)", self.base_dir,
-                 lambda: self._browse_dir(self.base_dir, "Dossier des composants"))
-        path_row(body, "Dossier de sortie des vidéos", self.output_dir,
-                 lambda: self._browse_dir(self.output_dir, "Dossier de sortie"))
+        prefs_summary(body, self.app, "s2v", lambda: f"Transformer : {short_path(self.checkpoint.get())}",
+                      (self.checkpoint,), button="⚙ Chemins…")
         self.models_status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                                        justify="left")
         self.models_status.pack(anchor="w")
@@ -6741,12 +6774,18 @@ class PromptIATab(ttk.Frame):
         line = ttk.Frame(body, style="Inner.TFrame")
         line.pack(fill="x")
         self.model_var = tk.StringVar(value=prompt_ia.DEFAULT_MODEL)
-        self.model_combo = ttk.Combobox(line, textvariable=self.model_var, values=list(prompt_ia.SUGGESTED_MODELS))
-        self.model_combo.pack(side="left", fill="x", expand=True)
-        self.model_combo.bind("<<ComboboxSelected>>", lambda e: self.check_ollama())
-        self.model_combo.bind("<FocusOut>", lambda e: self.check_ollama())
+        hidden = hidden_holder(self)   # réglages de la fenêtre des préférences (Général)
+        self.model_combo = ttk.Combobox(hidden, textvariable=self.model_var, values=list(prompt_ia.SUGGESTED_MODELS))
+        self.model_label = ttk.Label(line, text="", style="Muted.TLabel")
+        self.model_label.pack(side="left", fill="x", expand=True)
+        self.model_var.trace_add("write", lambda *a: self.model_label.configure(text=self.model_var.get()))
+        self.model_label.configure(text=self.model_var.get())
         refresh = ttk.Button(line, text="↻", width=3, command=self.check_ollama)
         refresh.pack(side="left", padx=(6, 0))
+        model_btn = ttk.Button(line, text="⚙", width=3, command=lambda: self.app.open_preferences("general"))
+        model_btn.pack(side="left", padx=(6, 0))
+        Tooltip(model_btn, lambda: "Changer de modèle Ollama : Préférences › Général (commun à Prompt IA, "
+                                   "✨ Corriger et 🔁 Améliorer).")
         Tooltip(refresh, lambda: "Vérifier qu'Ollama répond et que le modèle est installé.")
         self.ollama_status = ttk.Label(body, text="Vérification d'Ollama…", style="Muted.TLabel",
                                        wraplength=SIDEBAR_WIDTH - 60, justify="left")
@@ -6780,8 +6819,8 @@ class PromptIATab(ttk.Frame):
                                "s'affiche en direct (en gris) au-dessus de la réponse ; elle n'entre pas dans le "
                                "prompt. Décochez pour aller vite.")
         self.free_chroma_var = tk.BooleanVar(value=True)
-        free = ttk.Checkbutton(body, variable=self.free_chroma_var,
-                               text="Libérer la VRAM avant (Chroma, SDXL, face swap…)")
+        free = self.free_check = ttk.Checkbutton(hidden, variable=self.free_chroma_var,
+                                                 text="Libérer la VRAM avant (Chroma, SDXL, face swap…)")
         free.pack(anchor="w", pady=(6, 0))
         Tooltip(free, lambda: "Avant chaque appel à Ollama (prompt écrit ici, ou ✨ Corriger de ② ④ ⑤ ⑥) : décharge "
                               "les modèles qu'Emaki garde en mémoire (Chroma, SDXL, face swap, détourage ; Wan ne "
@@ -6789,8 +6828,8 @@ class PromptIATab(ttk.Frame):
                               "choisi ici. Avec 8 Go de VRAM, ils ne tiennent pas avec le modèle de langage. Ils "
                               "seront rechargés à la prochaine image.")
         self.keep_loaded_var = tk.BooleanVar(value=False)
-        keep = ttk.Checkbutton(body, variable=self.keep_loaded_var,
-                               text="Garder le modèle chargé (prompts en série)")
+        keep = self.keep_check = ttk.Checkbutton(hidden, variable=self.keep_loaded_var,
+                                                 text="Garder le modèle chargé (prompts en série)")
         keep.pack(anchor="w", pady=(6, 0))
         Tooltip(keep, lambda: "Décoché (conseillé) : Ollama décharge le modèle dès le prompt écrit, la VRAM revient "
                               "à Chroma. Coché : il reste chargé 10 min (prompts suivants plus rapides), et il "
@@ -6848,8 +6887,8 @@ class PromptIATab(ttk.Frame):
         ttk.Combobox(opts, textvariable=self.format_var, values=list(PROMPT_IA_FORMATS.values()),
                      state="readonly", width=26).pack(side="left", padx=(8, 0))
         self.recommended_var = tk.BooleanVar(value=True)
-        rec = ttk.Checkbutton(opts, variable=self.recommended_var, text="Steps et CFG recommandés du modèle")
-        rec.pack(side="left", padx=(14, 0))
+        rec = self.recommended_check = ttk.Checkbutton(hidden_holder(self), variable=self.recommended_var,
+                                                       text="Steps et CFG recommandés du modèle")
         Tooltip(rec, lambda: "À l'envoi, ② Texte → Image prend les réglages recommandés pour son modèle Chroma "
                              "(HD : 26 steps, CFG 3,8 ; Flash : 12 steps, CFG 1).")
 
@@ -8034,6 +8073,13 @@ class App(CorrectionMixin, tk.Tk):
         self.models_root_var = tk.StringVar()
 
         self._build()
+        # Préférences : pages décrites une fois, valeurs par défaut relevées avant de relire les réglages.
+        self._theme_pref = tk.StringVar(value="Sombre" if DEFAULT_THEME == "dark" else "Clair")
+        self._font_pref = tk.IntVar(value=int(prompt_font().cget("size")))
+        self._prefs = self._pref_pages()
+        self._pref_defaults = preferences_window.collect_defaults(self._prefs)
+        self._add_gears()
+        self.bind_all("<Control-comma>", lambda e: self.open_preferences())
         self._restore_state()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         add_combo_tooltips(self)  # valeur complète au survol des listes déroulantes
@@ -8047,9 +8093,10 @@ class App(CorrectionMixin, tk.Tk):
         ttk.Label(header, text="Emaki  絵巻", style="Title.TLabel").pack(side="left")
         ttk.Label(header, text="   Texte → Image → Vidéo · Chroma & Wan 2.2 · 100 % local", style="Subtitle.TLabel").pack(
             side="left", pady=(6, 0))
-        self.theme_btn = ttk.Button(header, command=self._toggle_theme, width=10)
-        self.theme_btn.pack(side="right")
-        self._update_theme_button()
+        prefs_btn = ttk.Button(header, text="⚙  Préférences", command=lambda: self.open_preferences("general"))
+        prefs_btn.pack(side="right")
+        Tooltip(prefs_btn, lambda: "Réglages qu'on change rarement : thème, modèle Ollama, chemins des modèles, "
+                                   "options de vitesse… Une page par onglet (Ctrl+, : celle de l'onglet affiché).")
         clear_all = ttk.Button(header, text="✕ Vider les onglets…", command=self._clear_tabs_dialog)
         clear_all.pack(side="right", padx=(0, 10))
         Tooltip(clear_all, lambda: "Vider d'un coup les images et vidéos d'entrée et/ou de sortie des onglets ② à "
@@ -8211,9 +8258,9 @@ class App(CorrectionMixin, tk.Tk):
         field(10, 0, "Shift", ttk.Spinbox(body, from_=1.0, to=20.0, increment=0.5, textvariable=self.shift_var))
         field(10, 2, "Force VACE (MEGA)",
               ttk.Spinbox(body, from_=0.0, to=2.0, increment=0.05, textvariable=self.vace_strength_var))
-        field(12, 0, "Qualité H.264 (NVENC)",
-              ttk.Combobox(body, textvariable=self.quality_var, state="readonly",
-                           values=[label for label, _, _ in VIDEO_QUALITY.values()]), span=4)
+        hidden = hidden_holder(self)   # réglages de la fenêtre des préférences
+        ttk.Combobox(hidden, textvariable=self.quality_var, state="readonly",
+                     values=[label for label, _, _ in VIDEO_QUALITY.values()])
         ttk.Label(body, text="Seed", style="Muted.TLabel").grid(row=14, column=0, sticky="w", pady=(0, 3))
         seed = ttk.Frame(body, style="Inner.TFrame")
         seed.grid(row=15, column=0, columnspan=4, sticky="ew")
@@ -8222,13 +8269,12 @@ class App(CorrectionMixin, tk.Tk):
         ttk.Checkbutton(seed, text="Aléatoire", variable=self.random_seed, command=self._toggle_seed).pack(
             side="left", padx=(12, 0))
         sage_ok = sage_available()
-        ttk.Checkbutton(body, variable=self.sage_var, state="normal" if sage_ok else "disabled",
-                        text="SageAttention : attention ≈ 3,5× plus rapide" if sage_ok
-                        else "SageAttention : paquet non installé").grid(row=16, column=0, columnspan=4, sticky="w",
-                                                                         pady=(12, 0))
+        self.sage_check = ttk.Checkbutton(hidden, variable=self.sage_var, state="normal" if sage_ok else "disabled",
+                                          text="SageAttention : attention ≈ 3,5× plus rapide" if sage_ok
+                                          else "SageAttention : paquet non installé")
         self.fp8_var = tk.BooleanVar(value=True)
-        fp8 = ttk.Checkbutton(body, variable=self.fp8_var, text="Calcul FP8 natif (RTX 40 et +) : steps plus rapides")
-        fp8.grid(row=17, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        fp8 = self.fp8_check = ttk.Checkbutton(hidden, variable=self.fp8_var,
+                                               text="Calcul FP8 natif (RTX 40 et +) : steps plus rapides")
         Tooltip(fp8, lambda: "Les grosses couches des blocs Wan calculent directement en FP8 sur les tensor cores "
                              "(environ deux fois plus de débit) au lieu de convertir les poids en BF16 : steps "
                              "nettement plus courts, écart de calcul de l'ordre de 1 à 3 % par couche. Essai "
@@ -8237,25 +8283,14 @@ class App(CorrectionMixin, tk.Tk):
                              "Pour comparer : même seed, case cochée puis décochée. Mesure sur votre carte : "
                              "python wan_aio.py --bench-fp8")
 
-        # Chemins des modèles
-        outer, body = card(left, "Chemins des modèles")
+        # Modèles (chemins : fenêtre des préférences)
+        outer, body = card(left, "Modèles")
         outer.pack(**gap)
         self.checkpoint = tk.StringVar()
         self.base_dir = tk.StringVar(value=str(BASE_DIR))
         self.output_dir = tk.StringVar(value=str(OUTPUTS_DIR))
-
-        def path_row(label, var, browse):
-            ttk.Label(body, text=label, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
-            row = ttk.Frame(body, style="Inner.TFrame")
-            row.pack(fill="x", pady=(0, 10))
-            ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
-            ttk.Button(row, text="…", width=3, command=browse).pack(side="left", padx=(6, 0))
-
-        path_row("Checkpoint AIO (.safetensors)", self.checkpoint, self._browse_checkpoint)
-        path_row("Composants : configs, tokenizer, CLIP vision (dossier)", self.base_dir,
-                 lambda: self._browse_dir(self.base_dir, "Dossier des composants"))
-        path_row("Dossier de sortie des vidéos", self.output_dir,
-                 lambda: self._browse_dir(self.output_dir, "Dossier de sortie"))
+        prefs_summary(body, self, "i2v", lambda: f"Checkpoint : {short_path(self.checkpoint.get())}",
+                      (self.checkpoint,), button="⚙ Chemins…")
         self.models_status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                                        justify="left")
         self.models_status.pack(anchor="w")
@@ -8316,7 +8351,180 @@ class App(CorrectionMixin, tk.Tk):
             messagebox.showinfo("Génération en cours", "Une génération est déjà en cours, attendez qu'elle se termine.")
         return busy
 
+    # ------------------------------------------------------------------ préférences
+    PREF_TABS = (("builder_tab", "builder"), ("prompt_ia", "prompt_ia"), ("t2i", "t2i"), ("faceswap", "faceswap"),
+                 ("i2i", "i2i"), ("i2v_tab", "i2v"), ("s2v", "s2v"))
+
+    def _add_gears(self):
+        """Roue dentée en bas de la colonne de chaque onglet, à gauche du bouton principal."""
+        for attr, key in self.PREF_TABS:
+            tab = getattr(self, attr)
+            paned = self.paned if attr == "i2v_tab" else tab.paned
+            sidebar = self.nametowidget(paned.panes()[0])
+            gear = ttk.Button(sidebar.bottom, text="⚙", width=3, command=lambda k=key: self.open_preferences(k))
+            gear.grid(row=0, column=0, sticky="ns", padx=(0, 8))
+            Tooltip(gear, lambda: "Préférences de cet onglet (Ctrl+,)")
+
+    def _current_pref_page(self):
+        selected = self.notebook.select()
+        for attr, key in self.PREF_TABS:
+            if str(getattr(self, attr)) == selected:
+                return key
+        return "general"
+
+    def _pref_pages(self):
+        """Pages de la fenêtre des préférences : réglages rarement changés, liés aux variables des onglets."""
+        t2i, i2i, fs, s2v, ia, b = self.t2i, self.i2i, self.faceswap, self.s2v, self.prompt_ia, self.builder_tab
+        st = [("safetensors", "*.safetensors")]
+        chroma = [("Chroma", "*.gguf *.safetensors"), ("Tous", "*.*")]
+
+        def check(label, var, source=None, tip=None):
+            return dict(kind="check", label=label, var=var, source=source, tip=tip)
+
+        def file(label, var, filetypes=st, tip=None):
+            return dict(kind="file", label=label, var=var, filetypes=filetypes, tip=tip)
+
+        def folder(label, var, tip=None):
+            return dict(kind="dir", label=label, var=var, tip=tip)
+
+        def image_options(tab):
+            w = tab.pref_widgets
+            return [
+                dict(title="Vitesse", items=[check(w["sage"].cget("text"), tab.sage_var, w["sage"]),
+                                             check(w["fp8"].cget("text"), tab.fp8_var, w["fp8"])]),
+                dict(title="Génération", items=[
+                    dict(kind="combo", label="Aperçu à chaque step", var=tab.preview_var, values=PREVIEW_MODES,
+                         source=w["preview"]),
+                    check(w["analyze"].cget("text"), tab.analyze_var, w["analyze"]),
+                    check(w["influence"].cget("text"), tab.influence_var, w["influence"]),
+                    check(w["private"].cget("text"), tab.private_var, w["private"])]),
+                dict(title="Négatif générique", items=[
+                    dict(kind="text", label="Liste par défaut (bouton ↺ sous le négatif générique)",
+                         var=tab.generic_default_var, height=4,
+                         tip="Le bouton ↺ de l'onglet remet le négatif générique à cette liste. Le négatif générique "
+                             "en cours, lui, se modifie dans l'onglet.")]),
+            ]
+
+        quality = [label for label, _, _ in VIDEO_QUALITY.values()]
+        return [
+            dict(key="general", title="Général",
+                 on_open=lambda: (self._theme_pref.set("Sombre" if THEME == "dark" else "Clair"),
+                                  self._font_pref.set(int(prompt_font().cget("size")))),
+                 sections=[
+                     dict(title="Apparence", items=[
+                         dict(kind="combo", label="Thème", var=self._theme_pref, values=["Sombre", "Clair"]),
+                         dict(kind="spin", label="Taille du texte des prompts", var=self._font_pref,
+                              **{"from": PROMPT_FONT_MIN, "to": PROMPT_FONT_MAX, "inc": 1},
+                              tip="Aussi : boutons A− / A+ des zones de prompt, ou Ctrl + molette.")]),
+                     dict(title="Ollama : Prompt IA, ✨ Corriger, 🔁 Améliorer", items=[
+                         dict(kind="combo", label="Modèle", var=ia.model_var, readonly=False,
+                              values=lambda: list(ia.model_combo.cget("values")) or list(prompt_ia.SUGGESTED_MODELS),
+                              tip="Modèle Ollama (avec vision pour les photos de référence et « Améliorer »). "
+                                  "Liste : modèles conseillés et modèles installés."),
+                         check(ia.free_check.cget("text"), ia.free_chroma_var, ia.free_check),
+                         check(ia.keep_check.cget("text"), ia.keep_loaded_var, ia.keep_check)]),
+                     dict(title="Données", items=[
+                         dict(kind="info", label="Dossier des données d'Emaki (réglages, consignes, prompts)",
+                              text=lambda: str(CONFIG_FILE.parent),
+                              buttons=[("📁 Ouvrir le dossier", lambda: open_folder(CONFIG_FILE.parent))])]),
+                 ]),
+            dict(key="builder", title="①  Constructeur de prompt", sections=[
+                dict(title="Listes d'options", note="Listes des menus du constructeur (styles, physiques, tenues…).",
+                     items=[dict(kind="action", label="", buttons=[
+                         ("Exporter…", b._export), ("Importer…", b._import),
+                         ("Modifier le JSON", b._edit_json), ("Listes d'origine", b._reset_options)])]),
+            ]),
+            dict(key="prompt_ia", title="✍  Prompt IA",
+                 note="Modèle Ollama et mémoire vidéo : page Général (communs à Corriger et Améliorer).",
+                 sections=[dict(title="Envoi vers ②", items=[
+                     check(ia.recommended_check.cget("text"), ia.recommended_var, ia.recommended_check)])]),
+            dict(key="t2i", title="②  Texte → Image", sections=[
+                dict(title="Modèles", items=[
+                    file("Transformer Chroma (.gguf ou .safetensors)", t2i.transformer, chroma),
+                    file("Encodeur de texte T5-XXL (.safetensors)", t2i.text_encoder),
+                    file("VAE Flux (ae.safetensors)", t2i.vae),
+                    folder("Configs + tokenizer Chroma (dossier)", t2i.base_dir),
+                    folder("Dossier de sortie des images", t2i.output_dir)]),
+            ] + image_options(t2i)),
+            dict(key="faceswap", title="③  Face swap", sections=[
+                dict(title="Modèles (dossier face_swap)", items=[
+                    folder("Détection + empreinte InsightFace (dossier buffalo_l)", fs.detector_dir),
+                    file("Remplacement (inswapper_128.onnx)", fs.swapper_path, [("ONNX", "*.onnx")]),
+                    file("Restauration (GFPGANv1.4.pth)", fs.gfpgan_path, [("PyTorch", "*.pth")])]),
+            ]),
+            dict(key="i2i", title="④  Image → Image",
+                 note="Encodeur de texte, VAE et dossier de sortie : ceux de ② Texte → Image.", sections=[
+                     dict(title="Modèle", items=[
+                         check("Même transformer que « ② Texte → Image »", i2i.same_model),
+                         file("Transformer propre à ④ (Chroma .gguf / .safetensors, ou checkpoint SDXL)",
+                              i2i.transformer, chroma, tip="Utilisé si « Même transformer que ② » est décoché."),
+                         file("Modèle de détourage (BiRefNet, ISNet… ; vide : recherche automatique)",
+                              i2i.seg_model_var, [("Modèles", "*.onnx *.pth *.safetensors"), ("Tous", "*.*")])]),
+                 ] + image_options(i2i)),
+            dict(key="i2v", title="⑤  Image → Vidéo", sections=[
+                dict(title="Modèles", items=[
+                    file("Checkpoint AIO (.safetensors)", self.checkpoint),
+                    folder("Composants : configs, tokenizer, CLIP vision (dossier)", self.base_dir),
+                    folder("Dossier de sortie des vidéos", self.output_dir)]),
+                dict(title="Vitesse et qualité", items=[
+                    check(self.sage_check.cget("text"), self.sage_var, self.sage_check),
+                    check(self.fp8_check.cget("text"), self.fp8_var, self.fp8_check),
+                    dict(kind="combo", label="Qualité H.264 (NVENC)", var=self.quality_var, values=quality)]),
+            ]),
+            dict(key="s2v", title="⑥  Son → Vidéo", sections=[
+                dict(title="Modèles", items=[
+                    file("Transformer S2V (wan2.2_s2v_14B_fp8_scaled.safetensors)", s2v.checkpoint),
+                    file("Encodeur audio (wav2vec2_large_english_fp16.safetensors)", s2v.audio_encoder),
+                    file("Encodeur de texte UMT5 : checkpoint AIO de ⑤, ou umt5_xxl_fp8…", s2v.text_encoder),
+                    file("VAE Wan 2.1 : checkpoint AIO de ⑤, ou wan_2.1_vae.safetensors", s2v.vae),
+                    folder("Composants : configs, tokenizer (dossier, comme ⑤)", s2v.base_dir),
+                    folder("Dossier de sortie des vidéos", s2v.output_dir)]),
+                dict(title="LoRA d'accélération (facultatif)", items=[
+                    file("LoRA lightx2v 4 steps (.safetensors ; vide : sans LoRA)", s2v.lora_var),
+                    dict(kind="spin", label="Force du LoRA", var=s2v.lora_strength,
+                         **{"from": 0.0, "to": 2.0, "inc": 0.05})]),
+                dict(title="Vitesse et qualité", items=[
+                    check(s2v.sage_check.cget("text"), s2v.sage_var, s2v.sage_check),
+                    dict(kind="combo", label="Qualité H.264", var=s2v.quality_var, values=quality)]),
+            ]),
+        ]
+
+    def open_preferences(self, page=None):
+        """Fenêtre des préférences, ouverte sur `page` (clé d'onglet ; défaut : l'onglet affiché)."""
+        page = page or self._current_pref_page()
+        window = getattr(self, "prefs_window", None)
+        if window is not None and window.winfo_exists():
+            window.show(page)
+            window.deiconify()
+            window.lift()
+            window.focus_force()
+            return window
+        self.prefs_window = preferences_window.PreferencesWindow(
+            self, self._prefs, self._pref_defaults, start=page, on_apply=self._prefs_applied,
+            colors=lambda: THEMES[THEME], tooltip=Tooltip, scroll_canvases=self._scroll_canvases)
+        return self.prefs_window
+
+    def _prefs_applied(self, changed):
+        """Après « Appliquer » / « OK » : ce qui ne suit pas tout seul une variable, puis sauvegarde."""
+        if "general" in changed:
+            theme = "dark" if self._theme_pref.get() == "Sombre" else "light"
+            if theme != THEME:
+                apply_theme(self, theme)
+                self.builder_tab.refresh()
+            try:
+                size = int(self._font_pref.get())
+                prompt_font().configure(size=max(PROMPT_FONT_MIN, min(PROMPT_FONT_MAX, size)))
+            except (tk.TclError, ValueError):
+                pass
+        if "general" in changed:
+            self.prompt_ia.check_ollama()
+        if "i2i" in changed:
+            self.i2i._sync_model()
+        self._save_state()
+
     def _update_theme_button(self):
+        if not hasattr(self, "theme_btn"):   # thème : page Général des préférences
+            return
         # Le bouton indique le thème vers lequel on bascule.
         self.theme_btn.configure(text="☀  Clair" if THEME == "dark" else "☾  Sombre")
 

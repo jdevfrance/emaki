@@ -92,6 +92,34 @@ Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la mê
 Aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
 et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.
 
+## Préférences (⚙)
+
+Les réglages qu'on change rarement sont regroupés dans une fenêtre **⚙ Préférences**, à la façon de PyCharm :
+la liste des pages à gauche, avec un champ de recherche, et la page choisie à droite.
+
+- **Ouverture** : la roue dentée **⚙** en bas de la colonne de chaque onglet (à gauche du bouton principal) ouvre la
+  page de cet onglet ; **Ctrl+,** ouvre celle de l'onglet affiché ; le bouton « ⚙ Préférences » de l'en-tête ouvre
+  la page Général. Les lignes résumé des onglets (« Transformer : … ⚙ Chemins… ») y mènent aussi.
+- **Pages** :
+  - *Général* : thème clair ou sombre, taille du texte des prompts, modèle Ollama (commun à Prompt IA, ✨ Corriger
+    et 🔁 Améliorer), « Libérer la VRAM avant », « Garder le modèle chargé », dossier des données ;
+  - *① Constructeur* : listes d'options (Exporter, Importer, Modifier le JSON, Listes d'origine) ;
+  - *✍ Prompt IA* : « Steps et CFG recommandés du modèle » à l'envoi vers ② ;
+  - *② Texte → Image* et *④ Image → Image* : chemins des modèles (④ : même transformer que ② ou le sien, modèle
+    de détourage), dossier de sortie, SageAttention, calcul FP8, aperçu à chaque step, lecture du prompt avant
+    génération, carte d'influence, images à partager, liste par défaut du négatif générique (bouton ↺) ;
+  - *③ Face swap* : chemins InsightFace, inswapper, GFPGAN ;
+  - *⑤ Image → Vidéo* : checkpoint AIO, composants, dossier de sortie, SageAttention, FP8, qualité H.264 ;
+  - *⑥ Son → Vidéo* : chemins S2V, LoRA d'accélération et sa force, SageAttention, qualité H.264.
+- **Appliquer / OK / Annuler** : rien ne change dans les onglets avant « Appliquer » (ou « OK », qui ferme) ;
+  « Annuler » oublie les modifications. Seuls les réglages modifiés dans la fenêtre sont écrits (une valeur que
+  l'onglet a changée lui-même entre-temps n'est pas écrasée). Les réglages sont enregistrés aussitôt.
+- **Rétablir les valeurs par défaut de cette page** : valeurs d'origine d'Emaki ; un chemin de modèle sans valeur
+  par défaut est gardé.
+- **Recherche** (Ctrl+F dans la fenêtre) : sans tenir compte des majuscules ni des accents ; seules les pages qui
+  contiennent le mot restent dans la liste, et les réglages trouvés sont surlignés.
+- Les réglages gardent leurs noms dans `emaki.data` : rien n'est perdu en passant à cette version.
+
 ## Prompt négatif en deux champs (② et ④)
 
 - **Prompt négatif de cette image** : ce qu'on veut éviter sur l'image en cours (barbe, HDR, objet en trop…). C'est
@@ -189,7 +217,7 @@ ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAM
   convertir le poids à chaque step coûte plus que le gain (mesuré : 1,4 -> 1,9 s par step en 512, 4,4 -> 4,8 s en
   1024). Écart de calcul de 1 à 3 % par couche (l'image ou la vidéo change un peu à seed égal). Essai automatique au début de chaque
   génération (repli BF16 si la carte ne le permet pas ou si l'écart est trop grand), case « Calcul FP8 natif »
-  pour comparer. Mesure sur sa carte : `.venv\Scripts\python.exe wan_aio.py --bench-fp8` (Wan) ou
+  (⚙ Préférences de l'onglet) pour comparer. Mesure sur sa carte : `.venv\Scripts\python.exe wan_aio.py --bench-fp8` (Wan) ou
   `--bench-fp8 chroma`.
 - **Samplers et schedulers repris de ComfyUI** (`samplers.py`) : euler, euler_ancestral, heun, ipndm,
   dpmpp_2m, dpmpp_sde, uni_pc, uni_pc_bh2 ; beta, simple, normal, sgm_uniform, karras, exponential.
@@ -360,7 +388,7 @@ Outil relançable à la main : `.venv\Scripts\python.exe user_data.py`. Les imag
 **Images à partager.** Comme ComfyUI, chaque PNG généré contient ses paramètres (prompt, prompt négatif, seed,
 réglages, nom de l'image de départ) : quiconque reçoit le fichier peut les lire. Dans les onglets ② et ④ :
 
-- case **« Images à partager : ne pas écrire le prompt dans le PNG »** (Paramètres) : le prompt, le prompt négatif
+- case **« Images à partager : ne pas écrire le prompt dans le PNG »** (⚙ Préférences de l'onglet) : le prompt, le prompt négatif
   et le nom de l'image de départ ne sont plus écrits ; le seed et les réglages restent (« Reprendre le seed ») ;
 - bouton **« Copie sans métadonnées… »** (sous l'image) : copie PNG ou JPEG, retouches comprises, sans aucune
   métadonnée.
@@ -409,6 +437,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, torsion (grille façon Photoshop) et gomme, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
+| `preferences_window.py` | Fenêtre ⚙ Préférences : pages décrites par les onglets (réglages liés à leurs variables Tk), copies de travail jusqu'à Appliquer / OK, valeurs par défaut, recherche sans accents |
 | `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④ pour Chroma, de ⑤ et ⑥ pour Wan) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |
