@@ -41,8 +41,16 @@ indices de réalisme pour une photo, poids `(mot:1.2)`,
 côte à côte (mots retirés barrés, ajoutés surlignés), la liste des changements et la réflexion en direct ; la
 correction reste modifiable. La case **Réflexion (thinking)** de la fenêtre est le même réglage que celle de
 l'onglet ✍ (cochée par défaut) ; changée, elle s'applique avec **↻ Recommencer**. **Remplacer le prompt** la place dans le champ (un Ctrl+Z dans le champ rend
-l'ancien) ; si le négatif est vide, un négatif est proposé. Bouton grisé pendant une génération ; sans Ollama,
-un message explique quoi faire. Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
+l'ancien). **Négatif de l'image** : à chaque correction, le modèle écrit aussi le « Prompt négatif de cette image »
+propre au prompt corrigé : ce que Chroma risque de mal faire pour cette image (barbe pour un homme rasé, couleur pour
+du noir et blanc, studio et HDR pour une photo de téléphone, personne en trop, autre médium…). Il part du négatif
+en place (il garde ce qui s'applique encore) et reçoit le négatif générique de l'onglet pour ne pas le répéter ;
+les termes du générique qui resteraient sont retirés. La fenêtre montre le négatif proposé avec l'actuel ; la case
+« Remplacer aussi le Prompt négatif de cette image » (cochée) le met dans le champ avec le prompt (Ctrl+Z dans le
+champ rend l'ancien) ; le négatif générique ne change jamais. Sans effet à CFG 1 (Chroma Flash). Consigne dédiée :
+`negatif_specifique.json` (règles, nombre de termes, `enabled` à false pour ne proposer un négatif que si le champ
+est vide, comme avant). Bouton grisé pendant une génération ; sans Ollama, un message explique quoi faire.
+Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
 Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
 
 Améliorer d'après l'image (② et ④) : **🔁 Améliorer d'après l'image…** sous le prompt ouvre une fenêtre avec la
@@ -183,7 +191,8 @@ S'il est vide, Emaki utilise les valeurs du code et propose d'y écrire les fich
 (consigne principale, section « plusieurs personnes » `several_people`, phrase « studio »), `styles.json` (liste des styles : libellé, clé, description — on peut en
 ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage, `enabled` pour la couper), `brut.json`
 (mode brut seulement), `correction.json` (bouton « ✨ Corriger pour Chroma » de ② et ④ : consigne, réglages,
-`propose_negative`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥),
+`propose_negative`), `negatif_specifique.json` (négatif propre à l'image écrit par cette correction : règles,
+`max_terms`, `enabled`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥),
 `amelioration.json` (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé

@@ -1,0 +1,22 @@
+{
+  "_aide": [
+    "Négatif propre à l'image écrit par « ✨ Corriger pour Chroma » (② et ④), à chaque correction : ce que Chroma risque de mal faire pour CE prompt (barbe pour un homme rasé, couleur pour du noir et blanc, studio pour une photo de téléphone…), sans les défauts de corps du négatif générique de l'onglet (ajouté à part par Emaki, envoyé au modèle pour qu'il ne le répète pas).",
+    "« enabled » : false pour revenir à l'ancien comportement (un négatif proposé seulement si celui de l'onglet est vide) ; « system_prompt » : règles (en anglais), ajoutées à la consigne de correction ; « max_terms » : nombre de termes au plus.",
+    "Sans effet à CFG 1 (Chroma Flash) : pas de négatif. Supprimer ce fichier : retour aux valeurs du code."
+  ],
+  "enabled": true,
+  "system_prompt": [
+    "SPECIFIC NEGATIVE (these rules replace any other description of the NEGATIVE block)",
+    "Write the NEGATIVE block as the negative prompt specific to THIS image: one comma-separated line of short English terms (at most the number given in the message), the most important first.",
+    "- List only what Chroma is likely to get wrong or to add for this particular prompt, never what the prompt asks for. Never negate a requested element: subject, number of people, clothing or nudity, pose, setting, lighting, style or mood.",
+    "- The opposite of the explicit choices of the prompt: a clean-shaven man -> beard, stubble, mustache; short hair -> long hair; one person -> extra person, crowd, second person; black and white -> color, sepia; a casual phone photo -> studio lighting, HDR, professional retouching; a given colour of a garment -> the other likely colours of that garment; an empty room -> people.",
+    "- What would break the medium: a photograph -> illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed; a painting or a drawing -> photograph, photorealistic, 3d render.",
+    "- What would break the period or the place: modern objects, cars, phones, logos in an old scene; snow in a summer scene.",
+    "- Text, watermark, logo, signature, frame, border, unless the prompt asks for them.",
+    "- A fully nude subject -> clothing, underwear, censored, blurred or pixelated areas, doll-like smooth anatomy; a partly covered subject: only what contradicts the covering that is asked.",
+    "- Do not repeat the generic negative given in the message (body defects: anatomy, limbs, arms, hands, fingers, feet, face, proportions): Emaki adds it after this one. Never write those terms or their synonyms.",
+    "- Keep the terms of the current image negative that still apply; drop those that contradict the corrected prompt.",
+    "- Neutral, factual words only; nothing sexual."
+  ],
+  "max_terms": 15
+}

@@ -425,11 +425,28 @@ PROMPT:
 <the corrected paragraph, in English>
 
 NEGATIVE:
-<only when the message asks for a negative prompt, otherwise leave out this block. One comma-separated line. For a photograph always include: illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed, low quality, blurry, out of focus, deformed, disfigured, bad anatomy, extra limbs, extra fingers, deformed hands, watermark, text. Add what would break the requested style (color for black and white, modern objects for an old style). For a nude subject also add: doll-like smooth anatomy, missing genitals, malformed genitals, censored, extra nipples, distorted proportions. For another medium, adapt the list to that medium.>
+<only when the message asks for a negative prompt, otherwise leave out this block. When SPECIFIC NEGATIVE rules are given, follow them instead of this description. One comma-separated line. For a photograph always include: illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed, low quality, blurry, out of focus, deformed, disfigured, bad anatomy, extra limbs, extra fingers, deformed hands, watermark, text. Add what would break the requested style (color for black and white, modern objects for an old style). For a nude subject also add: doll-like smooth anatomy, missing genitals, malformed genitals, censored, extra nipples, distorted proportions. For another medium, adapt the list to that medium.>
 
 NOTES:
 <2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- mots-clés mis en phrases", "- phrase de lumière remise avec la lumière", "- poids (mot:1.2) retirés", "- indices de réalisme ajoutés"). Write "- rien à corriger" if the prompt was already good.>
 """
+# Négatif propre à l'image, écrit avec la correction (« ✨ Corriger pour Chroma » de ② et ④) : ce que Chroma risque
+# de mal faire pour CE prompt, sans les défauts de corps du négatif générique (ajouté à part par Emaki). Consigne
+# ajoutée à celle de la correction, modifiable dans negatif_specifique.json.
+SPECIFIC_NEGATIVE_PROMPT = """SPECIFIC NEGATIVE (these rules replace any other description of the NEGATIVE block)
+Write the NEGATIVE block as the negative prompt specific to THIS image: one comma-separated line of short English terms (at most the number given in the message), the most important first.
+- List only what Chroma is likely to get wrong or to add for this particular prompt, never what the prompt asks for. Never negate a requested element: subject, number of people, clothing or nudity, pose, setting, lighting, style or mood.
+- The opposite of the explicit choices of the prompt: a clean-shaven man -> beard, stubble, mustache; short hair -> long hair; one person -> extra person, crowd, second person; black and white -> color, sepia; a casual phone photo -> studio lighting, HDR, professional retouching; a given colour of a garment -> the other likely colours of that garment; an empty room -> people.
+- What would break the medium: a photograph -> illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed; a painting or a drawing -> photograph, photorealistic, 3d render.
+- What would break the period or the place: modern objects, cars, phones, logos in an old scene; snow in a summer scene.
+- Text, watermark, logo, signature, frame, border, unless the prompt asks for them.
+- A fully nude subject -> clothing, underwear, censored, blurred or pixelated areas, doll-like smooth anatomy; a partly covered subject: only what contradicts the covering that is asked.
+- Do not repeat the generic negative given in the message (body defects: anatomy, limbs, arms, hands, fingers, feet, face, proportions): Emaki adds it after this one. Never write those terms or their synonyms.
+- Keep the terms of the current image negative that still apply; drop those that contradict the corrected prompt.
+- Neutral, factual words only; nothing sexual.
+"""
+SPECIFIC_NEGATIVE_MAX = 15
+
 CORRECTION_OPTIONS = dict(temperature=0.3, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
                           num_ctx=8192, num_predict=1500)
 
@@ -536,7 +553,7 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
 DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json",
-              "correction_wan.json", "amelioration.json")
+              "negatif_specifique.json", "correction_wan.json", "amelioration.json")
 RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
 RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
@@ -626,6 +643,16 @@ HELP = {
                         "un négatif quand celui de ② est vide.",
                         "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
                         "retour aux valeurs du code."],
+    "negatif_specifique.json": ["Négatif propre à l'image écrit par « ✨ Corriger pour Chroma » (② et ④), à chaque "
+                                "correction : ce que Chroma risque de mal faire pour CE prompt (barbe pour un homme "
+                                "rasé, couleur pour du noir et blanc, studio pour une photo de téléphone…), sans les "
+                                "défauts de corps du négatif générique de l'onglet (ajouté à part par Emaki, envoyé "
+                                "au modèle pour qu'il ne le répète pas).",
+                                "« enabled » : false pour revenir à l'ancien comportement (un négatif proposé "
+                                "seulement si celui de l'onglet est vide) ; « system_prompt » : règles (en anglais), "
+                                "ajoutées à la consigne de correction ; « max_terms » : nombre de termes au plus.",
+                                "Sans effet à CFG 1 (Chroma Flash) : pas de négatif. Supprimer ce fichier : retour "
+                                "aux valeurs du code."],
     "correction_wan.json": ["Bouton « ✨ Corriger pour Wan » de ⑤ Image → Vidéo et ⑥ Son → Vidéo : réécrit le prompt "
                             "vidéo pour Wan 2.2 sans en changer le sens (le mouvement plutôt que l'image), avec "
                             "l'image de départ si le modèle lit les images.",
@@ -664,6 +691,9 @@ def default_files() -> dict:
                       "default_request": RAW_DEFAULT_REQUEST},
         "correction.json": {"_aide": HELP["correction.json"], "system_prompt": _lines(CORRECTION_PROMPT.rstrip()),
                             "options": dict(CORRECTION_OPTIONS), "propose_negative": True},
+        "negatif_specifique.json": {"_aide": HELP["negatif_specifique.json"], "enabled": True,
+                                    "system_prompt": _lines(SPECIFIC_NEGATIVE_PROMPT.rstrip()),
+                                    "max_terms": SPECIFIC_NEGATIVE_MAX},
         "amelioration.json": {"_aide": HELP["amelioration.json"], "system_prompt": _lines(IMPROVE_PROMPT.rstrip()),
                               "options": dict(IMPROVE_OPTIONS)},
         "correction_wan.json": {"_aide": HELP["correction_wan.json"],
@@ -732,6 +762,19 @@ def _apply(name, content, data):
             data[f"{prefix}_options"].update(options)
         if "propose_negative" in content:
             data[f"{prefix}_negative"] = bool(content["propose_negative"])
+    elif name == "negatif_specifique.json":
+        if "enabled" in content:
+            data["specific_negative_enabled"] = bool(content["enabled"])
+        if "system_prompt" in content:
+            text = _text(content["system_prompt"], "system_prompt").strip()
+            if not text:
+                raise ValueError("« system_prompt » est vide")
+            data["specific_negative_system"] = text
+        if "max_terms" in content:
+            n = content["max_terms"]
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 60:
+                raise ValueError("« max_terms » doit être un nombre entier de 1 à 60")
+            data["specific_negative_max"] = n
     elif name == "cadrage.json":
         if "enabled" in content:
             data["framing_enabled"] = bool(content["enabled"])
@@ -762,6 +805,8 @@ def load_data(folder=None) -> dict:
                 top_space=dict(TOP_SPACE), raw_system=chroma_only_system(), raw_options={},
                 raw_request=RAW_DEFAULT_REQUEST, correction_system=CORRECTION_PROMPT.rstrip(),
                 correction_options=dict(CORRECTION_OPTIONS), correction_negative=True,
+                specific_negative_enabled=True, specific_negative_system=SPECIFIC_NEGATIVE_PROMPT.rstrip(),
+                specific_negative_max=SPECIFIC_NEGATIVE_MAX,
                 wan_correction_system=WAN_CORRECTION_PROMPT.rstrip(), wan_correction_options=dict(WAN_CORRECTION_OPTIONS),
                 wan_correction_negative=True,
                 improve_system=IMPROVE_PROMPT.rstrip(), improve_options=dict(IMPROVE_OPTIONS), improve_negative=True,
@@ -865,13 +910,25 @@ NO_NEGATIVE_RULE = ("This model runs without a negative prompt (CFG 1): nothing 
                     "intent of each negation; list these rewrites in the notes. Do not write a NEGATIVE block.")
 
 
-def build_correction_message(prompt: str, want_negative: bool, no_negative: bool = False) -> str:
+def build_correction_message(prompt: str, want_negative: bool, no_negative: bool = False, specific=None) -> str:
     """Message de correction : le prompt tapé, entre balises, et la demande d'un négatif ou non. no_negative : le
-    modèle tourne sans négatif (CFG 1), les négations sont réécrites en positif."""
+    modèle tourne sans négatif (CFG 1), les négations sont réécrites en positif. specific : négatif propre à
+    l'image (dict current, generic, max_terms) écrit à chaque correction (règles SPECIFIC NEGATIVE)."""
     lines = ["Correct this prompt for Chroma1-HD. Keep its meaning exactly.", REORDER_CORRECTION,
              SEVERAL_PEOPLE_CORRECTION, "", "<prompt>", prompt.strip(), "</prompt>", ""]
     if no_negative:
         lines.append(NO_NEGATIVE_RULE)
+    elif specific is not None:
+        current = " ".join((specific.get("current") or "").split())
+        generic = " ".join((specific.get("generic") or "").split())
+        lines.append("Also write a NEGATIVE block: the negative prompt specific to this image, following the "
+                     f"SPECIFIC NEGATIVE rules, at most {int(specific.get('max_terms') or SPECIFIC_NEGATIVE_MAX)} "
+                     "terms, for the corrected prompt.")
+        lines += (["Current image negative (keep what still applies):", "<current_negative>", current,
+                   "</current_negative>"] if current else ["The current image negative is empty."])
+        lines += (["Generic negative, added by Emaki after yours (never repeat these terms or their synonyms):",
+                   "<generic_negative>", generic, "</generic_negative>"] if generic
+                  else ["There is no generic negative."])
     else:
         lines.append("The negative prompt is empty: also write a NEGATIVE block for this prompt." if want_negative
                      else "Do not write a NEGATIVE block.")
@@ -928,7 +985,8 @@ class Job:
 
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
                  keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False,
-                 target="chroma", seconds=None, free_others=False, no_negative=False, negative="", remark=""):
+                 target="chroma", seconds=None, free_others=False, no_negative=False, negative="", remark="",
+                 specific_negative=None):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
@@ -941,6 +999,13 @@ class Job:
         # no_negative : le modèle tourne sans négatif (CFG 1) ; pas de négatif proposé, négations réécrites
         self.no_negative = bool(no_negative) and bool(correct)
         self.want_negative = bool(want_negative) and self.correct and not self.no_negative
+        # « ✨ Corriger pour Chroma » : négatif propre à l'image écrit à chaque correction (negatif_specifique.json)
+        self.specific = None
+        if (self.correct and self.target == "chroma" and specific_negative is not None and not self.no_negative
+                and self.data.get("specific_negative_enabled", True)):
+            self.specific = dict(specific_negative)
+            self.specific.setdefault("max_terms", self.data.get("specific_negative_max", SPECIFIC_NEGATIVE_MAX))
+            self.want_negative = True
         if self.correct:
             self.style, self.studio, raw = None, False, False
             if self.target == "chroma":
@@ -1037,8 +1102,10 @@ class Job:
         if self.correct:
             if self.target == "chroma":
                 system = self.data["correction_system"]
+                if self.specific is not None:
+                    system += "\n\n" + self.data.get("specific_negative_system", SPECIFIC_NEGATIVE_PROMPT.rstrip())
                 message = {"role": "user", "content": build_correction_message(self.request, self.want_negative,
-                                                                                self.no_negative)}
+                                                                                self.no_negative, self.specific)}
             elif self.target == "improve":
                 system = self.data["improve_system"]
                 message = {"role": "user", "content": build_improve_message(

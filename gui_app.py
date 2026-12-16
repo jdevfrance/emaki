@@ -7784,13 +7784,16 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.notes = ttk.Label(body, text="", style="Inner.TLabel", justify="left", wraplength=1080)
         self.notes.pack(side="bottom", anchor="w", pady=(10, 0))
         self.negative_box = ttk.Frame(body, style="Inner.TFrame")   # affiché si un négatif est proposé
-        ttk.Label(self.negative_box, text="Négatif proposé (le vôtre est vide)", style="Muted.TLabel").pack(
-            anchor="w", pady=(10, 4))
+        self.negative_title = ttk.Label(self.negative_box, text="Négatif proposé (le vôtre est vide)",
+                                        style="Muted.TLabel", wraplength=1080, justify="left")
+        self.negative_title.pack(anchor="w", pady=(10, 4))
         self.negative = text_area(self.negative_box, 2)
         self.negative.pack(fill="x")
         self.negative_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(self.negative_box, variable=self.negative_var,
-                        text="Mettre aussi ce négatif dans le champ « Prompt négatif »").pack(anchor="w", pady=(4, 0))
+        self.negative_check = ttk.Checkbutton(self.negative_box, variable=self.negative_var,
+                                              text="Mettre aussi ce négatif dans le champ « Prompt négatif »")
+        self.negative_check.pack(anchor="w", pady=(4, 0))
+        self.specific_mode = False   # négatif propre à l'image écrit à chaque correction (negatif_specifique.json)
 
         cols = ttk.Frame(body, style="Inner.TFrame")
         cols.pack(fill="both", expand=True)
@@ -7827,6 +7830,14 @@ class PromptCorrectionDialog(tk.Toplevel):
         key = "wan_correction_negative" if wan else "correction_negative"
         no_negative = self.cfg is not None and abs(self.cfg - 1.0) < 1e-6   # même test que la génération
         want_negative = bool(data.get(key, True)) and not self.original_negative and not no_negative
+        # ② et ④ : le négatif propre à l'image est réécrit à chaque correction, en tenant compte de celui en
+        # place et du négatif générique de l'onglet (qu'il ne doit pas répéter)
+        specific = None
+        if not wan and not no_negative and data.get("specific_negative_enabled", True) \
+                and hasattr(self.tab, "generic_negative"):
+            specific = dict(current=self.original_negative, generic=self.tab.generic_negative(),
+                            max_terms=data.get("specific_negative_max", prompt_ia.SPECIFIC_NEGATIVE_MAX))
+        self.specific_mode = specific is not None
         think = bool(ia.think_var.get())
         # image de départ : seulement si le modèle lit les images (sinon Job réessaie sans, au besoin)
         vision = getattr(ia, "ollama_vision", None)
@@ -7835,9 +7846,13 @@ class PromptCorrectionDialog(tk.Toplevel):
                                  keep_loaded=ia.keep_loaded_var.get(),
                                  data=data if "wan_correction_system" in data else None, think=think, correct=True,
                                  want_negative=want_negative, target=self.target, seconds=self.seconds,
-                                 free_others=free, no_negative=no_negative)
+                                 free_others=free, no_negative=no_negative, specific_negative=specific)
         name = self.FILES[self.target]
         used = name in data.get("used", [])
+        if self.specific_mode and "negatif_specifique.json" in data.get("used", []):
+            name_used = "negatif_specifique.json"
+        else:
+            name_used = None
         warning = next((w for w in data.get("warnings", []) if w.startswith(name)), "")
         details = ""
         if wan:
@@ -7848,6 +7863,10 @@ class PromptCorrectionDialog(tk.Toplevel):
                    else "rien n'est ajouté ni retiré à la scène")
         if no_negative:
             details += " · CFG 1 : sans négatif, négations réécrites en positif"
+        elif self.specific_mode:
+            spec_warn = next((w for w in data.get("warnings", []) if w.startswith("negatif_specifique.json")), "")
+            details += (" · Négatif de l'image : " + (spec_warn or name_used or "consigne par défaut")
+                        + (", sans répéter le négatif générique" if specific["generic"] else ""))
         vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer côté Emaki")) if free \
             else " · VRAM non libérée (case décochée dans l'onglet ✍)"
         self._info_text = (f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} "
@@ -7937,7 +7956,16 @@ class PromptCorrectionDialog(tk.Toplevel):
         self._set_text(self.after_text, result["prompt"])
         self._refresh_diff()
         if result["negative"] and self.job.want_negative:
-            self._set_text(self.negative, result["negative"])
+            negative = result["negative"]
+            if self.specific_mode and hasattr(self.tab, "specific_negative"):
+                negative = self.tab.specific_negative(negative) or negative   # sans les termes du générique
+            self._set_text(self.negative, negative)
+            if self.specific_mode:
+                self.negative_title.configure(
+                    text="Négatif de cette image proposé" + (f" · actuel : {self.original_negative}"
+                                                             if self.original_negative else " (le vôtre est vide)"))
+                self.negative_check.configure(text="Remplacer aussi le « Prompt négatif de cette image » "
+                                                   "(le négatif générique ne change pas)")
             self.negative_box.pack(side="bottom", fill="x", before=self.notes)
         notes = result["notes"]
         warnings = [n for n in notes if n.startswith("⚠")]   # le prompt contredit l'image de départ
@@ -7992,7 +8020,7 @@ class PromptCorrectionDialog(tk.Toplevel):
         if hasattr(tab, "specific_negative"):   # termes du négatif générique : déjà ajoutés à la génération
             negative = tab.specific_negative(negative)
         if self.negative_box.winfo_ismapped() and self.negative_var.get() and negative \
-                and not tab.negative.get("1.0", "end").strip():
+                and (self.specific_mode or not tab.negative.get("1.0", "end").strip()):
             targets.append((tab.negative, negative))
         for widget, text in targets:   # un seul pas d'annulation : un Ctrl+Z dans le champ rend l'ancien texte
             widget.edit_separator()
