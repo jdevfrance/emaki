@@ -20,6 +20,8 @@ import unicodedata
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+from centering import center_window
+
 
 def fold(text):
     """Minuscules sans accents, pour la recherche."""
@@ -80,7 +82,6 @@ class PreferencesWindow(tk.Toplevel):
         self.title("Préférences — Emaki")
         self.transient(master)
         self.minsize(820, 560)
-        self.geometry("980x640")
         self.temps = {}        # str(var) -> copie de travail
         self.originals = {}    # str(var) -> valeur à l'ouverture (ou au dernier « Appliquer »)
         self.current = None
@@ -91,6 +92,7 @@ class PreferencesWindow(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.cancel())
         self.bind("<Control-f>", lambda e: (self.search.focus_set(), "break")[1])
         self.show(start or pages[0]["key"])
+        center_window(self, 980, 640)
         self.after(50, self.lift)
 
     @property

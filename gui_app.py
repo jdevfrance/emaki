@@ -59,6 +59,7 @@ import face_swap_engine
 import mask_editor
 import paste_editor
 import preferences_window
+from centering import center_window
 import prompt_analysis
 import portion_fit
 import reference
@@ -1511,12 +1512,8 @@ def modal(parent, title):
 
 
 def show_modal(win, parent, focus=None):
-    """Centre la fenêtre sur l'application et la rend modale."""
-    win.update_idletasks()
-    top = parent.winfo_toplevel()
-    x = top.winfo_rootx() + (top.winfo_width() - win.winfo_reqwidth()) // 2
-    y = top.winfo_rooty() + (top.winfo_height() - win.winfo_reqheight()) // 3
-    win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+    """Centre la fenêtre sur l'écran et la rend modale."""
+    center_window(win)
     win.grab_set()
     (focus or win).focus_set()
 
@@ -2550,10 +2547,7 @@ class PromptAnalysisDialog(tk.Toplevel):
         else:
             ttk.Button(bottom, text="Fermer", style="Accent.TButton", command=self.destroy).pack(side="right")
         self.bind("<Escape>", lambda e: self.destroy())
-        self.update_idletasks()
-        x = max(0, (self.winfo_screenwidth() - self.winfo_width()) // 2)
-        y = max(0, (self.winfo_screenheight() - self.winfo_height()) // 3)
-        self.geometry(f"+{x}+{y}")
+        center_window(self)
         self.grab_set()
         self.wait_window()
 
@@ -2628,6 +2622,7 @@ class InfluenceWindow(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.destroy())
         self.groups = self.group_maps = None
         self._fill()
+        center_window(self)
 
     def _fill(self):
         groups = self.analysis[self.mode.get()]
@@ -4857,6 +4852,7 @@ class CutoutDialog(tk.Toplevel):
         ttk.Button(buttons, text="Exporter", style="Accent.TButton", command=self._ok).pack(side="right")
         ttk.Button(buttons, text="Annuler", command=self.destroy).pack(side="right", padx=(0, 8))
         self.bind("<Escape>", lambda e: self.destroy())
+        center_window(self)
         self.grab_set()
         self.wait_window()
 
@@ -4929,10 +4925,7 @@ class RegionDialog(tk.Toplevel):
         self.bind("<Return>", lambda e: self._ok())
         self.bind("<Escape>", lambda e: self.destroy())
         self._redraw()
-        self.update_idletasks()
-        x = max(0, (self.winfo_screenwidth() - self.winfo_width()) // 2)
-        y = max(0, (self.winfo_screenheight() - self.winfo_height()) // 3)
-        self.geometry(f"+{x}+{y}")
+        center_window(self)
         self.grab_set()
         self.focus_set()
         self.wait_window()
@@ -7330,12 +7323,12 @@ class ImproveDialog(tk.Toplevel):
         self.title("Améliorer le prompt d'après l'image")
         self.configure(bg=CARD)
         self.transient(tab.winfo_toplevel())
-        self.geometry("1320x860")
         self.minsize(980, 640)
         self.keep_seed = tk.BooleanVar(value=True)
         self._diff_job = None
         self._info_text = ""
         self._build()
+        center_window(self, 1320, 860)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda e: self._close())
         self._poll_job = self.after(100, self._poll)
@@ -7731,10 +7724,10 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.title(self.TITLES[self.target])
         self.configure(bg=CARD)
         self.transient(tab.winfo_toplevel())
-        self.geometry("1150x720")
         self.minsize(800, 520)
         self._diff_job = None
         self._build()
+        center_window(self, 1150, 720)
         self.protocol("WM_DELETE_WINDOW", lambda: self._close(force=True))   # ✕ ou Échap : arrêter et fermer
         self.bind("<Escape>", lambda e: self._close(force=True))
         self._poll_job = self.after(100, self._poll)

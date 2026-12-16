@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageTk
 
 import detourage
+from centering import center_window
 
 HELP = ("Glisser : déplacer · Molette : taille · Maj + molette ou clic droit glissé : rotation · M : miroir · "
         "Flèches : ajustement fin (Maj : ×10) · Entrée : valider · Échap : annuler")
@@ -533,8 +534,8 @@ class PasteEditor(tk.Toplevel):
         self.transient(parent.winfo_toplevel())
         try:
             self.state("zoomed")
-        except tk.TclError:
-            self.geometry("1400x900")
+        except tk.TclError:   # sans plein écran fenêtré (hors Windows) : centrée sur l'écran
+            center_window(self, 1400, 900)
         self.target, self.part, self.on_done = target, part, on_done
         self.shown_target = target
         if outline is not None:   # portion cible teintée : on voit ce que la partie doit recouvrir

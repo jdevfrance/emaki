@@ -120,6 +120,9 @@ la liste des pages à gauche, avec un champ de recherche, et la page choisie à 
   contiennent le mot restent dans la liste, et les réglages trouvés sont surlignés.
 - Les réglages gardent leurs noms dans `emaki.data` : rien n'est perdu en passant à cette version.
 
+Toutes les fenêtres qui s'ouvrent par-dessus Emaki (préférences, dialogues, Corriger, Améliorer, lecture du
+prompt, influence des mots, éditeurs) apparaissent au centre de l'écran où se trouve Emaki.
+
 ## Prompt négatif en deux champs (② et ④)
 
 - **Prompt négatif de cette image** : ce qu'on veut éviter sur l'image en cours (barbe, HDR, objet en trop…). C'est
@@ -437,6 +440,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `image_adjust.py`, `mask_editor.py` | retouches d'image, éditeur de masque |
 | `detourage.py` | détourage du sujet (BiRefNet / ISNet, ONNX), affinage des bords, export détouré, recomposition pleine résolution |
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, torsion (grille façon Photoshop) et gomme, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
+| `centering.py` | Centre les fenêtres qui s'ouvrent (préférences, dialogues, éditeurs de masque et de collage, Corriger, Améliorer…) sur l'écran de la fenêtre principale, réduites si elles sont plus grandes que l'écran |
 | `preferences_window.py` | Fenêtre ⚙ Préférences : pages décrites par les onglets (réglages liés à leurs variables Tk), copies de travail jusqu'à Appliquer / OK, valeurs par défaut, recherche sans accents |
 | `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④ pour Chroma, de ⑤ et ⑥ pour Wan) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |

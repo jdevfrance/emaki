@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageOps, ImageTk
 
 import detourage
+from centering import center_window
 
 # --- SegFormer B2 clothes (étiquettes ATR) ---------------------------------------------------------------
 PARSING_SEARCH = ("*segformer*clothes*.onnx", "*clothes*.onnx", "segformer_b2_clothes/onnx/model.onnx",
@@ -308,6 +309,7 @@ class ReferenceDialog(tk.Toplevel):
         body.columnconfigure(2, weight=1)
         self.bind("<Escape>", lambda e: self.destroy())
         self._render()
+        center_window(self)
         self.grab_set()
 
     def keep(self):

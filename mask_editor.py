@@ -16,6 +16,8 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
 from scipy import ndimage
 
+from centering import center_window
+
 TOOLS = {"brush": "Pinceau", "eraser": "Gomme", "polygon": "Polygone", "wand": "Baguette magique"}
 OVERLAY_RGB = (255, 40, 60)
 OVERLAY_ALPHA = 0.5
@@ -46,8 +48,8 @@ class MaskEditor(tk.Toplevel):
         self.transient(parent.winfo_toplevel())
         try:
             self.state("zoomed")
-        except tk.TclError:
-            self.geometry("1400x900")
+        except tk.TclError:   # sans plein écran fenêtré (hors Windows) : centrée sur l'écran
+            center_window(self, 1400, 900)
         self.image = image.convert("RGB")
         self.array = np.asarray(self.image.filter(ImageFilter.GaussianBlur(2)))  # pour la baguette magique
         self.mask = mask.convert("L").resize(self.image.size) if mask is not None else Image.new("L", self.image.size, 0)

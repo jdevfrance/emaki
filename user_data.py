@@ -156,6 +156,8 @@ def run_export_dialog(items, colors=None, master=None):
     import tkinter as tk
     from tkinter import messagebox
 
+    from centering import center_window
+
     c = dict(BG="#2b2d31", TEXT="#e8e8e8", MUTED="#9a9ca0", ACCENT="#3b82f6", BORDER="#3c3f45")
     c.update(colors or {})
     own_root = master is None
@@ -238,10 +240,7 @@ def run_export_dialog(items, colors=None, master=None):
     tk.Button(buttons, text="Ne plus demander", command=do_ignore, relief="flat", padx=12, pady=4, font=font).pack(
         side="left")
     win.protocol("WM_DELETE_WINDOW", close)
-    win.update_idletasks()
-    x = (win.winfo_screenwidth() - win.winfo_width()) // 2
-    y = (win.winfo_screenheight() - win.winfo_height()) // 3
-    win.geometry(f"+{x}+{y}")
+    center_window(win)
     win.attributes("-topmost", True)
     win.focus_force()
     if own_root:
