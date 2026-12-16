@@ -50,7 +50,7 @@ les termes du générique qui resteraient sont retirés. La fenêtre montre le n
 « Remplacer aussi le Prompt négatif de cette image » (cochée) le met dans le champ avec le prompt (Ctrl+Z dans le
 champ rend l'ancien) ; le négatif générique ne change jamais. Sans effet à CFG 1 (Chroma Flash). Consigne dédiée :
 `negatif_specifique.json` (règles, nombre de termes, `enabled` à false pour ne proposer un négatif que si le champ
-est vide, comme avant). Bouton grisé pendant une génération ; sans Ollama, un message explique quoi faire.
+est vide, comme avant). Bouton grisé pendant une génération ; Ollama arrêté : lancé tout seul (voir Prompt IA).
 Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
 Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
 
@@ -209,9 +209,14 @@ puis la disposition et les points de contact précis (à qui est chaque bras), i
 contre les personnes en trop et les corps fusionnés. Avec une photo de groupe, le cadrage est mesuré sur la personne
 la plus proche et le groupe est situé dans l'image. Les corrections ✨ (Chroma et Wan) reçoivent la même règle.
 
-Sans Ollama, ou sans le modèle, l'onglet l'indique (« Ollama ne répond pas », « Modèle absent d'Ollama —
-ollama pull … ») et le reste d'Emaki fonctionne normalement. Adresse : `OLLAMA_HOST` si elle est définie, sinon
-`127.0.0.1:11434`, sans passer par le proxy.
+**Ollama arrêté** : à la première demande (✍ Écrire le prompt, ✨ Corriger, 🔁 Améliorer), Emaki le lance tout
+seul et attend qu'il réponde (40 s au plus ; « Arrêter » interrompt l'attente) ; la fenêtre affiche « lancement
+d'Ollama… » puis « Ollama lancé (n s) ». Sous Windows, c'est l'application de la zone de notification
+(`%LOCALAPPDATA%\Programs\Ollama\ollama app.exe`, comme au démarrage de Windows) qui est lancée, sinon
+`ollama serve` ; Ollama reste ouvert après la fermeture d'Emaki. Seulement pour une adresse locale (127.0.0.1,
+localhost). Ollama introuvable sur le PC, ou sur un autre PC : un message dit quoi faire. Sans le modèle, l'onglet
+l'indique (« Modèle absent d'Ollama — ollama pull … ») ; dans tous les cas, le reste d'Emaki fonctionne
+normalement. Adresse : `OLLAMA_HOST` si elle est définie, sinon `127.0.0.1:11434`, sans passer par le proxy.
 
 ## Optimisations
 

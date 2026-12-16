@@ -7103,6 +7103,8 @@ class PromptIATab(ttk.Frame):
                     self._show_check(*payload)
                 else:
                     self.run_btn.configure(text="✍  Écrire le prompt")
+                    if getattr(self.job, "ollama_started", False):   # Ollama lancé pour cette demande : état à jour
+                        self.check_ollama()
                     if kind == "done":
                         self._finish(*payload)
                     elif kind == "cancelled":
@@ -7563,6 +7565,8 @@ class ImproveDialog(tk.Toplevel):
                         self.info.configure(text=self._info_text)
                 else:
                     self.analyze_btn.configure(text="🔍  Analyser et améliorer", command=self.start)
+                    if getattr(self.job, "ollama_started", False):   # Ollama lancé : état de l'onglet ✍ à jour
+                        self.tab.app.prompt_ia.check_ollama()
                     if kind == "done":
                         self._finish(*payload)
                     elif kind == "cancelled":
@@ -7941,6 +7945,8 @@ class PromptCorrectionDialog(tk.Toplevel):
                 else:
                     self.again_btn.configure(state="normal")
                     self.cancel_btn.configure(text="Annuler")
+                    if getattr(self.job, "ollama_started", False):   # Ollama lancé : état de l'onglet ✍ à jour
+                        self.tab.app.prompt_ia.check_ollama()
                     if kind == "done":
                         self._finish(*payload)
                     elif kind == "cancelled":

@@ -18,7 +18,9 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
@@ -108,6 +110,112 @@ def _friendly(e, model="") -> PromptIAError:
     return PromptIAError(f"Erreur d'Ollama : {text}")
 
 
+# --- lancement d'Ollama ---------------------------------------------------------------------------------
+OLLAMA_START_TIMEOUT = 40   # secondes pour qu'Ollama réponde après son lancement
+_start_lock = threading.Lock()
+
+
+def is_running(timeout=2.0) -> bool:
+    """Ollama répond-il à son adresse ?"""
+    try:
+        with _request("/api/tags", timeout=timeout) as r:
+            r.read()
+        return True
+    except urllib.error.HTTPError:   # il a répondu (même par une erreur) : il tourne
+        return True
+    except Exception:
+        return False
+
+
+def local_host() -> bool:
+    """L'adresse d'Ollama est-elle sur ce PC (seul cas où Emaki peut le lancer) ?"""
+    return (urllib.parse.urlsplit(ollama_host()).hostname or "") in ("127.0.0.1", "localhost", "::1")
+
+
+def find_ollama() -> list | None:
+    """Commande qui lance Ollama sur ce PC, ou None s'il est introuvable. Windows : l'application de la zone de
+    notification (« ollama app.exe », comme au démarrage de Windows : elle lance le serveur) si elle existe, sinon
+    « ollama serve »."""
+    exe = shutil.which("ollama")
+    places = []
+    if os.name == "nt":
+        for env in ("LOCALAPPDATA", "PROGRAMFILES"):
+            root = os.environ.get(env)
+            if root:
+                places.append(Path(root) / ("Programs/Ollama" if env == "LOCALAPPDATA" else "Ollama"))
+    else:
+        places += [Path("/usr/local/bin"), Path("/usr/bin"), Path("/Applications/Ollama.app/Contents/Resources")]
+    if exe:
+        places.insert(0, Path(exe).parent)
+    for folder in places:
+        app = folder / "ollama app.exe"
+        if os.name == "nt" and app.is_file():
+            return [str(app)]
+        cli = folder / ("ollama.exe" if os.name == "nt" else "ollama")
+        if cli.is_file():
+            return [str(cli), "serve"]
+    return [exe, "serve"] if exe else None
+
+
+def _launch(command):
+    """Lance Ollama détaché d'Emaki (il reste ouvert après la fermeture d'Emaki), sans fenêtre de console."""
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    if os.name == "nt":
+        options["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    else:
+        options["start_new_session"] = True
+    return subprocess.Popen(command, **options)
+
+
+def ensure_running(log=lambda msg: None, cancelled=None, timeout=None) -> str:
+    """Lance Ollama s'il ne répond pas (adresse locale seulement) et attend qu'il réponde.
+    Renvoie "running" (il répondait), "started" (lancé ici), "remote" (adresse d'un autre PC, rien lancé),
+    "missing" (introuvable sur ce PC), "failed" (lancement impossible) ou "timeout" (lancé, pas de réponse)."""
+    if is_running():
+        return "running"
+    if not local_host():
+        return "remote"
+    with _start_lock:   # deux demandes en même temps : un seul lancement
+        if is_running():
+            return "running"
+        command = find_ollama()
+        if not command:
+            return "missing"
+        log("Ollama ne répond pas : lancement d'Ollama…")
+        t0 = time.time()
+        try:
+            _launch(command)
+        except OSError as e:
+            log(f"Lancement d'Ollama impossible : {e}")
+            return "failed"
+        deadline = t0 + (timeout or OLLAMA_START_TIMEOUT)
+        while time.time() < deadline:
+            if cancelled is not None and cancelled.wait(0.5):
+                raise Cancelled("Arrêté.")
+            if cancelled is None:
+                time.sleep(0.5)
+            if is_running(timeout=1.0):
+                log(f"Ollama lancé ({time.time() - t0:.0f} s).")
+                return "started"
+        return "timeout"
+
+
+def start_failure(state) -> PromptIAError:
+    """Message clair quand Ollama ne répond pas et n'a pas pu être lancé."""
+    if state == "missing":
+        return PromptIAError("Ollama ne répond pas et n'a pas été trouvé sur ce PC : installez-le (ollama.com) ou "
+                             f"lancez-le, puis réessayez.\nAdresse utilisée : {ollama_host()}")
+    if state == "timeout":
+        return PromptIAError(f"Ollama a été lancé mais ne répond pas encore après {OLLAMA_START_TIMEOUT} s. "
+                             "Réessayez dans un instant.")
+    if state == "remote":
+        return PromptIAError("Ollama ne répond pas à son adresse (autre PC : Emaki ne peut pas le lancer). "
+                             f"Lancez-le sur ce PC, puis réessayez.\nAdresse utilisée : {ollama_host()}")
+    return PromptIAError("Ollama ne répond pas et n'a pas pu être lancé. Lancez Ollama (icône près de l'horloge), "
+                         f"puis réessayez.\nAdresse utilisée : {ollama_host()}")
+
+
 # --- état d'Ollama ---------------------------------------------------------------------------------------
 def list_models() -> list[str]:
     """Modèles installés. Lève PromptIAError si Ollama ne répond pas."""
@@ -131,6 +239,9 @@ def check(model: str) -> dict:
     try:
         models = list_models()
     except PromptIAError as e:
+        if local_host() and find_ollama():   # Emaki le lancera tout seul (ensure_running)
+            return dict(ok=False, level="warning", models=[], vision=None,
+                        text="Ollama arrêté : il sera lancé à la première demande (Écrire, Corriger, Améliorer).")
         return dict(ok=False, level="danger", text=str(e).splitlines()[0], models=[], vision=None)
     if not model:
         return dict(ok=False, level="warning", text="Choisissez un modèle.", models=models, vision=None)
@@ -1033,6 +1144,7 @@ class Job:
         self.keep_alive = "10m" if keep_loaded else 0
         self.free_others = bool(free_others)   # décharger les autres modèles d'Ollama avant (VRAM)
         self.cancelled = threading.Event()
+        self.ollama_started = False   # Ollama lancé par ce travail (ensure_running)
         self.photo_format = None
         self.framing = ""          # phrase de cadrage mesurée (anglais)
         self.framing_data = None   # réponse brute du schéma
@@ -1203,6 +1315,10 @@ class Job:
             raise PromptIAError("Le prompt est vide : rien à corriger.")
         if not (self.request or "").strip() and not self.image_path:
             raise PromptIAError("Écrivez une demande ou choisissez une image de référence.")
+        state = ensure_running(log, self.cancelled)   # Ollama arrêté : lancé ici, puis on attend qu'il réponde
+        if state not in ("running", "started"):
+            raise start_failure(state)
+        self.ollama_started = state == "started"
         if self.free_others:
             others = unload_others(self.model)
             if others:
