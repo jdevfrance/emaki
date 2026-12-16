@@ -7719,7 +7719,8 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.job = None
         self.answer = ""
         self.result = None
-        self.original = tab.prompt.get("1.0", "end").strip()
+        self.original = tab.prompt.get("1.0", "end").strip()   # prompt corrigé (texte de gauche, modifiable)
+        self.opened = self.original   # prompt de l'onglet à l'ouverture (modifié entre-temps : confirmation)
         self.original_negative = tab.negative.get("1.0", "end").strip()
         self.title(self.TITLES[self.target])
         self.configure(bg=CARD)
@@ -7801,16 +7802,24 @@ class PromptCorrectionDialog(tk.Toplevel):
         cols.columnconfigure(0, weight=1, uniform="col")
         cols.columnconfigure(1, weight=1, uniform="col")
         cols.rowconfigure(1, weight=1)
-        ttk.Label(cols, text="Votre prompt · barré : retiré ou changé", style="Muted.TLabel").grid(
-            row=0, column=0, sticky="w", pady=(0, 4))
+        left_label = ttk.Label(cols, text="Votre prompt (modifiable : ↻ Recommencer ou Ctrl+Entrée le corrige) · "
+                                          "barré : retiré ou changé", style="Muted.TLabel")
+        left_label.grid(row=0, column=0, sticky="w", pady=(0, 4))
+        Tooltip(left_label, lambda: "Changez le prompt ici (ajout, retrait, précision), puis « ↻ Recommencer » ou "
+                                    "Ctrl+Entrée : c'est ce texte qui est corrigé. Ctrl+Z annule vos modifications. "
+                                    "« Remplacer le prompt » met toujours dans l'onglet le prompt corrigé (à droite).")
         ttk.Label(cols, text="Prompt corrigé (modifiable) · surligné : ajouté ou changé",
                   style="Muted.TLabel").grid(row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
         self.before = tk.Text(cols, height=12, wrap="word", font=prompt_font(), relief="flat", bg=SOFT_BG, fg=TEXT,
-                              padx=10, pady=8, highlightthickness=1, highlightbackground=BORDER)
+                              insertbackground=TEXT, padx=10, pady=8, highlightthickness=1,
+                              highlightbackground=BORDER, highlightcolor=ACCENT, undo=True)
         self.before.grid(row=1, column=0, sticky="nsew")
         self.before.insert("1.0", self.original)
+        self.before.edit_reset()
         self.before.tag_configure("removed", overstrike=True, foreground=DANGER)
-        self.before.configure(state="disabled")
+        self.before.bind("<KeyRelease>", lambda e: self._schedule_diff(), add="+")
+        self.before.bind("<<Paste>>", lambda e: self.after_idle(self._schedule_diff), add="+")
+        self.before.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
         self.after_text = text_area(cols, 12)
         self.after_text.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
         self.after_text.tag_configure("added", background=blend(CARD, SUCCESS, 0.30))
@@ -7820,6 +7829,11 @@ class PromptCorrectionDialog(tk.Toplevel):
     def start(self):
         if self.worker and self.worker.is_alive():
             return
+        source = self.before.get("1.0", "end").strip()
+        if not source:
+            self._status("Le prompt à corriger (à gauche) est vide.", warning=True)
+            return
+        self.original = source   # texte de gauche, éventuellement modifié dans la fenêtre
         if self.app.is_busy():   # une génération a commencé entre-temps
             return
         ia = self.app.prompt_ia
@@ -7991,15 +8005,13 @@ class PromptCorrectionDialog(tk.Toplevel):
         self._diff_job = None
         if self.worker and self.worker.is_alive():
             return
-        removed, added = prompt_ia.word_diff(self.original, self.after_text.get("1.0", "end-1c"))
+        removed, added = prompt_ia.word_diff(self.before.get("1.0", "end-1c"), self.after_text.get("1.0", "end-1c"))
         self._set_diff(removed, added)
 
     def _set_diff(self, removed, added):
-        self.before.configure(state="normal")
         self.before.tag_remove("removed", "1.0", "end")
         for start, end in removed:
             self.before.tag_add("removed", f"1.0 + {start} chars", f"1.0 + {end} chars")
-        self.before.configure(state="disabled")
         self.after_text.tag_remove("added", "1.0", "end")
         for start, end in added:
             self.after_text.tag_add("added", f"1.0 + {start} chars", f"1.0 + {end} chars")
@@ -8011,7 +8023,7 @@ class PromptCorrectionDialog(tk.Toplevel):
             return
         tab = self.tab
         current = tab.prompt.get("1.0", "end").strip()
-        if current != self.original and not messagebox.askyesno(
+        if current != self.opened and not messagebox.askyesno(
                 self.TITLES[self.target], "Le prompt a été modifié dans l'onglet depuis l'ouverture de cette "
                                         "fenêtre.\n\nLe remplacer quand même par la correction ?", parent=self):
             return

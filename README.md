@@ -39,7 +39,8 @@ rejoint sa catégorie ; en cas de contradiction, la plus récente gagne), traduc
 indices de réalisme pour une photo, poids `(mot:1.2)`,
 `masterpiece`, `8k` et noms de photographes retirés ou décrits. Une fenêtre montre l'original et la correction
 côte à côte (mots retirés barrés, ajoutés surlignés), la liste des changements et la réflexion en direct ; la
-correction reste modifiable. La case **Réflexion (thinking)** de la fenêtre est le même réglage que celle de
+correction reste modifiable. Le prompt de gauche aussi : changé dans la fenêtre (ajout, retrait, précision), il est
+corrigé à son tour par **↻ Recommencer** ou **Ctrl+Entrée** (différences recalculées en direct, Ctrl+Z annule). La case **Réflexion (thinking)** de la fenêtre est le même réglage que celle de
 l'onglet ✍ (cochée par défaut) ; changée, elle s'applique avec **↻ Recommencer**. **Remplacer le prompt** la place dans le champ (un Ctrl+Z dans le champ rend
 l'ancien). **Négatif de l'image** : à chaque correction, le modèle écrit aussi le « Prompt négatif de cette image »
 propre au prompt corrigé : ce que Chroma risque de mal faire pour cette image (barbe pour un homme rasé, couleur pour
