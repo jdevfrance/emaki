@@ -6820,6 +6820,24 @@ class SequenceTab(ttk.Frame):
             self.lockable.append(button)
         self.total_label = ttk.Label(body, text="", style="Muted.TLabel")
         self.total_label.pack(anchor="w", pady=(6, 0))
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        save_txt = ttk.Button(row, text="📄  Enregistrer en texte…", command=self.export_text)
+        save_txt.pack(side="left", fill="x", expand=True)
+        load_txt = ttk.Button(row, text="📄  Charger un texte…", command=self.import_text)
+        load_txt.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.lockable.append(load_txt)
+        Tooltip(save_txt, lambda: "Enregistre les prompts dans un fichier texte simple : « 1 (5,1 s) : … », « 2 (3,1 s) : "
+                                  "… » (durée de chaque plan entre parenthèses ; et "
+                                  "« Fil conducteur : … » s'il y en a un), à garder, modifier dans le Bloc-notes ou "
+                                  "réutiliser. Une copie, plans.txt, est aussi tenue à jour dans le dossier de la "
+                                  "séquence.")
+        Tooltip(load_txt, lambda: "Remplace les plans par ceux d'un fichier texte : une ligne « 1 : phrase », "
+                                  "« 2 (3 s) : phrase »… (durée facultative, en secondes ou « 81 images » ; aussi « 1. », "
+                                  "« 1) », « Plan 1 : ») ; une ligne sans numéro "
+                                  "continue le plan d'avant ; sans aucun numéro, un plan par paragraphe. Les plans "
+                                  "dont le prompt et la durée n'ont pas changé (depuis le début) restent faits ; sans "
+                                  "durée dans le fichier, celle du plan est gardée.")
 
         # Plan choisi
         outer, body = card(left, "Plan")
@@ -7313,6 +7331,90 @@ class SequenceTab(ttk.Frame):
         self._show_plan(self.current)
         self._refresh_strip()
         self._schedule_save()
+
+    # ------------------------------------------------------------------ texte simple
+    def export_text(self, path=None):
+        """Les prompts et durées dans un fichier texte « 1 (5,1 s) : … » (voir sequence.plans_to_text)."""
+        self._prompt_changed()
+        self.seq.fps = self._fps()
+        if path is None:
+            folder = self.seq.path if self.seq.folder else Path(self.root_var.get().strip() or sequence.SEQUENCES_DIR)
+            path = filedialog.asksaveasfilename(
+                title="Enregistrer les plans en texte", defaultextension=".txt",
+                initialfile=f"{sequence.slug(self.seq.name)}_plans.txt",
+                initialdir=folder if folder.is_dir() else None, filetypes=[("Texte", "*.txt"), ("Tous", "*.*")])
+            if not path:
+                return None
+        try:
+            Path(path).write_text(sequence.plans_to_text(self.seq), encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror("Enregistrer en texte", f"Écriture impossible :\n{e}", parent=self.winfo_toplevel())
+            return None
+        self.panel.write(f"Plans enregistrés en texte (avec leur durée) : {path}")
+        return path
+
+    def import_text(self, path=None):
+        """Remplace les plans par ceux d'un fichier texte. Les plans du début dont le prompt est le même restent
+        faits ; la durée et la case Ollama de chaque plan sont gardées par numéro."""
+        if self.worker and self.worker.is_alive():
+            return False
+        if path is None:
+            folder = self.seq.path if self.seq.folder else Path(self.root_var.get().strip() or sequence.SEQUENCES_DIR)
+            path = filedialog.askopenfilename(title="Charger des plans (texte)",
+                                              initialdir=folder if folder.is_dir() else None,
+                                              filetypes=[("Texte", "*.txt"), ("Tous", "*.*")])
+            if not path:
+                return False
+        try:
+            data = Path(path).read_bytes()
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError:   # fichier enregistré en ANSI par un ancien Bloc-notes
+                text = data.decode("cp1252", errors="replace")
+        except OSError as e:
+            messagebox.showerror("Charger un texte", f"Lecture impossible :\n{e}", parent=self.winfo_toplevel())
+            return False
+        self.seq.fps = self._fps()
+        thread, parsed = sequence.parse_plans(text, self.seq.fps)
+        parsed = [(p, n) for p, n in parsed if p]
+        prompts = [p for p, _ in parsed]
+        if not prompts:
+            messagebox.showwarning("Charger un texte", "Aucun plan trouvé dans ce fichier.\n\nFormat attendu : une "
+                                                      "ligne par plan, « 1 : phrase », « 2 : phrase »…",
+                                   parent=self.winfo_toplevel())
+            return False
+        self._prompt_changed()
+        old = self.seq.plans
+        kept = 0   # plans du début inchangés : restent faits
+        while kept < min(len(old), len(prompts)) and " ".join(old[kept].prompt.split()) == " ".join(
+                prompts[kept].split()) and parsed[kept][1] in (None, old[kept].frames):
+            kept += 1
+        redo = [i for i in range(kept, len(old)) if old[i].status != "todo"]
+        has_text = any(p.prompt.strip() for p in old)
+        if has_text and not messagebox.askyesno(
+                "Charger un texte", f"Remplacer les {len(old)} plan(s) actuels par les {len(prompts)} plan(s) du "
+                                    "fichier ?" + (f"\n\nLes plans {kept + 1} et suivants seront à refaire."
+                                                    if redo else ""), parent=self.winfo_toplevel()):
+            return False
+        plans = []
+        for i, (prompt, frames) in enumerate(parsed):
+            if i < kept:
+                plans.append(old[i])
+                continue
+            model = old[i] if i < len(old) else (old[-1] if old else sequence.Plan())
+            plans.append(sequence.Plan(prompt=prompt, frames=frames or model.frames,
+                                       auto_improve=old[i].auto_improve if i < len(old) else False))
+        self.seq.plans = plans
+        if len(plans) != len(old) or redo:
+            self.seq.output = ""
+        if thread:
+            self.seq.thread = thread
+        self.current = min(self.current, len(plans) - 1)
+        self._refresh_all()
+        self._schedule_save()
+        self.panel.write(f"{len(plans)} plan(s) chargé(s) depuis {Path(path).name}"
+                         + (f" ; {kept} plan(s) inchangé(s) gardé(s)" if kept else "") + ".")
+        return True
 
     # ------------------------------------------------------------------ séquences
     def new_sequence(self):

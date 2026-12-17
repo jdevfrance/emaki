@@ -175,11 +175,32 @@ Chaque séquence a son dossier, créé dès qu'elle a une image ou un prompt (do
 ```
 sequences/<nom>_<date>/
     sequence.json      plans, prompts (écrits et envoyés), seeds, fil conducteur : rouvrir, reprendre, modifier
+    plans.txt          les prompts en texte simple (« 1 : … »), lisibles dans le Bloc-notes
     depart.png         copie de l'image de départ
     plan_01.mp4        clip de chaque plan
     plan_01_fin.png    sa dernière image (PNG sans perte) : départ du plan suivant
     sequence.mp4       la séquence assemblée
 ```
+
+**Plans en texte simple** : **📄 Enregistrer en texte…** écrit les prompts et la durée de chaque plan dans un
+fichier `.txt` à garder, à
+modifier dans le Bloc-notes ou à réutiliser ; **📄 Charger un texte…** remplace les plans par ceux d'un fichier :
+
+```
+Fil conducteur : Un homme seul sur une plage au lever du soleil.
+
+1 (5,1 s) : il marche lentement vers la mer, la caméra le suit de dos
+2 (4,1 s) : il s'arrête au bord de l'eau et regarde l'horizon
+3 (5,1 s) : il s'assoit sur le sable
+```
+
+La durée entre parenthèses (ou crochets) est facultative : en secondes (`5 s`, `5,1 s`, `5`) ou en images
+(`81 images`), convertie en nombre d'images de la forme 4k+1 attendu par Wan (au FPS de ⑤, entre 5 et 161
+images) ; sans durée, le plan garde la sienne. Les numéros peuvent aussi s'écrire `1.`, `1)` ou `Plan 1 :` ; une ligne sans numéro continue le plan d'avant ;
+sans aucun numéro, chaque paragraphe est un plan ; les lignes commençant par `#` sont ignorées ; la ligne
+« Fil conducteur » est facultative. Au chargement, les premiers plans dont le prompt et la durée n'ont pas changé
+restent faits ; la case Ollama de chaque plan est gardée par numéro. Une copie, `plans.txt`, est tenue à jour dans le
+dossier de la séquence.
 
 La séquence est enregistrée automatiquement à chaque modification et rouverte au lancement suivant ;
 **📂 Ouvrir…** rouvre une autre séquence (son `sequence.json`), **＋ Nouvelle** en commence une autre.

@@ -5,6 +5,7 @@ Une séquence vit dans son propre dossier, sous sequences/ (réglable dans les P
 
     sequences/<nom>_<date>/
         sequence.json      plans, prompts, seeds, réglages : rouvrir la séquence, la reprendre, la modifier
+        plans.txt          les prompts en texte simple (« 1 : … ») : Bloc-notes, rechargeable
         depart.png         image de départ du plan 1 (copie : la séquence ne dépend plus du fichier d'origine)
         plan_01.mp4        clip de chaque plan
         plan_01_fin.png    dernière image du plan (PNG, sans perte) : image de départ du plan suivant
@@ -34,6 +35,8 @@ SEQUENCES_DIR = ROOT / "sequences"
 FILE = "sequence.json"
 START = "depart.png"
 OUTPUT = "sequence.mp4"
+TEXT = "plans.txt"                 # les prompts en texte simple (« 1 : … »), réécrit à chaque enregistrement
+THREAD_LABEL = "Fil conducteur"
 FORMAT = 1
 FRAME_CHOICES = (33, 49, 65, 81)   # 4k+1 ; à 16 FPS : ≈ 2, 3, 4 et 5 s
 SEED_MODES = {"incremented": "Incrémenté à chaque plan", "fixed": "Fixe (le même pour tous)",
@@ -163,6 +166,10 @@ class Sequence:
         tmp = target.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, target)   # jamais de fichier à moitié écrit
+        try:   # copie lisible des prompts : à ouvrir dans le Bloc-notes, à recharger ailleurs
+            (self.path / TEXT).write_text(plans_to_text(self), encoding="utf-8")
+        except OSError:
+            pass
         return target
 
     @classmethod
@@ -193,6 +200,83 @@ class Sequence:
         if not isinstance(data, dict):
             raise ValueError(f"{FILE} : objet JSON attendu")
         return cls.from_dict(data, folder)
+
+
+# ---------------------------------------------------------------------- texte simple
+def seconds_text(frames: int, fps: int) -> str:
+    return f"{frames / max(int(fps or 16), 1):.1f} s".replace(".", ",")
+
+
+def frames_for(value: float, unit: str, fps: int) -> int:
+    """Durée lue dans le texte → nombre d'images de la forme 4k+1 (exigé par Wan), entre 5 et 161."""
+    unit = (unit or "").lower()
+    if unit.startswith(("i", "f")) or (not unit and value > 20):   # « 81 images », « 81 f », ou 81 tout court
+        count = value
+    else:                                                            # secondes : « 5 s », « 5,1 s », « 5 »
+        count = value * max(int(fps or 16), 1)
+    return int(min(161, max(5, 4 * round((count - 1) / 4) + 1)))
+
+
+def plans_to_text(seq: Sequence) -> str:
+    """Les plans en texte simple : une ligne « Fil conducteur : … » (s'il y en a un), puis « 1 (5,1 s) : prompt »,
+    « 2 (3,1 s) : prompt »… (durée en secondes au FPS de la séquence). Un prompt sur plusieurs lignes garde ses
+    lignes (les suivantes sans numéro)."""
+    lines = [f"# Séquence Emaki : {seq.name}",
+             f"# Durée de chaque plan entre parenthèses ({seq.fps} FPS) : « 1 (5 s) : … » ou « 1 (81 images) : … »"]
+    thread = (seq.thread or "").strip()
+    if thread:
+        lines.append(f"{THREAD_LABEL} : " + thread.replace("\n", "\n    "))
+    lines.append("")
+    for i, plan in enumerate(seq.plans):
+        lines.append(f"{i + 1} ({seconds_text(plan.frames, seq.fps)}) : " + plan.prompt.strip().replace("\n", "\n    "))
+    return "\n".join(lines) + "\n"
+
+
+_NUMBERED = re.compile(r"^\s*(?:plan\s*)?(\d{1,3})\s*"
+                       r"(?:[(\[]\s*(\d+(?:[.,]\d+)?)\s*(s|sec|secondes?|i|images?|f|frames?)?\.?\s*[)\]]\s*)?"
+                       r"[:.)\-–]\s?(.*)$", re.IGNORECASE)
+_THREAD = re.compile(r"^\s*fil(?:\s+conducteur)?\s*:\s?(.*)$", re.IGNORECASE)
+
+
+def parse_plans_text(text: str) -> tuple[str, list[str]]:
+    """Comme parse_plans, sans les durées : (fil conducteur, prompts)."""
+    thread, plans = parse_plans(text)
+    return thread, [prompt for prompt, _ in plans]
+
+
+def parse_plans(text: str, fps: int = 16) -> tuple[str, list[tuple[str, int | None]]]:
+    """Lit un texte « 1 : phrase », « 2 : phrase »… (aussi « 1. », « 1) », « Plan 1 : »), avec une durée
+    facultative entre parenthèses ou crochets : « 1 (5 s) : », « 1 (5,1 s) : », « 1 [81 images] : ». Renvoie
+    (fil conducteur, [(prompt, images ou None)]) dans l'ordre des lignes. Une ligne sans numéro continue le prompt
+    précédent (ou le fil conducteur) ; lignes vides et lignes commençant par # ignorées. Sans aucun numéro : un plan
+    par paragraphe."""
+    thread, prompts, current, numbered, durations = [], [], None, False, []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            # ligne vide : fin du fil conducteur, et fin du plan si le texte n'a pas de numéros
+            if not line and (current is thread or not numbered):
+                current = None
+            continue
+        m = _THREAD.match(line)
+        if m and not prompts:
+            thread = [m.group(1).strip()]
+            current = thread
+            continue
+        m = _NUMBERED.match(line)
+        if m:
+            numbered = True
+            prompts.append([m.group(4).strip()])
+            durations.append(frames_for(float(m.group(2).replace(",", ".")), m.group(3), fps) if m.group(2) else None)
+            current = prompts[-1]
+        elif current is not None:
+            current.append(line)
+        else:
+            prompts.append([line])   # texte sans numéros : un plan par paragraphe
+            durations.append(None)
+            current = prompts[-1]
+    joined = [" ".join(p for p in parts if p).strip() for parts in prompts]
+    return " ".join(p for p in thread if p).strip(), list(zip(joined, durations))
 
 
 def slug(name: str) -> str:

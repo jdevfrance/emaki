@@ -63,6 +63,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Prompt IA : section « plusieurs personnes » (étiquettes, disposition, points de contact), cadrage de groupe, règle dans les corrections (version 2026.12.13-15) |
 | 2026-12-13 | — | ✨ Corriger (Chroma et Wan) : détails remis dans l'ordre par catégorie même dans un prompt en phrases ; la phrase la plus récente gagne (version 2026.12.13-16) |
 | 2026-12-13 | — | Prompt IA → ② : une réponse sans négatif (mode brut) ne vide plus le négatif de ② (version 2026.12.13-17) |
+| 2026-12-17 | — | ⑦ Séquence : plans enregistrés et rechargés en texte simple (« 1 (5,1 s) : phrase », « 2 (3 s) : phrase »… : durée facultative en secondes ou en images, fil conducteur), plans.txt tenu à jour dans le dossier de la séquence (version 2026.12.17-2) |
 | 2026-12-17 | — | Onglet ⑦ Séquence : plusieurs clips Wan enchaînés, chaque plan partant de la dernière image du précédent, un prompt et une durée par plan, amélioration facultative par Ollama (à la demande ou juste avant chaque plan, consigne sequence.json), dossier par séquence, reprise, assemblage sans image en double (version 2026.12.17-1) |
 | 2026-12-16 | — | Ollama arrêté : lancé automatiquement à la première demande (Écrire, Corriger, Améliorer), attente de sa réponse, messages clairs s'il est introuvable (version 2026.12.16-5) |
 | 2026-12-16 | — | Fenêtre de correction (② ④ ⑤ ⑥) : prompt de gauche modifiable, corrigé à nouveau par ↻ Recommencer ou Ctrl+Entrée (version 2026.12.16-4) |
