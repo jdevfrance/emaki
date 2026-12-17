@@ -15,6 +15,9 @@ Une séquence vit dans son propre dossier, sous sequences/ (réglable dans les P
 Raccord net : le plan suivant commence sur la dernière image du précédent ; à l'assemblage, la 1re image des plans
 2 et suivants (identique à la dernière du plan d'avant) est retirée, pour ne pas marquer d'arrêt.
 
+Départ : une image choisie, ou un prompt (start_mode « prompt ») dont l'image est créée par Chroma (réglages de
+l'onglet ②) avant le plan 1 ; le prompt qui a produit depart.png est gardé (start_image_prompt).
+
 Ce module ne dépend ni de torch ni de Tk : la génération (i2v.generate) et l'amélioration du prompt (Ollama) lui
 sont passées en paramètres, ce qui permet de le tester sans GPU.
 """
@@ -37,6 +40,8 @@ START = "depart.png"
 OUTPUT = "sequence.mp4"
 TEXT = "plans.txt"                 # les prompts en texte simple (« 1 : … »), réécrit à chaque enregistrement
 THREAD_LABEL = "Fil conducteur"
+START_LABEL = "Départ"
+START_MODES = ("image", "prompt")
 FORMAT = 1
 FRAME_CHOICES = (33, 49, 65, 81)   # 4k+1 ; à 16 FPS : ≈ 2, 3, 4 et 5 s
 SEED_MODES = {"incremented": "Incrémenté à chaque plan", "fixed": "Fixe (le même pour tous)",
@@ -76,6 +81,10 @@ class Sequence:
     seed_mode: str = "incremented"
     seed: int | None = None        # seed du plan 1 (None : aléatoire)
     created: str = ""
+    start_mode: str = "image"      # « image » : image choisie ; « prompt » : image créée par Chroma (onglet ②)
+    start_prompt: str = ""         # prompt Chroma de l'image de départ (mode « prompt »)
+    start_format: str = ""         # format de cette image (libellé des formats de ②) ; vide : celui de ②
+    start_image_prompt: str = ""   # prompt qui a produit depart.png (vide : image choisie)
     output: str = ""               # vidéo assemblée
 
     # ------------------------------------------------------------------ fichiers
@@ -91,14 +100,23 @@ class Sequence:
         path = self.path / START
         return path if self.folder and path.is_file() else None
 
-    def set_start_image(self, source) -> Path:
-        """Copie l'image choisie dans le dossier (en PNG) ; les plans déjà générés ne valent plus rien."""
+    def start_prompt_changed(self) -> bool:
+        """Mode prompt : depart.png absente, ou créée depuis un autre prompt (à recréer)."""
+        if self.start_mode != "prompt":
+            return False
+        return not self.start_image or " ".join(self.start_prompt.split()) != " ".join(
+            self.start_image_prompt.split())
+
+    def set_start_image(self, source, prompt: str = "") -> Path:
+        """Copie l'image dans le dossier (en PNG) ; les plans déjà générés ne valent plus rien. prompt : celui
+        qui a créé l'image (mode prompt), vide pour une image choisie."""
         from PIL import Image, ImageOps
 
         self.path.mkdir(parents=True, exist_ok=True)
         with Image.open(source) as image:
             image = ImageOps.exif_transpose(image).convert("RGB")
             image.save(self.path / START)
+        self.start_image_prompt = prompt or ""
         self.width = self.height = None
         self.invalidate_from(0)
         return self.path / START
@@ -181,6 +199,8 @@ class Sequence:
         seq = cls(folder=str(folder), plans=plans or [Plan()], **{k: v for k, v in data.items() if k in names})
         if seq.seed_mode not in SEED_MODES:
             seq.seed_mode = "incremented"
+        if seq.start_mode not in START_MODES:
+            seq.start_mode = "image"
         for plan in seq.plans:   # un plan marqué fait dont les fichiers ont disparu est à refaire
             if plan.done and not ((seq.path / plan.video).is_file() and (seq.path / plan.last_frame).is_file()):
                 plan.status = "todo"
@@ -223,6 +243,9 @@ def plans_to_text(seq: Sequence) -> str:
     lignes (les suivantes sans numéro)."""
     lines = [f"# Séquence Emaki : {seq.name}",
              f"# Durée de chaque plan entre parenthèses ({seq.fps} FPS) : « 1 (5 s) : … » ou « 1 (81 images) : … »"]
+    start = (seq.start_prompt or "").strip()
+    if start and seq.start_mode == "prompt":
+        lines.append(f"{START_LABEL} : " + start.replace("\n", "\n    "))
     thread = (seq.thread or "").strip()
     if thread:
         lines.append(f"{THREAD_LABEL} : " + thread.replace("\n", "\n    "))
@@ -236,6 +259,13 @@ _NUMBERED = re.compile(r"^\s*(?:plan\s*)?(\d{1,3})\s*"
                        r"(?:[(\[]\s*(\d+(?:[.,]\d+)?)\s*(s|sec|secondes?|i|images?|f|frames?)?\.?\s*[)\]]\s*)?"
                        r"[:.)\-–]\s?(.*)$", re.IGNORECASE)
 _THREAD = re.compile(r"^\s*fil(?:\s+conducteur)?\s*:\s?(.*)$", re.IGNORECASE)
+_START = re.compile(r"^\s*(?:d[ée]part|image\s+de\s+d[ée]part|prompt\s+de\s+d[ée]part)\s*:\s?(.*)$", re.IGNORECASE)
+
+
+def parse_plans(text: str, fps: int = 16) -> tuple[str, list[tuple[str, int | None]]]:
+    """(fil conducteur, [(prompt, images ou None)]) : voir read_plans_text."""
+    data = read_plans_text(text, fps)
+    return data["thread"], data["plans"]
 
 
 def parse_plans_text(text: str) -> tuple[str, list[str]]:
@@ -244,19 +274,25 @@ def parse_plans_text(text: str) -> tuple[str, list[str]]:
     return thread, [prompt for prompt, _ in plans]
 
 
-def parse_plans(text: str, fps: int = 16) -> tuple[str, list[tuple[str, int | None]]]:
+def read_plans_text(text: str, fps: int = 16) -> dict:
     """Lit un texte « 1 : phrase », « 2 : phrase »… (aussi « 1. », « 1) », « Plan 1 : »), avec une durée
     facultative entre parenthèses ou crochets : « 1 (5 s) : », « 1 (5,1 s) : », « 1 [81 images] : ». Renvoie
-    (fil conducteur, [(prompt, images ou None)]) dans l'ordre des lignes. Une ligne sans numéro continue le prompt
+    dict(start=prompt de l'image de départ (ligne « Départ : »), thread=fil conducteur, plans=[(prompt, images ou
+    None)] dans l'ordre des lignes). Une ligne sans numéro continue le prompt
     précédent (ou le fil conducteur) ; lignes vides et lignes commençant par # ignorées. Sans aucun numéro : un plan
     par paragraphe."""
-    thread, prompts, current, numbered, durations = [], [], None, False, []
+    thread, start, prompts, current, numbered, durations = [], [], [], None, False, []
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             # ligne vide : fin du fil conducteur, et fin du plan si le texte n'a pas de numéros
-            if not line and (current is thread or not numbered):
+            if not line and (current is thread or current is start or not numbered):
                 current = None
+            continue
+        m = _START.match(line)
+        if m and not prompts:
+            start = [m.group(1).strip()]
+            current = start
             continue
         m = _THREAD.match(line)
         if m and not prompts:
@@ -276,7 +312,8 @@ def parse_plans(text: str, fps: int = 16) -> tuple[str, list[tuple[str, int | No
             durations.append(None)
             current = prompts[-1]
     joined = [" ".join(p for p in parts if p).strip() for parts in prompts]
-    return " ".join(p for p in thread if p).strip(), list(zip(joined, durations))
+    return dict(start=" ".join(p for p in start if p).strip(), thread=" ".join(p for p in thread if p).strip(),
+                plans=list(zip(joined, durations)))
 
 
 def slug(name: str) -> str:
@@ -313,7 +350,8 @@ def fit_size(width, height, area, multiple=16):
 
 # ---------------------------------------------------------------------- génération
 def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda frac, text: None,
-        on_plan=lambda index, event, **info: None, cancel=None, only=None, status=lambda **event: None):
+        on_plan=lambda index, event, **info: None, cancel=None, only=None, status=lambda **event: None,
+        make_start=None):
     """Génère les plans à faire, du premier non fait jusqu'au dernier (ou seulement `only`), puis assemble.
 
     base : i2v.Settings de l'onglet ⑤ (modèle, steps, CFG, sampler…) ; image, prompt, frames, seed, taille et
@@ -321,12 +359,26 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
     improve(index, image, prompt) → prompt amélioré (Ollama, plans « améliorer juste avant ») ; en cas d'échec il
     renvoie le prompt d'origine. on_plan(index, event, …) : « start » (settings), « prompt », « done », « error ».
     status : événements détaillés de i2v.generate (étapes, steps), pour le suivi de l'onglet.
+    make_start(prompt) → chemin d'une image : mode prompt, crée l'image de départ (Chroma) si elle manque ou si le
+    prompt a changé (avant le plan 1 seulement : sinon les plans faits seraient perdus).
     Renvoie le chemin de la vidéo assemblée (ou None si un seul plan a été demandé)."""
     is_cancelled = (lambda: cancel is not None and cancel.is_set())
     start = seq.first_todo()
     if start is None and only is None:
         log("Tous les plans sont déjà faits : assemblage seul.")
         return assemble(seq, quality=getattr(base, "video_quality", "balanced"), log=log)
+    if seq.start_mode == "prompt" and seq.start_prompt_changed() and (start == 0 or not seq.start_image):
+        if make_start is None or not seq.start_prompt.strip():
+            raise ValueError("Écrivez le prompt de l'image de départ (ou choisissez une image).")
+        log("Image de départ : création par Chroma…")
+        progress(0.0, "Image de départ (Chroma)")
+        path = make_start(seq.start_prompt.strip())
+        if is_cancelled():
+            raise Cancelled()
+        seq.set_start_image(path, prompt=seq.start_prompt.strip())
+        seq.save()
+        on_plan(-1, "start_image", image=str(seq.start_image))
+        start = seq.first_todo()
     if not seq.start_image:
         raise ValueError("Choisissez d'abord l'image de départ de la séquence.")
     indexes = [only] if only is not None else list(range(start, len(seq.plans)))

@@ -19,7 +19,7 @@ Pensée pour une machine modeste : **8 Go de VRAM, 32 Go de RAM** (testée sur R
 | ③ | Face swap | Remplace un ou plusieurs visages : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. Visage à remplacer choisi d'un clic dans l'aperçu ; « Enchaîner » : chaque résultat devient l'image à modifier (visages faits marqués ✓, retour arrière). | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
 | ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). Détourage automatique, collage d'une partie d'une autre photo, exports en pleine résolution (voir plus bas). | Chroma ou SDXL (Juggernaut XL…) ; détourage : BiRefNet ou ISNet (.onnx) |
 | ⑤ | Image → Vidéo | Anime une image, avec préréglages de mouvements de caméra et d'actions. MP4 H.264 via NVENC (repli libx264). | Wan 2.2 I2V Rapid AIO (versions I2V et MEGA/VACE) |
-| ⑦ | Séquence | Enchaîne plusieurs clips image → vidéo : chaque plan part de la dernière image du plan précédent, puis tout est assemblé en une vidéo. Un prompt et une durée par plan, fil conducteur, amélioration des prompts par Ollama facultative. Voir « Séquence (⑦) ». | ceux de ⑤ (+ Ollama, facultatif) |
+| ⑦ | Séquence | Enchaîne plusieurs clips image → vidéo : le plan 1 part d'une image ou d'un prompt (image créée par Chroma), chaque plan suivant part de la dernière image du plan précédent, puis tout est assemblé en une vidéo. Un prompt et une durée par plan, fil conducteur, amélioration des prompts par Ollama facultative. Voir « Séquence (⑦) ». | ceux de ⑤ (+ Chroma de ② et Ollama, facultatifs) |
 | ⑥ | Son → Vidéo | Fait chanter ou parler le personnage d'une image sur un son (chanson, voix) : lèvres et mouvements synchronisés, extrait choisi au dixième de seconde, segments de 5 s enchaînés (mouvement passé repris d'un segment à l'autre), MP4 avec le son. LoRA d'accélération facultatif (lightx2v 4 steps). | Wan 2.2 S2V 14B, wav2vec2 large, UMT5 et VAE (ceux du checkpoint AIO de ⑤) |
 
 Le résultat d'un onglet peut être envoyé vers un autre : prompt → image → face swap → image-à-image → vidéo.
@@ -140,6 +140,13 @@ L'onglet **⑦ Séquence** enchaîne plusieurs clips Wan 2.2 (image → vidéo) 
 l'image de départ, chaque plan suivant part de **la dernière image du plan précédent**, puis les clips sont
 assemblés en `sequence.mp4`.
 
+- **Départ (plan 1)** : **Une image** (cliquez pour la choisir, ou « ↳ Dernière image de ② », « ↳ Image de ⑤ »),
+  ou **Un prompt → image Chroma** : écrivez le prompt de l'image de départ et choisissez son format (celui de ② par
+  défaut, ou 16:9, 9:16…). **🎨 Créer l'image de départ** la crée tout de suite avec les réglages de ② (modèle,
+  steps, CFG, sampler, seed, négatif générique) : recommencez jusqu'à ce qu'elle vous plaise (seed aléatoire dans ②).
+  Sans cela, « Générer la séquence » la crée d'abord, puis enchaîne les plans (Chroma est déchargé avant Wan). Si
+  le prompt de départ change alors que des plans sont faits, Emaki demande s'il faut recréer l'image (tous les
+  plans à refaire) ou garder l'actuelle.
 - **Plans** : liste à gauche (＋ ajouter, ⧉ dupliquer, ↑ ↓ déplacer, ✕ supprimer). Pour chaque plan : son prompt
   (ce qui s'y passe, le mouvement, la caméra) et sa durée (33, 49, 65 ou 81 images : environ 2, 3, 4 ou 5 s à
   16 FPS).
@@ -176,7 +183,7 @@ Chaque séquence a son dossier, créé dès qu'elle a une image ou un prompt (do
 sequences/<nom>_<date>/
     sequence.json      plans, prompts (écrits et envoyés), seeds, fil conducteur : rouvrir, reprendre, modifier
     plans.txt          les prompts en texte simple (« 1 : … »), lisibles dans le Bloc-notes
-    depart.png         copie de l'image de départ
+    depart.png         l'image de départ (copie de l'image choisie, ou image créée par Chroma)
     plan_01.mp4        clip de chaque plan
     plan_01_fin.png    sa dernière image (PNG sans perte) : départ du plan suivant
     sequence.mp4       la séquence assemblée
@@ -187,6 +194,7 @@ fichier `.txt` à garder, à
 modifier dans le Bloc-notes ou à réutiliser ; **📄 Charger un texte…** remplace les plans par ceux d'un fichier :
 
 ```
+Départ : A color photograph of a man standing on a sandy beach at sunrise, seen from behind
 Fil conducteur : Un homme seul sur une plage au lever du soleil.
 
 1 (5,1 s) : il marche lentement vers la mer, la caméra le suit de dos
@@ -197,8 +205,9 @@ Fil conducteur : Un homme seul sur une plage au lever du soleil.
 La durée entre parenthèses (ou crochets) est facultative : en secondes (`5 s`, `5,1 s`, `5`) ou en images
 (`81 images`), convertie en nombre d'images de la forme 4k+1 attendu par Wan (au FPS de ⑤, entre 5 et 161
 images) ; sans durée, le plan garde la sienne. Les numéros peuvent aussi s'écrire `1.`, `1)` ou `Plan 1 :` ; une ligne sans numéro continue le plan d'avant ;
-sans aucun numéro, chaque paragraphe est un plan ; les lignes commençant par `#` sont ignorées ; la ligne
-« Fil conducteur » est facultative. Au chargement, les premiers plans dont le prompt et la durée n'ont pas changé
+sans aucun numéro, chaque paragraphe est un plan ; les lignes commençant par `#` sont ignorées ; les lignes
+« Départ » (prompt de l'image de départ : la séquence passe alors en départ par prompt) et « Fil conducteur » sont
+facultatives. Au chargement, les premiers plans dont le prompt et la durée n'ont pas changé
 restent faits ; la case Ollama de chaque plan est gardée par numéro. Une copie, `plans.txt`, est tenue à jour dans le
 dossier de la séquence.
 

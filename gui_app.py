@@ -5,6 +5,7 @@ Lancement : Emaki.bat  (gui.py affiche le splash screen puis ouvre cette fenêtr
 """
 
 import copy
+import dataclasses
 import json
 import math
 import os
@@ -193,6 +194,9 @@ def setup_style(root):
     style.configure("TCheckbutton", background=CARD, foreground=TEXT, indicatorbackground=CARD,
                     indicatorforeground=ACCENT, focuscolor=CARD)
     style.map("TCheckbutton", indicatorbackground=[("selected", CARD)], background=[("active", CARD)])
+    style.configure("TRadiobutton", background=CARD, foreground=TEXT, indicatorbackground=CARD,
+                    indicatorforeground=ACCENT, focuscolor=CARD)
+    style.map("TRadiobutton", indicatorbackground=[("selected", CARD)], background=[("active", CARD)])
     style.configure("Horizontal.TProgressbar", troughcolor=TROUGH, background=ACCENT, bordercolor=TROUGH,
                     lightcolor=ACCENT, darkcolor=ACCENT, thickness=8)
     style.configure("Horizontal.TScale", background=CARD, troughcolor=TROUGH, bordercolor=BORDER,
@@ -3459,11 +3463,12 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         """Fonction de génération pour ces réglages (Chroma ici ; l'onglet ④ peut choisir SDXL)."""
         return generate_t2i
 
-    def _collect(self):
+    def _collect(self, prompt=None):
+        """Réglages de l'onglet ; prompt : un autre prompt que celui du champ (image de départ de ⑦)."""
         missing = self._missing_models()
         if missing:
             raise ValueError("Modèle indisponible :\n" + "\n".join(missing))
-        prompt = self.prompt.get("1.0", "end").strip()
+        prompt = (self.prompt.get("1.0", "end") if prompt is None else prompt).strip()
         if not prompt:
             raise ValueError("Écrivez un prompt.")
         seed = None
@@ -6700,6 +6705,8 @@ class S2VTab(CorrectionMixin, ttk.Frame):
 
 
 class SequenceTab(ttk.Frame):
+    FORMAT_OF_T2I = "Format de ② (Texte → Image)"
+
     """Onglet ⑦ Séquence : plusieurs clips Wan 2.2 (image → vidéo) enchaînés, chaque plan partant de la dernière
     image du précédent, puis assemblés en une vidéo (raccord net). Un prompt et une durée par plan ; Ollama est
     facultatif : « ✨ Améliorer avec Ollama… » à la demande (fenêtre de comparaison), ou case « améliorer juste
@@ -6768,23 +6775,59 @@ class SequenceTab(ttk.Frame):
                                        "modifier : les plans déjà faits sont gardés.")
         self.folder_label = self._note(body, "")
 
-        # Image de départ
-        outer, body = card(left, "Image de départ (plan 1)")
+        # Départ : une image, ou un prompt dont Chroma crée l'image
+        outer, body = card(left, "Départ (plan 1)")
         outer.pack(**gap)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(0, 8))
+        self.start_mode_var = tk.StringVar(value="image")
+        for value, text in (("image", "Une image"), ("prompt", "Un prompt → image Chroma")):
+            radio = ttk.Radiobutton(row, text=text, value=value, variable=self.start_mode_var,
+                                    command=self._on_start_mode)
+            radio.pack(side="left", padx=(0, 14))
+            self.lockable.append(radio)
         self.image_label = ttk.Label(body, style="Drop.TLabel", text="Cliquez pour choisir une image\n\nPNG, JPG, WEBP",
                                      cursor="hand2")
         self.image_label.pack(fill="x", ipady=40)
         self.image_label.bind("<Button-1>", lambda e: self._browse_image())
         self.image_info = ttk.Label(body, text="", style="Muted.TLabel")
         self.image_info.pack(fill="x", pady=(8, 0))
-        row = ttk.Frame(body, style="Inner.TFrame")
+        self.start_image_box = ttk.Frame(body, style="Inner.TFrame")
+        row = ttk.Frame(self.start_image_box, style="Inner.TFrame")
         row.pack(fill="x", pady=(8, 0))
         b1 = ttk.Button(row, text="↳  Dernière image de ②", command=self._use_last_t2i)
         b1.pack(side="left", fill="x", expand=True)
         b2 = ttk.Button(row, text="↳  Image de ⑤", command=self._use_i2v_image)
         b2.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.lockable += [b1, b2]
-        self._note(body, "Chaque plan suivant part de la dernière image du plan précédent.")
+        self.start_prompt_box = ttk.Frame(body, style="Inner.TFrame")
+        ttk.Label(self.start_prompt_box, text="Prompt de l'image de départ (Chroma : décrivez la scène, la personne, "
+                                              "la lumière)", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
+                  justify="left").pack(anchor="w", pady=(8, 4))
+        self.start_prompt = text_area(self.start_prompt_box, 4)
+        self.start_prompt.pack(fill="x")
+        self.start_prompt.bind("<<Modified>>", self._on_start_prompt_modified, add="+")
+        self.lockable.append(self.start_prompt)
+        row = ttk.Frame(self.start_prompt_box, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Format", style="Muted.TLabel").pack(side="left")
+        self.start_format_var = tk.StringVar(value=self.FORMAT_OF_T2I)
+        formats = [self.FORMAT_OF_T2I] + [k for k, v in T2I_FORMATS.items() if v]
+        self.start_format_combo = ttk.Combobox(row, textvariable=self.start_format_var, values=formats,
+                                               state="readonly", width=28)
+        self.start_format_combo.pack(side="left", padx=(8, 0), fill="x", expand=True)
+        self.start_format_combo.bind("<<ComboboxSelected>>", lambda e: self._on_start_format())
+        self.lockable.append(self.start_format_combo)
+        self.create_start_btn = ttk.Button(self.start_prompt_box, text="🎨  Créer l'image de départ",
+                                           command=self.create_start_image)
+        self.create_start_btn.pack(fill="x", pady=(8, 0))
+        Tooltip(self.create_start_btn, lambda: "Chroma crée l'image maintenant, avec les réglages de l'onglet ② "
+                                               "(modèle, steps, CFG, sampler, seed, négatif générique) et le format "
+                                               "choisi ici. Recommencez pour une autre image (seed aléatoire dans ②). "
+                                               "Sans cela, « Générer la séquence » la crée d'abord.")
+        self.lockable.append(self.create_start_btn)
+        self.start_state = self._note(self.start_prompt_box, "")
+        self.start_note = self._note(body, "Chaque plan suivant part de la dernière image du plan précédent.")
 
         # Fil conducteur
         outer, body = card(left, "Fil conducteur (facultatif)")
@@ -6972,8 +7015,19 @@ class SequenceTab(ttk.Frame):
             self.thread.edit_modified(False)
             self.seed_mode_var.set(sequence.SEED_MODES.get(self.seq.seed_mode, sequence.SEED_MODES["incremented"]))
             self.seed_var.set("" if self.seq.seed is None else str(self.seq.seed))
+            self.start_mode_var.set(self.seq.start_mode)
+            if self.start_prompt.get("1.0", "end-1c") != self.seq.start_prompt:
+                state = self.start_prompt.cget("state")
+                self.start_prompt.configure(state="normal")
+                self.start_prompt.delete("1.0", "end")
+                self.start_prompt.insert("1.0", self.seq.start_prompt)
+                self.start_prompt.edit_reset()
+                self.start_prompt.configure(state=state)
+            self.start_prompt.edit_modified(False)
+            self.start_format_var.set(self.seq.start_format or self.FORMAT_OF_T2I)
         finally:
             self._loading = False
+        self._show_start_mode()
         self.current = min(self.current, len(self.seq.plans) - 1)
         self._refresh_folder()
         self._refresh_image()
@@ -6994,7 +7048,9 @@ class SequenceTab(ttk.Frame):
         path = self.seq.start_image
         if not path:
             self._photos.pop("start", None)
-            self.image_label.configure(image="", text="Cliquez pour choisir une image\n\nPNG, JPG, WEBP")
+            self.image_label.configure(image="", text="L'image de départ sera créée par Chroma\nà partir du prompt "
+                                       "ci-dessous" if self.seq.start_mode == "prompt"
+                                       else "Cliquez pour choisir une image\n\nPNG, JPG, WEBP")
             self.image_label.pack_configure(ipady=40)
             self.image_info.configure(text="")
             return
@@ -7009,7 +7065,8 @@ class SequenceTab(ttk.Frame):
         self.image_label.configure(image=self._photos["start"], text="")
         self.image_label.pack_configure(ipady=0)
         wan = f"  ·  vidéo {self.seq.width}×{self.seq.height}" if self.seq.width else ""
-        self.image_info.configure(text=f"{size[0]}×{size[1]}{wan}  ·  cliquez pour changer")
+        how = "créée par Chroma" if self.seq.start_image_prompt else "cliquez pour changer"
+        self.image_info.configure(text=f"{size[0]}×{size[1]}{wan}  ·  {how}")
 
     def _refresh_tree(self):
         self.tree.delete(*self.tree.get_children())
@@ -7375,7 +7432,8 @@ class SequenceTab(ttk.Frame):
             messagebox.showerror("Charger un texte", f"Lecture impossible :\n{e}", parent=self.winfo_toplevel())
             return False
         self.seq.fps = self._fps()
-        thread, parsed = sequence.parse_plans(text, self.seq.fps)
+        content = sequence.read_plans_text(text, self.seq.fps)
+        thread, parsed = content["thread"], content["plans"]
         parsed = [(p, n) for p, n in parsed if p]
         prompts = [p for p, _ in parsed]
         if not prompts:
@@ -7409,6 +7467,10 @@ class SequenceTab(ttk.Frame):
             self.seq.output = ""
         if thread:
             self.seq.thread = thread
+        if content["start"]:   # ligne « Départ : » : prompt de l'image de départ
+            self.seq.start_prompt = content["start"]
+            if not self.seq.start_image or self.seq.start_image_prompt:
+                self.seq.start_mode = "prompt"
         self.current = min(self.current, len(plans) - 1)
         self._refresh_all()
         self._schedule_save()
@@ -7454,9 +7516,132 @@ class SequenceTab(ttk.Frame):
         folder.mkdir(parents=True, exist_ok=True)
         open_folder(folder)
 
+    # ------------------------------------------------------------------ départ : image ou prompt
+    def _on_start_mode(self):
+        mode = self.start_mode_var.get()
+        if mode != self.seq.start_mode:
+            self.seq.start_mode = mode
+            self._schedule_save()
+        self._show_start_mode()
+
+    def _show_start_mode(self):
+        prompt = self.seq.start_mode == "prompt"
+        show, hide = (self.start_prompt_box, self.start_image_box) if prompt else \
+            (self.start_image_box, self.start_prompt_box)
+        hide.pack_forget()
+        show.pack(fill="x", before=self.start_note)
+        self.image_label.configure(cursor="arrow" if prompt else "hand2")
+        self._refresh_image()
+        self._refresh_start_state()
+
+    def _on_start_prompt_modified(self, event=None):
+        if not self.start_prompt.edit_modified():
+            return
+        self.start_prompt.edit_modified(False)
+        if self._loading:
+            return
+        self.seq.start_prompt = self.start_prompt.get("1.0", "end-1c")
+        self._refresh_start_state()
+        self._schedule_save()
+
+    def _on_start_format(self):
+        value = self.start_format_var.get()
+        self.seq.start_format = "" if value == self.FORMAT_OF_T2I else value
+        self._schedule_save()
+
+    def _refresh_start_state(self):
+        if self.seq.start_mode != "prompt":
+            return
+        if not self.seq.start_prompt.strip():
+            text = "Écrivez le prompt : l'image sera créée par Chroma avant le plan 1."
+        elif not self.seq.start_image:
+            text = "Image pas encore créée : « 🎨 Créer l'image de départ », ou « Générer la séquence » la crée d'abord."
+        elif self.seq.start_prompt_changed():
+            text = ("Prompt modifié depuis la création de l'image affichée : recréez-la pour l'appliquer"
+                    + (" (tous les plans seront à refaire)." if self.seq.done_count() else "."))
+        else:
+            text = "Image créée à partir de ce prompt."
+        self.start_state.configure(text=text)
+
+    def _start_maker(self):
+        """Fonction qui crée l'image de départ (Chroma) dans le fil de génération ; réglages de ② lus ici, dans le
+        fil de l'interface. ValueError si un modèle de ② manque."""
+        t2i = self.app.t2i
+        base = t2i._collect(prompt="-")
+        size = T2I_FORMATS.get(self.seq.start_format or "")
+        extra = dict(width=size[0], height=size[1]) if size else {}
+        base = dataclasses.replace(base, negative_prompt=t2i.generic_negative(), preview=False, preview_full=False,
+                                   influence=False, **extra)
+        events, cancel = self.events, self.cancel_event
+
+        def make(prompt):
+            import chroma_t2i
+
+            settings = dataclasses.replace(base, prompt=prompt)
+            try:
+                _, output = generate_t2i(settings, log=lambda msg: events.put(("log", msg)),
+                                         progress=lambda frac, text: events.put(("progress", (frac * 0.1, text))),
+                                         status=lambda **event: None, cancel=cancel)
+            finally:
+                chroma_t2i.release_cache()   # Wan a besoin de toute la mémoire ensuite
+                free_memory()
+            return output
+
+        return make
+
+    def create_start_image(self):
+        """« 🎨 Créer l'image de départ » : Chroma seul, sans générer de plan."""
+        if self.worker and self.worker.is_alive():
+            return
+        prompt = self.start_prompt.get("1.0", "end").strip()
+        if not prompt:
+            messagebox.showinfo("Image de départ", "Écrivez d'abord le prompt de l'image de départ.",
+                                parent=self.winfo_toplevel())
+            return
+        if self.seq.done_count() and not messagebox.askyesno(
+                "Image de départ", "Créer une nouvelle image de départ ?\n\nTous les plans seront à refaire.",
+                parent=self.winfo_toplevel()):
+            return
+        if self.app.is_busy():
+            return
+        try:
+            make = self._start_maker()
+        except (ValueError, tk.TclError) as e:
+            messagebox.showwarning("Réglages de ②", str(e), parent=self.winfo_toplevel())
+            return
+        self.seq.start_prompt = prompt
+        self._ensure_folder()
+        self.cancel_event.clear()
+        self.generate_btn.configure(state="normal", text="■  Annuler", style="Danger.TButton")
+        self.panel.start(self.app.t2i._collect(prompt=prompt))
+
+        def run():
+            try:
+                self.events.put(("start_created", (make(prompt), prompt)))
+            except (Cancelled, sequence.Cancelled):
+                self.events.put(("cancelled", None))
+            except Exception as e:
+                self.events.put(("log", traceback.format_exc()))
+                self.events.put(("error", str(e)))
+
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+        self._update_buttons()
+
+    def _start_created(self, path, prompt):
+        try:
+            self.seq.set_start_image(path, prompt=prompt)
+            self.seq.save()
+        except Exception as e:
+            messagebox.showerror("Image de départ", f"Image illisible :\n{e}", parent=self.winfo_toplevel())
+            return
+        self.panel.write(f"Image de départ créée par Chroma : {path}")
+
     # ------------------------------------------------------------------ image de départ
     def _browse_image(self):
         if self.worker and self.worker.is_alive():
+            return
+        if self.seq.start_mode == "prompt":   # l'image vient du prompt : « Une image » pour en choisir une
             return
         path = filedialog.askopenfilename(title="Image de départ de la séquence", filetypes=IMAGE_TYPES,
                                           initialdir=ROOT / "inputs")
@@ -7489,13 +7674,15 @@ class SequenceTab(ttk.Frame):
         try:
             self._ensure_folder()
             self.seq.set_start_image(path)
+            self.seq.start_mode = "image"
+            self.start_mode_var.set("image")
             self.seq.save()
         except Exception as e:
             messagebox.showerror("Image de départ", f"Image illisible :\n{e}", parent=self.winfo_toplevel())
             return
         if done:
             self.panel.write("Image de départ changée : tous les plans sont à refaire.")
-        self._refresh_image()
+        self._show_start_mode()
         self._refresh_tree()
         self._refresh_strip()
         self._refresh_used()
@@ -7623,10 +7810,23 @@ class SequenceTab(ttk.Frame):
         self._on_seed()
         if self.app.is_busy():
             return
-        if not self.seq.start_image:
+        prompt_start = self.seq.start_mode == "prompt"
+        if prompt_start:
+            self.seq.start_prompt = self.start_prompt.get("1.0", "end-1c")
+            if not self.seq.start_prompt.strip() and not self.seq.start_image:
+                messagebox.showwarning("Séquence", "Écrivez le prompt de l'image de départ (ou choisissez « Une "
+                                                   "image »).", parent=self.winfo_toplevel())
+                return
+        elif not self.seq.start_image:
             messagebox.showwarning("Séquence", "Choisissez d'abord l'image de départ (plan 1).",
                                    parent=self.winfo_toplevel())
             return
+        if prompt_start and self.seq.start_prompt.strip() and self.seq.start_prompt_changed() and \
+                self.seq.start_image and self.seq.done_count() and only is None:
+            if messagebox.askyesno("Image de départ", "Le prompt de départ a changé depuis la création de l'image.\n\n"
+                                                      "Recréer l'image de départ ? Tous les plans seront à refaire.\n"
+                                                      "(Non : garder l'image actuelle.)", parent=self.winfo_toplevel()):
+                self._invalidate(0, "Image de départ à recréer")
         todo = self.seq.first_todo()
         indexes = [only] if only is not None else ([] if todo is None else list(range(todo, len(self.seq.plans))))
         empty = [i + 1 for i in indexes if not self.seq.plans[i].prompt.strip()]
@@ -7648,16 +7848,25 @@ class SequenceTab(ttk.Frame):
             self.seq.plans[only].status = "todo"
         needs_ollama = any(self.seq.plans[i].auto_improve for i in indexes)
         improver = self._make_improver() if needs_ollama else None
+        maker = None
+        if prompt_start and self.seq.start_prompt.strip() and self.seq.start_prompt_changed() and (
+                not self.seq.start_image or not self.seq.done_count()):
+            try:
+                maker = self._start_maker()
+            except (ValueError, tk.TclError) as e:
+                messagebox.showwarning("Réglages de ② (image de départ)", str(e), parent=self.winfo_toplevel())
+                return
+            self._ensure_folder()
         self.save()
         self.app._save_state()
         self.cancel_event.clear()
         self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
         self.panel.start(base)
-        self.worker = threading.Thread(target=self._run, args=(base, improver, only), daemon=True)
+        self.worker = threading.Thread(target=self._run, args=(base, improver, only, maker), daemon=True)
         self.worker.start()
         self._update_buttons()
 
-    def _run(self, base, improver, only):
+    def _run(self, base, improver, only, maker=None):
         face_swap_engine.release()
         try:
             from i2v import generate
@@ -7666,7 +7875,7 @@ class SequenceTab(ttk.Frame):
             chroma_t2i.release_cache()
             sdxl_i2i.release()
             output = sequence.run(
-                self.seq, base, generate, improve=improver, only=only, cancel=self.cancel_event,
+                self.seq, base, generate, improve=improver, only=only, cancel=self.cancel_event, make_start=maker,
                 log=lambda msg: self.events.put(("log", msg)),
                 progress=lambda frac, text: self.events.put(("progress", (frac, text))),
                 status=lambda **event: self.events.put(("status", event)),
@@ -7700,6 +7909,9 @@ class SequenceTab(ttk.Frame):
                         pass
                 elif kind == "plan":
                     self._on_plan_event(*payload)
+                elif kind == "start_created":
+                    self._start_created(*payload)
+                    self._finish(True, "Image de départ créée")
                 elif kind == "done":
                     self.panel.set_progress(1.0, "Terminé")
                     self._finish(True, "Terminé" if payload else "Plan terminé")
@@ -7715,6 +7927,11 @@ class SequenceTab(ttk.Frame):
         self._poll_job = self.after(100, self._poll)
 
     def _on_plan_event(self, index, event, info):
+        if event == "start_image":   # image de départ créée par Chroma avant le plan 1
+            self._show_start_mode()
+            self._refresh_strip()
+            self._refresh_tree()
+            return
         if event == "start":
             self.running_plan = index
             settings = info.get("settings")
@@ -7751,9 +7968,10 @@ class SequenceTab(ttk.Frame):
         self.panel.finish(ok, status)
         self.generate_btn.configure(state="normal", style="Accent.TButton")
         self.worker = None
+        self._buttons_key = None
         self._refresh_tree()
         self._refresh_strip()
-        self._refresh_image()
+        self._show_start_mode()
         self._refresh_used()
         self._update_buttons()
 
