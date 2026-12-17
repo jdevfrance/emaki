@@ -1,0 +1,383 @@
+"""Séquences image → vidéo (onglet ⑦) : plusieurs clips Wan 2.2 enchaînés, chacun partant de la dernière image du
+précédent, assemblés en une seule vidéo.
+
+Une séquence vit dans son propre dossier, sous sequences/ (réglable dans les Préférences) :
+
+    sequences/<nom>_<date>/
+        sequence.json      plans, prompts, seeds, réglages : rouvrir la séquence, la reprendre, la modifier
+        depart.png         image de départ du plan 1 (copie : la séquence ne dépend plus du fichier d'origine)
+        plan_01.mp4        clip de chaque plan
+        plan_01_fin.png    dernière image du plan (PNG, sans perte) : image de départ du plan suivant
+        …
+        sequence.mp4       tous les plans bout à bout
+
+Raccord net : le plan suivant commence sur la dernière image du précédent ; à l'assemblage, la 1re image des plans
+2 et suivants (identique à la dernière du plan d'avant) est retirée, pour ne pas marquer d'arrêt.
+
+Ce module ne dépend ni de torch ni de Tk : la génération (i2v.generate) et l'amélioration du prompt (Ollama) lui
+sont passées en paramètres, ce qui permet de le tester sans GPU.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import unicodedata
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SEQUENCES_DIR = ROOT / "sequences"
+FILE = "sequence.json"
+START = "depart.png"
+OUTPUT = "sequence.mp4"
+FORMAT = 1
+FRAME_CHOICES = (33, 49, 65, 81)   # 4k+1 ; à 16 FPS : ≈ 2, 3, 4 et 5 s
+SEED_MODES = {"incremented": "Incrémenté à chaque plan", "fixed": "Fixe (le même pour tous)",
+              "random": "Aléatoire à chaque plan"}
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass
+class Plan:
+    prompt: str = ""
+    frames: int = 81
+    auto_improve: bool = False     # améliorer avec Ollama juste avant de générer ce plan (au fil de l'eau)
+    status: str = "todo"           # todo, done, error
+    video: str = ""                # nom du fichier dans le dossier de la séquence
+    last_frame: str = ""
+    used_prompt: str = ""          # prompt réellement envoyé à Wan (après amélioration automatique)
+    seed: int | None = None        # seed utilisé
+    error: str = ""
+
+    @property
+    def done(self) -> bool:
+        return self.status == "done"
+
+
+@dataclass
+class Sequence:
+    name: str = "sequence"
+    folder: str = ""
+    thread: str = ""               # fil conducteur : l'histoire ou l'ambiance de toute la séquence
+    plans: list = field(default_factory=lambda: [Plan()])
+    width: int | None = None       # fixés au 1er plan (tous les plans ont la même taille)
+    height: int | None = None
+    fps: int = 16
+    seed_mode: str = "incremented"
+    seed: int | None = None        # seed du plan 1 (None : aléatoire)
+    created: str = ""
+    output: str = ""               # vidéo assemblée
+
+    # ------------------------------------------------------------------ fichiers
+    @property
+    def path(self) -> Path:
+        return Path(self.folder)
+
+    def file(self, name: str) -> Path | None:
+        return self.path / name if name else None
+
+    @property
+    def start_image(self) -> Path | None:
+        path = self.path / START
+        return path if self.folder and path.is_file() else None
+
+    def set_start_image(self, source) -> Path:
+        """Copie l'image choisie dans le dossier (en PNG) ; les plans déjà générés ne valent plus rien."""
+        from PIL import Image, ImageOps
+
+        self.path.mkdir(parents=True, exist_ok=True)
+        with Image.open(source) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.save(self.path / START)
+        self.width = self.height = None
+        self.invalidate_from(0)
+        return self.path / START
+
+    def start_for(self, index: int) -> Path | None:
+        """Image de départ du plan `index` : depart.png pour le 1er, sinon la dernière image du plan précédent."""
+        if index == 0:
+            return self.start_image
+        previous = self.plans[index - 1]
+        path = self.file(previous.last_frame)
+        return path if previous.done and path is not None and path.is_file() else None
+
+    def plan_video(self, index: int) -> Path:
+        return self.path / f"plan_{index + 1:02d}.mp4"
+
+    def plan_last_frame(self, index: int) -> Path:
+        return self.path / f"plan_{index + 1:02d}_fin.png"
+
+    # ------------------------------------------------------------------ état
+    def first_todo(self) -> int | None:
+        return next((i for i, plan in enumerate(self.plans) if not plan.done), None)
+
+    def done_count(self) -> int:
+        """Plans faits d'affilée depuis le début (un plan fait après un plan à refaire ne compte pas)."""
+        todo = self.first_todo()
+        return len(self.plans) if todo is None else todo
+
+    def invalidate_from(self, index: int) -> list[int]:
+        """Le plan `index` change (prompt, durée, image de départ) : lui et les suivants sont à refaire, puisque
+        chacun part de la dernière image du précédent. Renvoie les plans qui étaient faits."""
+        changed = []
+        for i in range(max(index, 0), len(self.plans)):
+            plan = self.plans[i]
+            if plan.status != "todo":
+                changed.append(i)
+            plan.status, plan.error = "todo", ""
+        if changed:
+            self.output = ""
+        return changed
+
+    def total_seconds(self) -> float:
+        frames = sum(p.frames for p in self.plans) - max(len(self.plans) - 1, 0)
+        return max(frames, 0) / max(self.fps, 1)
+
+    def seed_for(self, index: int, rng=None) -> int:
+        import random
+
+        rng = rng or random
+        if self.seed_mode == "random" or self.seed is None:
+            return rng.randrange(2 ** 32)
+        if self.seed_mode == "fixed":
+            return int(self.seed)
+        return (int(self.seed) + index) % (2 ** 32)
+
+    # ------------------------------------------------------------------ sauvegarde
+    def to_dict(self) -> dict:
+        data = asdict(self)
+        data.pop("folder", None)
+        data["format"] = FORMAT
+        return data
+
+    def save(self) -> Path:
+        self.path.mkdir(parents=True, exist_ok=True)
+        target = self.path / FILE
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, target)   # jamais de fichier à moitié écrit
+        return target
+
+    @classmethod
+    def from_dict(cls, data: dict, folder) -> "Sequence":
+        names = {f for f in cls.__dataclass_fields__ if f not in ("plans", "folder")}
+        plan_names = set(Plan.__dataclass_fields__)
+        plans = [Plan(**{k: v for k, v in p.items() if k in plan_names}) for p in data.get("plans") or []
+                 if isinstance(p, dict)]
+        seq = cls(folder=str(folder), plans=plans or [Plan()], **{k: v for k, v in data.items() if k in names})
+        if seq.seed_mode not in SEED_MODES:
+            seq.seed_mode = "incremented"
+        for plan in seq.plans:   # un plan marqué fait dont les fichiers ont disparu est à refaire
+            if plan.done and not ((seq.path / plan.video).is_file() and (seq.path / plan.last_frame).is_file()):
+                plan.status = "todo"
+        first = seq.first_todo()
+        if first is not None:
+            seq.invalidate_from(first)
+        if seq.output and not (seq.path / seq.output).is_file():
+            seq.output = ""
+        return seq
+
+    @classmethod
+    def load(cls, folder) -> "Sequence":
+        folder = Path(folder)
+        if folder.is_file():   # sequence.json choisi directement
+            folder = folder.parent
+        data = json.loads((folder / FILE).read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{FILE} : objet JSON attendu")
+        return cls.from_dict(data, folder)
+
+
+def slug(name: str) -> str:
+    """Nom de dossier sûr sous Windows (lettres, chiffres, - et _), accents retirés."""
+    text = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    text = re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_")
+    return text[:40] or "sequence"
+
+
+def new_folder(name: str, root=None) -> Path:
+    root = Path(root or SEQUENCES_DIR)
+    base = root / f"{slug(name)}_{time.strftime('%Y%m%d-%H%M%S')}"
+    folder, n = base, 2
+    while folder.exists():
+        folder = base.with_name(f"{base.name}_{n}")
+        n += 1
+    return folder
+
+
+def new_sequence(name: str, root=None) -> Sequence:
+    folder = new_folder(name, root)
+    folder.mkdir(parents=True)
+    seq = Sequence(name=(name or "").strip() or "séquence", folder=str(folder), created=time.strftime("%Y-%m-%d %H:%M"))
+    seq.save()
+    return seq
+
+
+def fit_size(width, height, area, multiple=16):
+    """Comme i2v.fit_size (sans importer torch) : taille multiple de 16, de surface ~area, au format de l'image."""
+    scale = (area / (width * height)) ** 0.5
+    return (max(multiple, int(round(width * scale / multiple)) * multiple),
+            max(multiple, int(round(height * scale / multiple)) * multiple))
+
+
+# ---------------------------------------------------------------------- génération
+def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda frac, text: None,
+        on_plan=lambda index, event, **info: None, cancel=None, only=None, status=lambda **event: None):
+    """Génère les plans à faire, du premier non fait jusqu'au dernier (ou seulement `only`), puis assemble.
+
+    base : i2v.Settings de l'onglet ⑤ (modèle, steps, CFG, sampler…) ; image, prompt, frames, seed, taille et
+    sortie sont remplacés pour chaque plan. generate(settings, log, progress, status, cancel) → (frames, mp4).
+    improve(index, image, prompt) → prompt amélioré (Ollama, plans « améliorer juste avant ») ; en cas d'échec il
+    renvoie le prompt d'origine. on_plan(index, event, …) : « start » (settings), « prompt », « done », « error ».
+    status : événements détaillés de i2v.generate (étapes, steps), pour le suivi de l'onglet.
+    Renvoie le chemin de la vidéo assemblée (ou None si un seul plan a été demandé)."""
+    is_cancelled = (lambda: cancel is not None and cancel.is_set())
+    start = seq.first_todo()
+    if start is None and only is None:
+        log("Tous les plans sont déjà faits : assemblage seul.")
+        return assemble(seq, quality=getattr(base, "video_quality", "balanced"), log=log)
+    if not seq.start_image:
+        raise ValueError("Choisissez d'abord l'image de départ de la séquence.")
+    indexes = [only] if only is not None else list(range(start, len(seq.plans)))
+    if only is not None and seq.start_for(only) is None and seq.start_image:
+        raise ValueError(f"Le plan {only + 1} part de la fin du plan {only} : générez d'abord les plans précédents.")
+    for i in indexes:
+        if not seq.plans[i].prompt.strip():
+            raise ValueError(f"Le prompt du plan {i + 1} est vide.")
+    if seq.width is None or seq.height is None:
+        from PIL import Image
+
+        with Image.open(seq.start_image) as image:
+            area = (base.width * base.height) if getattr(base, "width", None) and getattr(base, "height", None) \
+                else getattr(base, "area", 832 * 480)
+            seq.width, seq.height = fit_size(*image.size, area)
+    seq.fps = int(getattr(base, "fps", seq.fps) or seq.fps)
+    total = len(indexes)
+    for n, i in enumerate(indexes):
+        if is_cancelled():
+            raise Cancelled()
+        plan = seq.plans[i]
+        image = seq.start_for(i)
+        if image is None:
+            raise ValueError(f"Image de départ du plan {i + 1} introuvable : refaites le plan {i}.")
+        prompt = plan.prompt.strip()
+        if plan.auto_improve and improve is not None:
+            log(f"Plan {i + 1} : amélioration du prompt avec Ollama…")
+            progress(n / total, f"Plan {i + 1}/{len(seq.plans)} : Ollama")
+            try:
+                prompt = (improve(i, str(image), prompt) or prompt).strip()
+            except Cancelled:
+                raise
+            except Exception as e:   # Ollama absent, modèle manquant… : le prompt écrit sert tel quel
+                log(f"Plan {i + 1} : amélioration impossible ({e}) ; prompt écrit utilisé.")
+            if is_cancelled():
+                raise Cancelled()
+            on_plan(i, "prompt", prompt=prompt)
+        plan.used_prompt, plan.seed = prompt, seq.seed_for(i)
+        settings = replace(base, image=str(image), prompt=prompt, negative_prompt="", num_frames=int(plan.frames),
+                           seed=plan.seed, width=seq.width, height=seq.height, output=str(seq.plan_video(i)),
+                           output_dir=str(seq.path))
+        log(f"— Plan {i + 1}/{len(seq.plans)} ({plan.frames} images, seed {plan.seed}) —")
+        on_plan(i, "start", settings=settings)
+
+        def plan_progress(frac, text, n=n, i=i):
+            progress((n + max(0.0, min(1.0, frac))) / total, f"Plan {i + 1}/{len(seq.plans)} : {text}")
+
+        try:
+            frames, output = generate(settings, log=log, progress=plan_progress, status=status, cancel=cancel)
+        except Exception as e:
+            if is_cancelled() or type(e).__name__ == "Cancelled":
+                plan.status, plan.error = "todo", ""
+                seq.save()
+                raise Cancelled() from e
+            plan.status, plan.error = "error", str(e)
+            seq.save()
+            on_plan(i, "error", error=str(e))
+            raise
+        last = seq.plan_last_frame(i)
+        frames[-1].convert("RGB").save(last)
+        plan.video, plan.last_frame = Path(output).name, last.name
+        plan.status, plan.error = "done", ""
+        if only is not None:   # plan refait seul : les suivants partaient de l'ancienne fin
+            seq.invalidate_from(i + 1)
+        seq.output = ""
+        seq.save()
+        on_plan(i, "done", frames=frames, video=str(output))
+    if only is not None and seq.first_todo() is not None:
+        return None
+    return assemble(seq, quality=getattr(base, "video_quality", "balanced"), log=log)
+
+
+# ---------------------------------------------------------------------- assemblage
+def assemble_command(ffmpeg, videos, output, codec):
+    """Commande ffmpeg : concatène les clips en retirant la 1re image des clips 2 et suivants (raccord net)."""
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+    for video in videos:
+        cmd += ["-i", str(video)]
+    parts = []
+    for i in range(len(videos)):
+        trim = "trim=start_frame=1," if i else ""
+        parts.append(f"[{i}:v]{trim}setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+    graph = ";".join(parts) + ";" + "".join(f"[v{i}]" for i in range(len(videos))) + \
+        f"concat=n={len(videos)}:v=1:a=0[out]"
+    return cmd + ["-filter_complex", graph, "-map", "[out]", *codec,
+                  "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                  "-profile:v", "high", "-movflags", "+faststart", "-an", str(output)]
+
+
+def _ffmpeg():
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        found = shutil.which("ffmpeg")
+        if not found:
+            raise RuntimeError("ffmpeg introuvable (paquet imageio-ffmpeg).")
+        return found
+
+
+def assemble(seq: Sequence, quality="balanced", log=print, ffmpeg=None):
+    """Assemble tous les plans faits en sequence.mp4 (NVENC, repli libx264), qualité de l'onglet ⑤."""
+    todo = seq.first_todo()
+    if todo is not None:
+        raise ValueError(f"Le plan {todo + 1} n'est pas encore généré : assemblage impossible.")
+    videos = [seq.path / p.video for p in seq.plans]
+    missing = [v.name for v in videos if not v.is_file()]
+    if missing:
+        raise ValueError("Clips introuvables : " + ", ".join(missing))
+    output = seq.path / OUTPUT
+    if len(videos) == 1:
+        shutil.copyfile(videos[0], output)
+    else:
+        qualities = {"high": (19, 16), "balanced": (23, 18), "compact": (27, 22)}
+        cq, crf = qualities.get(quality, qualities["balanced"])
+        fps = max(int(seq.fps or 16), 1)
+        encoders = [
+            ("NVENC", ["-c:v", "h264_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", str(cq), "-b:v", "0",
+                       "-spatial-aq", "1", "-temporal-aq", "1", "-bf", "3", "-g", str(fps * 4)]),
+            ("libx264", ["-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-g", str(fps * 4)]),
+        ]
+        exe = ffmpeg or _ffmpeg()
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        errors = []
+        for name, codec in encoders:
+            proc = subprocess.run(assemble_command(exe, videos, output, codec), capture_output=True,
+                                  creationflags=flags)
+            if proc.returncode == 0:
+                log(f"Assemblage {name} : {len(videos)} plans")
+                break
+            errors.append(f"{name} : {proc.stderr.decode(errors='replace').strip()[-300:]}")
+        else:
+            raise RuntimeError("Échec de l'assemblage :\n" + "\n".join(errors))
+    seq.output = output.name
+    seq.save()
+    log(f"Séquence enregistrée : {output} ({seq.total_seconds():.1f} s)")
+    return output

@@ -19,6 +19,7 @@ Pensée pour une machine modeste : **8 Go de VRAM, 32 Go de RAM** (testée sur R
 | ③ | Face swap | Remplace un ou plusieurs visages : détection SCRFD + ArcFace, inswapper_128, restauration GFPGAN v1.4, fusion douce. Visage à remplacer choisi d'un clic dans l'aperçu ; « Enchaîner » : chaque résultat devient l'image à modifier (visages faits marqués ✓, retour arrière). | InsightFace buffalo_l, inswapper_128, GFPGAN v1.4 |
 | ④ | Image → Image | Retransforme une image (ex. dessin → photo) avec Chroma, ou 2e passe « photo » avec un checkpoint SDXL. Retouche par zone avec éditeur de masque (pinceau, gomme, polygone, baguette magique). Détourage automatique, collage d'une partie d'une autre photo, exports en pleine résolution (voir plus bas). | Chroma ou SDXL (Juggernaut XL…) ; détourage : BiRefNet ou ISNet (.onnx) |
 | ⑤ | Image → Vidéo | Anime une image, avec préréglages de mouvements de caméra et d'actions. MP4 H.264 via NVENC (repli libx264). | Wan 2.2 I2V Rapid AIO (versions I2V et MEGA/VACE) |
+| ⑦ | Séquence | Enchaîne plusieurs clips image → vidéo : chaque plan part de la dernière image du plan précédent, puis tout est assemblé en une vidéo. Un prompt et une durée par plan, fil conducteur, amélioration des prompts par Ollama facultative. Voir « Séquence (⑦) ». | ceux de ⑤ (+ Ollama, facultatif) |
 | ⑥ | Son → Vidéo | Fait chanter ou parler le personnage d'une image sur un son (chanson, voix) : lèvres et mouvements synchronisés, extrait choisi au dixième de seconde, segments de 5 s enchaînés (mouvement passé repris d'un segment à l'autre), MP4 avec le son. LoRA d'accélération facultatif (lightx2v 4 steps). | Wan 2.2 S2V 14B, wav2vec2 large, UMT5 et VAE (ceux du checkpoint AIO de ⑤) |
 
 Le résultat d'un onglet peut être envoyé vers un autre : prompt → image → face swap → image-à-image → vidéo.
@@ -119,7 +120,8 @@ la liste des pages à gauche, avec un champ de recherche, et la page choisie à 
     génération, carte d'influence, images à partager, liste par défaut du négatif générique (bouton ↺) ;
   - *③ Face swap* : chemins InsightFace, inswapper, GFPGAN ;
   - *⑤ Image → Vidéo* : checkpoint AIO, composants, dossier de sortie, SageAttention, FP8, qualité H.264 ;
-  - *⑥ Son → Vidéo* : chemins S2V, LoRA d'accélération et sa force, SageAttention, qualité H.264.
+  - *⑥ Son → Vidéo* : chemins S2V, LoRA d'accélération et sa force, SageAttention, qualité H.264 ;
+  - *⑦ Séquence* : dossier des séquences.
 - **Appliquer / OK / Annuler** : rien ne change dans les onglets avant « Appliquer » (ou « OK », qui ferme) ;
   « Annuler » oublie les modifications. Seuls les réglages modifiés dans la fenêtre sont écrits (une valeur que
   l'onglet a changée lui-même entre-temps n'est pas écrasée). Les réglages sont enregistrés aussitôt.
@@ -131,6 +133,59 @@ la liste des pages à gauche, avec un champ de recherche, et la page choisie à 
 
 Toutes les fenêtres qui s'ouvrent par-dessus Emaki (préférences, dialogues, Corriger, Améliorer, lecture du
 prompt, influence des mots, éditeurs) apparaissent au centre de l'écran où se trouve Emaki.
+
+## Séquence (⑦)
+
+L'onglet **⑦ Séquence** enchaîne plusieurs clips Wan 2.2 (image → vidéo) en un plan-séquence : le plan 1 part de
+l'image de départ, chaque plan suivant part de **la dernière image du plan précédent**, puis les clips sont
+assemblés en `sequence.mp4`.
+
+- **Plans** : liste à gauche (＋ ajouter, ⧉ dupliquer, ↑ ↓ déplacer, ✕ supprimer). Pour chaque plan : son prompt
+  (ce qui s'y passe, le mouvement, la caméra) et sa durée (33, 49, 65 ou 81 images : environ 2, 3, 4 ou 5 s à
+  16 FPS).
+- **Fil conducteur** (facultatif) : l'histoire ou l'ambiance de toute la séquence. Seul Ollama le lit, quand il
+  améliore un plan ; Wan ne lit que le prompt de chaque plan.
+- **Ollama est facultatif** :
+  - **✨ Améliorer avec Ollama…** : à la demande. Le modèle de l'onglet ✍ réécrit le prompt du plan pour Wan sans
+    en changer le sens, en tenant compte du fil conducteur, des plans précédents et de l'image de départ du plan
+    (si elle existe déjà). Original et proposition côte à côte : « Remplacer le prompt » ou non (Ctrl+Z revient).
+  - Case **« Améliorer avec Ollama avant de le générer »** : au fil de l'eau. Au moment de générer ce plan, Ollama
+    regarde sa vraie image de départ (la fin du plan précédent) et réécrit le prompt. Votre texte reste tel quel
+    dans le plan ; le prompt envoyé à Wan s'affiche sous le plan et est enregistré. Ollama est déchargé avant Wan.
+    Ollama absent ou modèle manquant : le prompt écrit sert tel quel, la séquence continue.
+  - Consigne modifiable : `sequence.json` (📁 Consignes… de l'onglet ✍).
+- **Générer la séquence** : génère les plans à faire dans l'ordre, puis assemble. **▶ Générer ce plan** ne fait que
+  le plan choisi (pour essayer, ou refaire un plan raté). Annuler garde les plans déjà faits ; le bouton devient
+  « Reprendre au plan N ».
+- **Raccord net** : à l'assemblage, la 1re image des plans 2 et suivants (la même que la dernière du plan d'avant)
+  est retirée : pas d'arrêt sur image entre les plans.
+- **Modifier un plan déjà fait** (prompt, durée, ordre, suppression, image de départ) : ce plan et les suivants
+  sont à refaire, puisque chacun part de la fin du précédent. Les anciens fichiers restent jusqu'à ce qu'ils soient
+  régénérés.
+- **Réglages vidéo** : ceux de l'onglet ⑤ (checkpoint, résolution, steps, CFG, shift, sampler, FPS, qualité). La
+  taille est calculée une fois, d'après l'image de départ, et gardée pour tous les plans. Sans prompt négatif
+  (Wan AIO, CFG 1). Seed : incrémenté à chaque plan (par défaut), fixe ou aléatoire.
+- **Raccords** : la bande sous l'aperçu montre l'image de départ et la dernière image de chaque plan (clic : ce
+  plan). « ▶ Séquence entière » montre la vidéo assemblée (aperçu : 30 premières secondes ; « Ouvrir dans le
+  lecteur » pour tout voir).
+
+Chaque séquence a son dossier, créé dès qu'elle a une image ou un prompt (dossier des séquences réglable dans
+⚙ Préférences, page ⑦) :
+
+```
+sequences/<nom>_<date>/
+    sequence.json      plans, prompts (écrits et envoyés), seeds, fil conducteur : rouvrir, reprendre, modifier
+    depart.png         copie de l'image de départ
+    plan_01.mp4        clip de chaque plan
+    plan_01_fin.png    sa dernière image (PNG sans perte) : départ du plan suivant
+    sequence.mp4       la séquence assemblée
+```
+
+La séquence est enregistrée automatiquement à chaque modification et rouverte au lancement suivant ;
+**📂 Ouvrir…** rouvre une autre séquence (son `sequence.json`), **＋ Nouvelle** en commence une autre.
+
+Limite de cette version : les modèles Wan sont rechargés à chaque plan (comme dans ⑤), ce qui ajoute le temps de
+chargement à chaque plan.
 
 ## Prompt négatif en deux champs (② et ④)
 
@@ -430,6 +485,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | Dossier / fichier | Contenu | Versionné |
 |---|---|---|
 | `models/` | modèles et configs | non |
+| `sequences/` | séquences de ⑦ : un dossier par séquence (voir « Séquence (⑦) ») | non |
 | `outputs/` | images, vidéos et face swaps produits (dont `images/masques/` et `images/montages/`) | non |
 | `inputs/` | images de départ | non |
 | `prompts/` | prompts enregistrés, profils du constructeur (`builder.json`) | non |
@@ -449,6 +505,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `sdxl_i2i.py` | image → image SDXL |
 | `i2v.py`, `wan_aio.py`, `wan_fast.py` | image → vidéo Wan : génération, chargement du checkpoint AIO, noyaux fusionnés |
 | `s2v.py`, `wan_s2v.py` | son → vidéo Wan 2.2 S2V : segments, son, export ; réseau S2V, LoRA, encodeur audio wav2vec2 |
+| `sequence.py` | séquences de ⑦ : plans enchaînés sur la dernière image, sauvegarde `sequence.json`, reprise, assemblage ffmpeg sans image en double (sans torch ni Tk) |
 | `samplers.py` | samplers et schedulers |
 | `downloads.py` | téléchargement des modèles manquants (catalogue, espace disque, reprise) |
 | `face_swap_engine.py`, `gfpgan_arch.py` | face swap et réseau GFPGAN |

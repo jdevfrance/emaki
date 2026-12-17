@@ -68,6 +68,7 @@ import prompt_builder as pb
 import downloads
 import samplers
 import sdxl_i2i
+import sequence
 from chroma_t2i import REQUIRED_BASE_FILES as CHROMA_BASE_FILES
 from chroma_t2i import (
     CHROMA_BASE,
@@ -198,6 +199,15 @@ def setup_style(root):
                     lightcolor=CARD, darkcolor=CARD)
     style.configure("Vertical.TScrollbar", background=CARD, troughcolor=CARD, bordercolor=CARD, arrowcolor=MUTED,
                     lightcolor=CARD, darkcolor=CARD)
+    style.configure("Horizontal.TScrollbar", background=CARD, troughcolor=CARD, bordercolor=CARD, arrowcolor=MUTED,
+                    lightcolor=CARD, darkcolor=CARD)
+    # Listes (plans de ⑦ Séquence) aux couleurs du thème
+    style.configure("Plans.Treeview", background=SOFT_BG, fieldbackground=SOFT_BG, foreground=TEXT, rowheight=26,
+                    borderwidth=0, font=("Segoe UI", 10))
+    style.map("Plans.Treeview", background=[("selected", ACCENT_SOFT)], foreground=[("selected", TEXT)])
+    style.configure("Plans.Treeview.Heading", background=CARD, foreground=MUTED, relief="flat",
+                    font=("Segoe UI Semibold", 10))
+    style.map("Plans.Treeview.Heading", background=[("active", CARD)])
     # Poignée entre la colonne de gauche et l'aperçu (redimensionnable à la souris).
     style.configure("TPanedwindow", background=BG)
     style.configure("Sash", sashthickness=6, gripcount=0, background=BORDER, lightcolor=BORDER, bordercolor=BORDER)
@@ -6689,6 +6699,992 @@ class S2VTab(CorrectionMixin, ttk.Frame):
 
 
 
+class SequenceTab(ttk.Frame):
+    """Onglet ⑦ Séquence : plusieurs clips Wan 2.2 (image → vidéo) enchaînés, chaque plan partant de la dernière
+    image du précédent, puis assemblés en une vidéo (raccord net). Un prompt et une durée par plan ; Ollama est
+    facultatif : « ✨ Améliorer avec Ollama… » à la demande (fenêtre de comparaison), ou case « améliorer juste
+    avant de générer » (au fil de l'eau, d'après la vraie dernière image du plan précédent). Modèle, steps, CFG,
+    sampler, résolution, FPS et qualité : ceux de l'onglet ⑤. Tout est enregistré dans le dossier de la séquence
+    (sequences/<nom>_<date>/, voir sequence.py) : on peut fermer Emaki et reprendre plus tard."""
+
+    GENERATE_TEXT = "Générer la séquence"
+    PREVIEW_MAX = 480   # images gardées pour l'aperçu de la séquence entière (30 s à 16 FPS)
+    STATUS_TEXT = {"todo": "à faire", "done": "✓ fait", "error": "✕ erreur", "running": "● en cours"}
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=20)
+        self.app = app
+        self.events = queue.Queue()
+        self.worker = None
+        self.cancel_event = threading.Event()
+        self.ollama_job = None   # amélioration automatique en cours (arrêtée par « Annuler »)
+        self.seq = sequence.Sequence(name="séquence")
+        self.current = 0          # plan affiché dans la carte « Plan »
+        self.running_plan = None
+        self._loading = False     # remplissage des champs par le code : pas de « modifié »
+        self._save_job = None
+        self._photos = {}
+        self.root_var = tk.StringVar(value=str(sequence.SEQUENCES_DIR))
+        self.paned, left, self.generate_btn, canvas, right = split_panes(self, self.GENERATE_TEXT, self._generate)
+        self.paned.pack(fill="both", expand=True)
+        app._scroll_canvases.append(canvas)
+        self._build_sidebar(left)
+        self._build_preview(right)
+        self._refresh_all()
+        self._poll_job = self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ UI
+    def _note(self, body, text):
+        label = ttk.Label(body, text=text, style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60, justify="left")
+        label.pack(anchor="w", fill="x", pady=(8, 0))
+        body.bind("<Configure>", lambda e: label.configure(wraplength=max(e.width - 10, 150)), add="+")
+        return label
+
+    def _build_sidebar(self, left):
+        gap = dict(fill="x", pady=(0, 14))
+        self.lockable = []   # champs grisés pendant la génération
+
+        # Séquence
+        outer, body = card(left, "Séquence")
+        outer.pack(**gap)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="Nom", style="Muted.TLabel").pack(side="left")
+        self.name_var = tk.StringVar(value=self.seq.name)
+        name = ttk.Entry(row, textvariable=self.name_var)
+        name.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.name_var.trace_add("write", lambda *a: self._on_name())
+        self.lockable.append(name)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        self.new_btn = ttk.Button(row, text="＋  Nouvelle", command=self.new_sequence)
+        self.new_btn.pack(side="left", fill="x", expand=True)
+        self.open_btn = ttk.Button(row, text="📂  Ouvrir…", command=self.open_sequence)
+        self.open_btn.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Button(row, text="📁  Dossier", command=self._open_folder).pack(side="left", fill="x", expand=True,
+                                                                          padx=(6, 0))
+        self.lockable += [self.new_btn, self.open_btn]
+        Tooltip(self.open_btn, lambda: "Rouvrir une séquence (son fichier sequence.json) pour la reprendre ou la "
+                                       "modifier : les plans déjà faits sont gardés.")
+        self.folder_label = self._note(body, "")
+
+        # Image de départ
+        outer, body = card(left, "Image de départ (plan 1)")
+        outer.pack(**gap)
+        self.image_label = ttk.Label(body, style="Drop.TLabel", text="Cliquez pour choisir une image\n\nPNG, JPG, WEBP",
+                                     cursor="hand2")
+        self.image_label.pack(fill="x", ipady=40)
+        self.image_label.bind("<Button-1>", lambda e: self._browse_image())
+        self.image_info = ttk.Label(body, text="", style="Muted.TLabel")
+        self.image_info.pack(fill="x", pady=(8, 0))
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        b1 = ttk.Button(row, text="↳  Dernière image de ②", command=self._use_last_t2i)
+        b1.pack(side="left", fill="x", expand=True)
+        b2 = ttk.Button(row, text="↳  Image de ⑤", command=self._use_i2v_image)
+        b2.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.lockable += [b1, b2]
+        self._note(body, "Chaque plan suivant part de la dernière image du plan précédent.")
+
+        # Fil conducteur
+        outer, body = card(left, "Fil conducteur (facultatif)")
+        outer.pack(**gap)
+        self.thread = text_area(body, 3)
+        self.thread.pack(fill="x")
+        self.thread.bind("<<Modified>>", self._on_thread_modified, add="+")
+        self.lockable.append(self.thread)
+        self._note(body, "L'histoire ou l'ambiance de toute la séquence. Envoyé seulement à Ollama, quand il "
+                         "améliore un plan : Wan, lui, ne lit que le prompt de chaque plan.")
+
+        # Plans
+        outer, body = card(left, "Plans")
+        outer.pack(**gap)
+        self.tree = ttk.Treeview(body, columns=("n", "dur", "state", "prompt"), show="headings", height=6,
+                                 selectmode="browse", style="Plans.Treeview")
+        for col, text, width, stretch in (("n", "#", 30, False), ("dur", "Durée", 60, False),
+                                          ("state", "État", 80, False), ("prompt", "Prompt", 200, True)):
+            self.tree.heading(col, text=text, anchor="w")
+            self.tree.column(col, width=width, minwidth=width if not stretch else 80, stretch=stretch, anchor="w")
+        self.tree.pack(fill="x")
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._on_select())
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        for text, command, tip in (("＋", self.add_plan, "Ajouter un plan à la fin"),
+                                   ("⧉", self.duplicate_plan, "Dupliquer le plan choisi (juste après)"),
+                                   ("↑", lambda: self.move_plan(-1), "Monter le plan"),
+                                   ("↓", lambda: self.move_plan(1), "Descendre le plan"),
+                                   ("✕", self.delete_plan, "Supprimer le plan choisi")):
+            button = ttk.Button(row, text=text, width=4, command=command)
+            button.pack(side="left", padx=(0, 6))
+            Tooltip(button, lambda t=tip: t + ". Les plans qui suivent un changement sont à refaire.")
+            self.lockable.append(button)
+        self.total_label = ttk.Label(body, text="", style="Muted.TLabel")
+        self.total_label.pack(anchor="w", pady=(6, 0))
+
+        # Plan choisi
+        outer, body = card(left, "Plan")
+        outer.pack(**gap)
+        self.plan_title = outer.winfo_children()[0].winfo_children()[0]
+        self.prompt = text_area(body, 6)
+        self.prompt.pack(fill="x")
+        self.prompt.bind("<<Modified>>", self._on_prompt_modified, add="+")
+        self.negative = tk.Text(hidden_holder(self), height=1)   # Wan AIO, CFG 1 : sans négatif (fenêtre ✨)
+        self.lockable.append(self.prompt)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Durée", style="Muted.TLabel").pack(side="left")
+        self.frames_var = tk.StringVar()
+        self.frames_combo = ttk.Combobox(row, textvariable=self.frames_var, state="readonly", width=22)
+        self.frames_combo.pack(side="left", padx=(8, 0))
+        self.frames_combo.bind("<<ComboboxSelected>>", lambda e: self._on_frames())
+        self.lockable.append(self.frames_combo)
+        self.auto_var = tk.BooleanVar(value=False)
+        self.auto_check = ttk.Checkbutton(body, variable=self.auto_var, command=self._on_auto,
+                                          text="Améliorer avec Ollama avant de le générer")
+        self.auto_check.pack(anchor="w", pady=(8, 0))
+        Tooltip(self.auto_check, lambda: "Au fil de l'eau : au moment de générer ce plan, Ollama regarde sa vraie "
+                                         "image de départ (la fin du plan précédent), lit le fil conducteur et les "
+                                         "plans d'avant, et réécrit le prompt pour Wan. Votre texte reste tel quel "
+                                         "ici ; le prompt envoyé s'affiche en dessous. Ollama absent : votre prompt "
+                                         "sert tel quel, rien ne plante.")
+        self.lockable.append(self.auto_check)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        self.improve_btn = ttk.Button(row, text="✨  Améliorer avec Ollama…", command=self.improve_now)
+        self.improve_btn.pack(side="left", fill="x", expand=True)
+        Tooltip(self.improve_btn, lambda: "À la demande : Ollama (modèle de l'onglet ✍) réécrit ce prompt pour Wan "
+                                          "en gardant son sens, avec l'image de départ du plan si elle existe déjà "
+                                          "(plan 1, ou plan précédent fait). Original et proposition côte à côte : "
+                                          "vous gardez ou non. Consigne modifiable : sequence.json.")
+        self.plan_btn = ttk.Button(row, text="▶  Générer ce plan", command=self.generate_plan)
+        self.plan_btn.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        Tooltip(self.plan_btn, lambda: "Génère seulement ce plan (le précédent doit être fait) : pour essayer, ou "
+                                       "refaire un plan raté. Les plans suivants sont alors à refaire.")
+        self.used_label = self._note(body, "")
+
+        # Seed et réglages
+        outer, body = card(left, "Seed et réglages vidéo")
+        outer.pack(**gap)
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x")
+        self.seed_mode_var = tk.StringVar(value=sequence.SEED_MODES["incremented"])
+        mode = ttk.Combobox(row, textvariable=self.seed_mode_var, values=list(sequence.SEED_MODES.values()),
+                            state="readonly", width=24)
+        mode.pack(side="left")
+        mode.bind("<<ComboboxSelected>>", lambda e: self._on_seed())
+        self.seed_var = tk.StringVar(value="")
+        self.seed_entry = ttk.Entry(row, textvariable=self.seed_var, width=12)
+        self.seed_entry.pack(side="left", padx=(8, 0), fill="x", expand=True)
+        self.seed_entry.bind("<FocusOut>", lambda e: self._on_seed())
+        self.lockable += [mode, self.seed_entry]
+        Tooltip(self.seed_entry, lambda: "Seed du plan 1 (vide : tiré au hasard). Incrémenté : +1 à chaque plan. "
+                                         "Le seed de chaque plan fait est enregistré dans sequence.json.")
+        self.settings_label = self._note(body, "")
+        ttk.Button(body, text="Voir les réglages de ⑤", command=lambda: self.app.notebook.select(self.app.i2v_tab)
+                   ).pack(anchor="w", pady=(8, 0))
+
+    def _build_preview(self, right):
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+        outer, body = card(right)
+        outer.grid(row=0, column=0, sticky="nsew")
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text="Prévisualisation", style="CardTitle.TLabel").pack(side="left")
+        self.play_all_btn = ttk.Button(head, text="▶  Séquence entière", style="Accent.TButton",
+                                       command=self.show_sequence, state="disabled")
+        self.play_all_btn.pack(side="right")
+        self.external_btn = ttk.Button(head, text="Ouvrir dans le lecteur", command=self._open_external,
+                                       state="disabled")
+        self.external_btn.pack(side="right", padx=8)
+        self.video_name = ttk.Label(head, text="", style="Muted.TLabel")
+        self.video_name.pack(side="right", padx=8)
+        self.player = VideoPlayer(body)
+        self.player.pack(fill="both", expand=True)
+        self.shown_video = None
+
+        # raccords : image de départ puis dernière image de chaque plan
+        strip_outer, strip = card(right, "Raccords")
+        strip_outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
+        self.strip_canvas = tk.Canvas(strip, height=92, highlightthickness=0, bg=CARD)
+        self.strip_canvas.pack(fill="x")
+        self.strip_scroll = ttk.Scrollbar(strip, orient="horizontal", command=self.strip_canvas.xview)
+        self.strip_canvas.configure(xscrollcommand=self._strip_scrolled)
+        self.strip = ttk.Frame(self.strip_canvas, style="Inner.TFrame")
+        self.strip_canvas.create_window(0, 0, window=self.strip, anchor="nw")
+        self.strip.bind("<Configure>", lambda e: self.strip_canvas.configure(
+            scrollregion=self.strip_canvas.bbox("all")))
+        self.strip_canvas.bind("<Shift-MouseWheel>", lambda e: self.strip_canvas.xview_scroll(
+            -1 if e.delta > 0 else 1, "units"))
+
+        outer, body = card(right)
+        outer.grid(row=2, column=0, sticky="ew", pady=(20, 0))
+        self.panel = ProgressPanel(body)
+        self.panel.pack(fill="x")
+
+    def _strip_scrolled(self, first, last):
+        """Barre de défilement des raccords : affichée seulement s'ils dépassent la largeur."""
+        self.strip_scroll.set(first, last)
+        needed = float(first) > 0 or float(last) < 1
+        if needed and not self.strip_scroll.winfo_ismapped():
+            self.strip_scroll.pack(fill="x", pady=(6, 0))
+        elif not needed and self.strip_scroll.winfo_ismapped():
+            self.strip_scroll.pack_forget()
+
+    # ------------------------------------------------------------------ affichage
+    def _frames_label(self, frames):
+        try:
+            fps = max(int(self.app.fps_var.get()), 1)
+        except (tk.TclError, ValueError, AttributeError):
+            fps = 16
+        return f"{frames} images · {frames / fps:.1f} s".replace(".", ",")
+
+    def _frames_from_label(self, label):
+        try:
+            return int(str(label).split()[0])
+        except (ValueError, IndexError):
+            return 81
+
+    def _refresh_all(self):
+        self._loading = True
+        try:
+            self.name_var.set(self.seq.name)
+            self.thread.delete("1.0", "end")
+            self.thread.insert("1.0", self.seq.thread)
+            self.thread.edit_modified(False)
+            self.seed_mode_var.set(sequence.SEED_MODES.get(self.seq.seed_mode, sequence.SEED_MODES["incremented"]))
+            self.seed_var.set("" if self.seq.seed is None else str(self.seq.seed))
+        finally:
+            self._loading = False
+        self.current = min(self.current, len(self.seq.plans) - 1)
+        self._refresh_folder()
+        self._refresh_image()
+        self._refresh_tree()
+        self._show_plan(self.current)
+        self._refresh_strip()
+        self._refresh_settings()
+
+    def _refresh_folder(self):
+        if self.seq.folder:
+            text = f"Dossier : {self.seq.path}  ·  enregistrée automatiquement"
+        else:
+            text = (f"Pas encore de dossier : il est créé dans {self.root_var.get()} dès que la séquence a une "
+                    "image ou un prompt.")
+        self.folder_label.configure(text=text)
+
+    def _refresh_image(self):
+        path = self.seq.start_image
+        if not path:
+            self._photos.pop("start", None)
+            self.image_label.configure(image="", text="Cliquez pour choisir une image\n\nPNG, JPG, WEBP")
+            self.image_label.pack_configure(ipady=40)
+            self.image_info.configure(text="")
+            return
+        try:
+            with Image.open(path) as im:
+                thumb = im.convert("RGB")
+                size = thumb.size
+                thumb.thumbnail((SIDEBAR_WIDTH - 50, 200), Image.Resampling.LANCZOS)
+        except Exception:
+            return
+        self._photos["start"] = ImageTk.PhotoImage(thumb)
+        self.image_label.configure(image=self._photos["start"], text="")
+        self.image_label.pack_configure(ipady=0)
+        wan = f"  ·  vidéo {self.seq.width}×{self.seq.height}" if self.seq.width else ""
+        self.image_info.configure(text=f"{size[0]}×{size[1]}{wan}  ·  cliquez pour changer")
+
+    def _refresh_tree(self):
+        self.tree.delete(*self.tree.get_children())
+        for i, plan in enumerate(self.seq.plans):
+            state = "running" if i == self.running_plan else plan.status
+            text = " ".join(plan.prompt.split()) or "(prompt vide)"
+            mark = " ✨" if plan.auto_improve else ""
+            self.tree.insert("", "end", iid=str(i), values=(i + 1, f"{plan.frames / self._fps():.1f} s".replace(
+                ".", ","), self.STATUS_TEXT.get(state, state), text[:90] + mark))
+        if self.seq.plans:
+            self.tree.selection_set(str(self.current))
+            self.tree.see(str(self.current))
+        done = self.seq.done_count()
+        self.total_label.configure(text=f"{done} plan{'s' if done > 1 else ''} fait{'s' if done > 1 else ''} sur "
+                                        f"{len(self.seq.plans)} · séquence de "
+                                        f"{self.seq.total_seconds():.1f} s".replace(".", ","))
+        self._update_buttons()
+
+    def _fps(self):
+        try:
+            return max(int(self.app.fps_var.get()), 1)
+        except (tk.TclError, ValueError, AttributeError):
+            return 16
+
+    def _show_plan(self, index):
+        self.current = max(0, min(index, len(self.seq.plans) - 1))
+        plan = self.seq.plans[self.current]
+        self._loading = True
+        try:
+            self.plan_title.configure(text=f"Plan {self.current + 1} / {len(self.seq.plans)}")
+            if self.prompt.get("1.0", "end-1c") != plan.prompt:
+                state = self.prompt.cget("state")
+                self.prompt.configure(state="normal")   # grisé pendant la génération : rempli quand même
+                self.prompt.delete("1.0", "end")
+                self.prompt.insert("1.0", plan.prompt)
+                self.prompt.edit_reset()
+                self.prompt.configure(state=state)
+            self.prompt.edit_modified(False)
+            values = [self._frames_label(n) for n in sequence.FRAME_CHOICES]
+            if plan.frames not in sequence.FRAME_CHOICES:
+                values.append(self._frames_label(plan.frames))
+            self.frames_combo.configure(values=values)
+            self.frames_var.set(self._frames_label(plan.frames))
+            self.auto_var.set(plan.auto_improve)
+        finally:
+            self._loading = False
+        self._refresh_used()
+        self._update_buttons()
+
+    def _refresh_used(self):
+        plan = self.seq.plans[self.current]
+        parts = []
+        if plan.done:
+            parts.append(f"Fait (seed {plan.seed}).")
+            if plan.used_prompt and " ".join(plan.used_prompt.split()) != " ".join(plan.prompt.split()):
+                parts.append("Prompt envoyé à Wan (amélioré par Ollama) : " + plan.used_prompt)
+        elif plan.status == "error":
+            parts.append("Erreur : " + plan.error)
+        elif self.current and not self.seq.plans[self.current - 1].done:
+            parts.append(f"Part de la fin du plan {self.current} (pas encore généré).")
+        self.used_label.configure(text="  ".join(parts), foreground=DANGER if plan.status == "error" else MUTED)
+
+    def _refresh_settings(self):
+        a = self.app
+        try:
+            text = (f"Réglages de l'onglet ⑤ : {short_path(a.checkpoint.get())} · {a.resolution.get()} · "
+                    f"{a.steps_var.get()} steps · CFG {a.cfg_var.get():g} · {a.sampler_var.get()} · "
+                    f"{a.fps_var.get()} FPS · {a.quality_var.get()}.")
+        except (tk.TclError, AttributeError, ValueError):
+            text = "Réglages de l'onglet ⑤ Image → Vidéo."
+        self.settings_label.configure(text=text + " Sans prompt négatif (Wan AIO, CFG 1).")
+
+    def _refresh_strip(self):
+        for child in self.strip.winfo_children():
+            child.destroy()
+        items = [("Départ", self.seq.start_image, None)]
+        for i, plan in enumerate(self.seq.plans):
+            path = self.seq.file(plan.last_frame) if plan.done else None
+            items.append((f"fin {i + 1}", path, i))
+        for n, (text, path, index) in enumerate(items):
+            box = ttk.Frame(self.strip, style="Inner.TFrame")
+            box.pack(side="left", padx=(0, 8))
+            label = ttk.Label(box, text="—", style="Drop.TLabel", anchor="center", cursor="hand2")
+            photo = None
+            if path is not None and Path(path).is_file():
+                try:
+                    with Image.open(path) as im:
+                        thumb = im.convert("RGB")
+                        thumb.thumbnail((104, 64), Image.Resampling.LANCZOS)
+                    photo = ImageTk.PhotoImage(thumb)
+                except Exception:
+                    photo = None
+            if photo is not None:
+                self._photos[f"strip{n}"] = photo
+                label.configure(image=photo, text="")
+            else:
+                label.configure(width=12)
+            label.pack()
+            ttk.Label(box, text=text, style="Muted.TLabel").pack()
+            target = 0 if index is None else index
+            label.bind("<Button-1>", lambda e, t=target: self.select_plan(t))
+
+    def _update_buttons(self):
+        running = bool(self.worker and self.worker.is_alive())
+        busy = running or (self.app.gpu_busy() if hasattr(self.app, "gpu_busy") else False)
+        plan_ok = self.current == 0 or self.seq.plans[self.current - 1].done
+        has_output = bool(self.seq.output and self.seq.file(self.seq.output).is_file())
+        todo = self.seq.first_todo()
+        key = (running, busy, plan_ok, has_output, bool(self.shown_video), todo, self.seq.done_count())
+        if key == getattr(self, "_buttons_key", None):   # appelé souvent (boucle de l'onglet) : rien à refaire
+            return
+        self._buttons_key = key
+        for widget in self.lockable:
+            try:
+                if isinstance(widget, tk.Text):
+                    widget.configure(state="disabled" if running else "normal")
+                elif isinstance(widget, ttk.Combobox):
+                    widget.configure(state="disabled" if running else "readonly")
+                else:
+                    widget.configure(state="disabled" if running else "normal")
+            except tk.TclError:
+                pass
+        self.improve_btn.configure(state="disabled" if busy else "normal")
+        self.plan_btn.configure(state="disabled" if busy or not plan_ok else "normal")
+        self.play_all_btn.configure(state="normal" if has_output else "disabled")
+        self.external_btn.configure(state="normal" if self.shown_video else "disabled")
+        if not running:
+            text = self.GENERATE_TEXT if todo in (None, 0) and not self.seq.done_count() else (
+                f"Reprendre au plan {todo + 1}" if todo is not None else "Assembler à nouveau")
+            self.generate_btn.configure(text=text)
+
+    # ------------------------------------------------------------------ modifications
+    def _ensure_folder(self):
+        """Dossier de la séquence, créé au premier besoin (pas de dossier vide pour un onglet juste ouvert)."""
+        if not self.seq.folder:
+            folder = sequence.new_folder(self.seq.name, self.root_var.get().strip() or None)
+            folder.mkdir(parents=True, exist_ok=True)
+            self.seq.folder = str(folder)
+            self.seq.created = time.strftime("%Y-%m-%d %H:%M")
+            self._refresh_folder()
+        return self.seq.path
+
+    def _meaningful(self):
+        return bool(self.seq.start_image or self.seq.thread.strip() or any(p.prompt.strip() for p in self.seq.plans))
+
+    def _schedule_save(self):
+        if self._save_job:
+            self.after_cancel(self._save_job)
+        self._save_job = self.after(600, self.save)
+
+    def save(self):
+        self._save_job = None
+        if not self.seq.folder and not self._meaningful():
+            return
+        try:
+            self._ensure_folder()
+            self.seq.save()
+        except OSError as e:
+            self.panel.write(f"Enregistrement de la séquence impossible : {e}")
+
+    def _invalidate(self, index, why):
+        changed = self.seq.invalidate_from(index)
+        if changed:
+            first, last = changed[0] + 1, changed[-1] + 1
+            which = f"plan {first}" if first == last else f"plans {first} à {last}"
+            self.panel.write(f"{why} : {which} à refaire.")
+        return changed
+
+    def _on_name(self):
+        if self._loading:
+            return
+        self.seq.name = self.name_var.get().strip() or "séquence"
+        self._schedule_save()
+
+    def _on_thread_modified(self, event=None):
+        if not self.thread.edit_modified():
+            return
+        self.thread.edit_modified(False)
+        if self._loading:
+            return
+        self.seq.thread = self.thread.get("1.0", "end-1c")
+        self._schedule_save()
+
+    def _on_prompt_modified(self, event=None):
+        if not self.prompt.edit_modified():
+            return
+        self.prompt.edit_modified(False)
+        if self._loading:
+            return
+        self._prompt_changed()
+
+    def _prompt_changed(self):
+        plan = self.seq.plans[self.current]
+        text = self.prompt.get("1.0", "end-1c")
+        if text == plan.prompt:
+            return
+        plan.prompt = text
+        if plan.status != "todo":
+            self._invalidate(self.current, f"Prompt du plan {self.current + 1} modifié")
+            self._refresh_strip()
+            self._refresh_used()
+        self._refresh_tree()
+        self._schedule_save()
+
+    def on_prompt_replaced(self):
+        """Appelé par la fenêtre ✨ après « Remplacer le prompt »."""
+        self._prompt_changed()
+
+    def _on_frames(self):
+        if self._loading:
+            return
+        plan = self.seq.plans[self.current]
+        frames = self._frames_from_label(self.frames_var.get())
+        if frames == plan.frames:
+            return
+        plan.frames = frames
+        self._invalidate(self.current, f"Durée du plan {self.current + 1} modifiée")
+        self._refresh_tree()
+        self._refresh_strip()
+        self._refresh_used()
+        self._schedule_save()
+
+    def _on_auto(self):
+        self.seq.plans[self.current].auto_improve = bool(self.auto_var.get())
+        self._refresh_tree()
+        self._schedule_save()
+
+    def _on_seed(self):
+        if self._loading:
+            return
+        self.seq.seed_mode = next((k for k, v in sequence.SEED_MODES.items() if v == self.seed_mode_var.get()),
+                                  "incremented")
+        text = self.seed_var.get().strip()
+        try:
+            self.seq.seed = int(text) if text else None
+        except ValueError:
+            self.seed_var.set("" if self.seq.seed is None else str(self.seq.seed))
+            messagebox.showwarning("Seed", "Seed invalide : entrez un nombre entier, ou laissez vide (aléatoire).",
+                                   parent=self.winfo_toplevel())
+            return
+        self._schedule_save()
+
+    def select_plan(self, index):
+        if 0 <= index < len(self.seq.plans):
+            self.tree.selection_set(str(index))   # l'événement de sélection, en différé, verra le même plan
+            self.tree.see(str(index))
+            if index != self.current:
+                self._show_plan(index)
+                self._show_plan_video(index)
+
+    def _on_select(self):
+        """Clic dans la liste. Les sélections faites par le code (rafraîchissement de la liste) arrivent ici en
+        différé : même plan, rien à faire (sinon un texte tapé entre-temps serait remplacé)."""
+        selection = self.tree.selection()
+        if not selection:
+            return
+        index = int(selection[0])
+        if index == self.current or not 0 <= index < len(self.seq.plans):
+            return
+        self._show_plan(index)
+        self._show_plan_video(index)
+
+    def _show_plan_video(self, index):
+        plan = self.seq.plans[index]
+        if plan.done and self.seq.file(plan.video).is_file():
+            self._load_video(self.seq.file(plan.video), f"Plan {index + 1}")
+
+    def add_plan(self):
+        last = self.seq.plans[-1] if self.seq.plans else sequence.Plan()
+        self.seq.plans.append(sequence.Plan(frames=last.frames, auto_improve=last.auto_improve))
+        self.seq.output = ""
+        self.current = len(self.seq.plans) - 1
+        self._refresh_tree()
+        self._show_plan(self.current)
+        self._refresh_strip()
+        self._schedule_save()
+        self.prompt.focus_set()
+
+    def duplicate_plan(self):
+        plan = self.seq.plans[self.current]
+        copy = sequence.Plan(prompt=plan.prompt, frames=plan.frames, auto_improve=plan.auto_improve)
+        self.seq.plans.insert(self.current + 1, copy)
+        self._invalidate(self.current + 1, "Plan dupliqué")
+        self.current += 1
+        self._refresh_tree()
+        self._show_plan(self.current)
+        self._refresh_strip()
+        self._schedule_save()
+
+    def move_plan(self, delta):
+        i, j = self.current, self.current + delta
+        if not 0 <= j < len(self.seq.plans):
+            return
+        plans = self.seq.plans
+        plans[i], plans[j] = plans[j], plans[i]
+        self._invalidate(min(i, j), "Ordre des plans changé")
+        self.current = j
+        self._refresh_tree()
+        self._show_plan(j)
+        self._refresh_strip()
+        self._schedule_save()
+
+    def delete_plan(self):
+        if len(self.seq.plans) <= 1:
+            messagebox.showinfo("Plans", "Une séquence garde au moins un plan.", parent=self.winfo_toplevel())
+            return
+        i = self.current
+        plan = self.seq.plans[i]
+        if plan.prompt.strip() and not messagebox.askyesno(
+                "Supprimer le plan", f"Supprimer le plan {i + 1} ?\n\nLes plans suivants partaient de sa fin : "
+                                     "ils seront à refaire (les fichiers restent dans le dossier).",
+                parent=self.winfo_toplevel()):
+            return
+        del self.seq.plans[i]
+        self._invalidate(i, f"Plan {i + 1} supprimé")
+        self.seq.output = ""
+        self.current = min(i, len(self.seq.plans) - 1)
+        self._refresh_tree()
+        self._show_plan(self.current)
+        self._refresh_strip()
+        self._schedule_save()
+
+    # ------------------------------------------------------------------ séquences
+    def new_sequence(self):
+        if self._meaningful() and not messagebox.askyesno(
+                "Nouvelle séquence", "Commencer une nouvelle séquence ?\n\nL'actuelle reste enregistrée dans son "
+                                     "dossier : « Ouvrir… » la rouvre.", parent=self.winfo_toplevel()):
+            return
+        self.save()
+        self.seq = sequence.Sequence(name="séquence")
+        self.current = 0
+        self._clear_video()
+        self._refresh_all()
+
+    def open_sequence(self, path=None):
+        if path is None:
+            root = Path(self.root_var.get().strip() or sequence.SEQUENCES_DIR)
+            path = filedialog.askopenfilename(title="Ouvrir une séquence", initialdir=root if root.is_dir() else None,
+                                              filetypes=[("Séquence Emaki", sequence.FILE), ("JSON", "*.json")])
+            if not path:
+                return
+        try:
+            seq = sequence.Sequence.load(path)
+        except Exception as e:
+            messagebox.showerror("Ouvrir une séquence", f"Séquence illisible :\n{e}", parent=self.winfo_toplevel())
+            return False
+        self.save()
+        self.seq = seq
+        self.current = 0
+        self._clear_video()
+        self._refresh_all()
+        if seq.output and seq.file(seq.output).is_file():
+            self.after(300, self.show_sequence)
+        return True
+
+    def _open_folder(self):
+        folder = self.seq.path if self.seq.folder else Path(self.root_var.get().strip() or sequence.SEQUENCES_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        open_folder(folder)
+
+    # ------------------------------------------------------------------ image de départ
+    def _browse_image(self):
+        if self.worker and self.worker.is_alive():
+            return
+        path = filedialog.askopenfilename(title="Image de départ de la séquence", filetypes=IMAGE_TYPES,
+                                          initialdir=ROOT / "inputs")
+        if path:
+            self.set_start_image(path)
+
+    def _use_last_t2i(self):
+        path = self.app.t2i.last_image
+        if path and Path(path).is_file():
+            self.set_start_image(path)
+        else:
+            messagebox.showinfo("Texte → Image", "Aucune image générée pour l'instant dans « ② Texte → Image ».",
+                                parent=self.winfo_toplevel())
+
+    def _use_i2v_image(self):
+        path = self.app.image_path
+        if path and Path(path).is_file():
+            self.set_start_image(path)
+        else:
+            messagebox.showinfo("Image → Vidéo", "Pas d'image de départ dans « ⑤ Image → Vidéo ».",
+                                parent=self.winfo_toplevel())
+
+    def set_start_image(self, path):
+        done = self.seq.done_count()
+        if done and not messagebox.askyesno(
+                "Image de départ", "Changer l'image de départ ?\n\nTous les plans seront à refaire (les fichiers "
+                                   "restent dans le dossier jusqu'à ce qu'ils soient régénérés).",
+                parent=self.winfo_toplevel()):
+            return
+        try:
+            self._ensure_folder()
+            self.seq.set_start_image(path)
+            self.seq.save()
+        except Exception as e:
+            messagebox.showerror("Image de départ", f"Image illisible :\n{e}", parent=self.winfo_toplevel())
+            return
+        if done:
+            self.panel.write("Image de départ changée : tous les plans sont à refaire.")
+        self._refresh_image()
+        self._refresh_tree()
+        self._refresh_strip()
+        self._refresh_used()
+        self._refresh_folder()
+
+    # ------------------------------------------------------------------ vidéo
+    def _clear_video(self):
+        self.player.stop()
+        self.player.load([], 16)
+        self.shown_video = None
+        self.video_name.configure(text="")
+
+    def _load_video(self, path, title, limit=None):
+        try:
+            reader = imageio.get_reader(str(path))
+            fps = reader.get_meta_data().get("fps", 16)
+            frames = []
+            for f in reader:
+                frames.append(Image.fromarray(f))
+                if limit and len(frames) >= limit:
+                    break
+            reader.close()
+        except Exception as e:
+            self.panel.write(f"Lecture de {Path(path).name} impossible : {e}")
+            return
+        cut = bool(limit and len(frames) >= limit)
+        self._show_frames(path, frames, fps, title + (f"  ·  aperçu : {limit // max(int(fps), 1)} premières secondes"
+                                                      if cut else ""))
+
+    def _show_frames(self, path, frames, fps, title):
+        self.shown_video = str(path)
+        self.video_name.configure(text=f"{title}  ·  {Path(path).name}")
+        self.player.load(frames, fps)
+        self._update_buttons()
+
+    def show_sequence(self):
+        if self.seq.output and self.seq.file(self.seq.output).is_file():
+            self._load_video(self.seq.file(self.seq.output), "Séquence", limit=self.PREVIEW_MAX)
+
+    def _open_external(self):
+        if self.shown_video and Path(self.shown_video).is_file():
+            open_folder(self.shown_video)   # Windows : ouvre la vidéo dans le lecteur par défaut
+
+    # ------------------------------------------------------------------ Ollama
+    def sequence_context(self, index):
+        return dict(thread=self.seq.thread, index=index, total=len(self.seq.plans),
+                    previous=[(p.used_prompt or p.prompt) for p in self.seq.plans[:index]])
+
+    def improve_now(self):
+        """Fenêtre de comparaison (comme ✨ Corriger), avec le contexte de la séquence."""
+        dialog = getattr(self.app, "correction_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_set()
+            return
+        if not self.prompt.get("1.0", "end").strip():
+            messagebox.showinfo("Améliorer avec Ollama", "Le prompt du plan est vide : écrivez d'abord ce qui s'y "
+                                                         "passe.", parent=self.winfo_toplevel())
+            return
+        if self.app.is_busy():
+            return
+        image = self.seq.start_for(self.current)
+        self.app.correction_dialog = PromptCorrectionDialog(
+            self, "sequence", image=str(image) if image else None,
+            seconds=self.seq.plans[self.current].frames / self._fps(), cfg=1.0,
+            sequence=self.sequence_context(self.current))
+
+    def _make_improver(self):
+        """Fonction d'amélioration pour le fil de génération : réglages lus ici (fil de l'interface)."""
+        ia = self.app.prompt_ia
+        model, think, free = ia.model_var.get(), bool(ia.think_var.get()), bool(ia.free_chroma_var.get())
+        vision = getattr(ia, "ollama_vision", None)
+        data = ia._data()
+        contexts = {i: self.sequence_context(i) for i in range(len(self.seq.plans))}
+        fps = self._fps()
+
+        def improve(index, image, prompt):
+            context = dict(contexts.get(index) or {})
+            # plans précédents : prompt réellement envoyé (amélioré pendant cette génération)
+            context["previous"] = [(p.used_prompt or p.prompt) for p in self.seq.plans[:index]]
+            job = prompt_ia.Job(model, prompt, image_path=image if vision is not False else None, keep_loaded=False,
+                                data=data if "sequence_system" in data else None, think=think, correct=True,
+                                target="sequence", seconds=self.seq.plans[index].frames / fps, free_others=free,
+                                sequence=context)
+            self.ollama_job = job
+            try:
+                text = job.run(log=lambda msg: self.events.put(("log", msg)))
+            except prompt_ia.Cancelled:
+                raise sequence.Cancelled()
+            finally:
+                self.ollama_job = None
+                prompt_ia.unload(model)   # VRAM rendue avant Wan
+            result = prompt_ia.parse_correction(text)
+            for note in result.get("notes") or []:
+                self.events.put(("log", f"Ollama, plan {index + 1} : {note.lstrip('- ')}"))
+            return result.get("prompt") or prompt
+
+        return improve
+
+    # ------------------------------------------------------------------ génération
+    def _base_settings(self):
+        a = self.app
+        checkpoint = a.checkpoint.get().strip()
+        _, missing = check_models(checkpoint, a.base_dir.get().strip())
+        if missing:
+            raise ValueError("Modèle indisponible (réglages de ⑤) :\n" + "\n".join(missing))
+        return Settings(
+            image="", prompt="", checkpoint=checkpoint, base_dir=a.base_dir.get().strip() or None,
+            width=None, height=None, area=RESOLUTIONS.get(a.resolution.get(), 832 * 480),
+            steps=int(a.steps_var.get()), guidance_scale=float(a.cfg_var.get()), shift=float(a.shift_var.get()),
+            sampler=a.sampler_var.get(), scheduler=a.scheduler_var.get(),
+            vace_strength=float(a.vace_strength_var.get()), sage_attention=bool(a.sage_var.get()),
+            fp8_matmul=bool(a.fp8_var.get()), fps=int(a.fps_var.get()),
+            video_quality=next((k for k, (label, _, _) in VIDEO_QUALITY.items() if label == a.quality_var.get()),
+                               "balanced"))
+
+    def generate_plan(self):
+        self._generate(only=self.current)
+
+    def _generate(self, only=None):
+        if self.worker and self.worker.is_alive():   # le bouton sert alors à annuler
+            self._request_cancel()
+            return
+        self._prompt_changed()
+        self._on_seed()
+        if self.app.is_busy():
+            return
+        if not self.seq.start_image:
+            messagebox.showwarning("Séquence", "Choisissez d'abord l'image de départ (plan 1).",
+                                   parent=self.winfo_toplevel())
+            return
+        todo = self.seq.first_todo()
+        indexes = [only] if only is not None else ([] if todo is None else list(range(todo, len(self.seq.plans))))
+        empty = [i + 1 for i in indexes if not self.seq.plans[i].prompt.strip()]
+        if empty:
+            messagebox.showwarning("Séquence", "Prompt vide : plan " + ", ".join(map(str, empty)) + ".",
+                                   parent=self.winfo_toplevel())
+            self.select_plan(empty[0] - 1)
+            return
+        if only is not None and self.seq.plans[only].done and not messagebox.askyesno(
+                "Refaire le plan", f"Le plan {only + 1} est déjà fait. Le refaire ?\n\nLes plans suivants seront "
+                                   "à refaire.", parent=self.winfo_toplevel()):
+            return
+        try:
+            base = self._base_settings()
+        except (ValueError, tk.TclError) as e:
+            messagebox.showwarning("Paramètres", str(e), parent=self.winfo_toplevel())
+            return
+        if only is not None:
+            self.seq.plans[only].status = "todo"
+        needs_ollama = any(self.seq.plans[i].auto_improve for i in indexes)
+        improver = self._make_improver() if needs_ollama else None
+        self.save()
+        self.app._save_state()
+        self.cancel_event.clear()
+        self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
+        self.panel.start(base)
+        self.worker = threading.Thread(target=self._run, args=(base, improver, only), daemon=True)
+        self.worker.start()
+        self._update_buttons()
+
+    def _run(self, base, improver, only):
+        face_swap_engine.release()
+        try:
+            from i2v import generate
+            import chroma_t2i
+
+            chroma_t2i.release_cache()
+            sdxl_i2i.release()
+            output = sequence.run(
+                self.seq, base, generate, improve=improver, only=only, cancel=self.cancel_event,
+                log=lambda msg: self.events.put(("log", msg)),
+                progress=lambda frac, text: self.events.put(("progress", (frac, text))),
+                status=lambda **event: self.events.put(("status", event)),
+                on_plan=lambda index, event, **info: self.events.put(("plan", (index, event, info))))
+            self.events.put(("done", output))
+        except (Cancelled, sequence.Cancelled):
+            self.events.put(("log", "Génération annulée : les plans déjà faits sont gardés."))
+            self.events.put(("cancelled", None))
+        except Exception as e:
+            self.events.put(("log", traceback.format_exc()))
+            self.events.put(("error", str(e)))
+        finally:
+            free_memory()
+
+    def _poll(self):
+        try:
+            self._update_buttons()
+        except Exception:   # jamais bloquant pour la boucle de l'onglet
+            pass
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "log":
+                    self.panel.write(payload)
+                elif kind == "progress":
+                    self.panel.set_progress(*payload)
+                elif kind == "status":
+                    try:
+                        self.panel.on_event(payload)
+                    except (KeyError, tk.TclError):
+                        pass
+                elif kind == "plan":
+                    self._on_plan_event(*payload)
+                elif kind == "done":
+                    self.panel.set_progress(1.0, "Terminé")
+                    self._finish(True, "Terminé" if payload else "Plan terminé")
+                    if payload:
+                        self.show_sequence()
+                elif kind == "cancelled":
+                    self._finish(None, "Annulé")
+                elif kind == "error":
+                    self._finish(False, "Erreur")
+                    messagebox.showerror("Erreur de génération", payload, parent=self.winfo_toplevel())
+        except queue.Empty:
+            pass
+        self._poll_job = self.after(100, self._poll)
+
+    def _on_plan_event(self, index, event, info):
+        if event == "start":
+            self.running_plan = index
+            settings = info.get("settings")
+            if settings is not None:   # étapes et steps du plan (la barre globale reste celle de la séquence)
+                frac, t0 = self.panel.global_bar["value"], self.panel.t0
+                self.panel.reset(settings)
+                self.panel.global_bar["value"], self.panel.t0 = frac, t0
+            self.select_plan(index)
+        elif event == "done":
+            self.running_plan = None
+            plan = self.seq.plans[index]
+            frames = info.get("frames")
+            if frames:
+                self._show_frames(info.get("video") or self.seq.file(plan.video), frames, self._fps(),
+                                  f"Plan {index + 1}")
+            self._refresh_strip()
+        elif event == "error":
+            self.running_plan = None
+        self._refresh_tree()
+        if index == self.current:
+            self._refresh_used()
+
+    def _request_cancel(self):
+        if not self.cancel_event.is_set():
+            self.cancel_event.set()
+            job = self.ollama_job
+            if job is not None:
+                job.cancel()
+            self.generate_btn.configure(state="disabled", text="Annulation…")
+            self.panel.show_cancelling()
+
+    def _finish(self, ok, status):
+        self.running_plan = None
+        self.panel.finish(ok, status)
+        self.generate_btn.configure(state="normal", style="Accent.TButton")
+        self.worker = None
+        self._refresh_tree()
+        self._refresh_strip()
+        self._refresh_image()
+        self._refresh_used()
+        self._update_buttons()
+
+    # ------------------------------------------------------------------ persistance
+    def get_state(self):
+        if self.seq.folder:
+            self.save()
+        return dict(folder=self.seq.folder, root=self.root_var.get(), current=self.current)
+
+    def set_state(self, state):
+        if state.get("root"):
+            self.root_var.set(state["root"])
+        folder = state.get("folder")
+        if folder and (Path(folder) / sequence.FILE).is_file():
+            try:
+                self.seq = sequence.Sequence.load(folder)
+                self.current = int(state.get("current") or 0)
+            except Exception:
+                self.seq = sequence.Sequence(name="séquence")
+        self._refresh_all()
+
+    def close(self):
+        self.cancel_event.set()
+        job = self.ollama_job
+        if job is not None:
+            job.cancel()
+        if self._save_job:
+            self.after_cancel(self._save_job)
+            self.save()
+        self.player.stop()
+        self.after_cancel(self._poll_job)
+
+
 # Formats proposés par le modèle (prompt_ia.FORMAT_KEYS) -> formats de l'onglet ② Texte → Image
 PROMPT_IA_FORMATS = {
     "square": "Carré 1024×1024",
@@ -7708,16 +8704,19 @@ class PromptCorrectionDialog(tk.Toplevel):
     l'ancien prompt). Sans Ollama : message, rien ne plante."""
 
     TITLES = {"chroma": "Corriger le prompt pour Chroma", "i2v": "Corriger le prompt pour Wan (image → vidéo)",
-              "s2v": "Corriger le prompt pour Wan (son → vidéo)"}
-    FILES = {"chroma": "correction.json", "i2v": "correction_wan.json", "s2v": "correction_wan.json"}
+              "s2v": "Corriger le prompt pour Wan (son → vidéo)",
+              "sequence": "Améliorer le prompt du plan (séquence)"}
+    FILES = {"chroma": "correction.json", "i2v": "correction_wan.json", "s2v": "correction_wan.json",
+             "sequence": "sequence.json"}
 
-    def __init__(self, tab, target="chroma", image=None, seconds=None, cfg=None):
+    def __init__(self, tab, target="chroma", image=None, seconds=None, cfg=None, sequence=None):
         super().__init__(tab)
         self.tab, self.app = tab, getattr(tab, "app", tab)
         self.target = target if target in self.TITLES else "chroma"
         self.image = image if image and Path(image).is_file() else None
         self.seconds = seconds
         self.cfg = cfg   # 1 : le négatif est ignoré par le modèle (Chroma Flash, Wan AIO)
+        self.sequence = sequence   # ⑦ : fil conducteur, plans précédents, rang du plan
         self.events = queue.Queue()
         self.worker = None   # vu par App.gpu_busy() : pas de génération Chroma pendant la correction
         self.job = None
@@ -7848,6 +8847,8 @@ class PromptCorrectionDialog(tk.Toplevel):
         key = "wan_correction_negative" if wan else "correction_negative"
         no_negative = self.cfg is not None and abs(self.cfg - 1.0) < 1e-6   # même test que la génération
         want_negative = bool(data.get(key, True)) and not self.original_negative and not no_negative
+        if self.target == "sequence":   # Wan AIO, CFG 1 : jamais de négatif
+            want_negative, no_negative = False, True
         # ② et ④ : le négatif propre à l'image est réécrit à chaque correction, en tenant compte de celui en
         # place et du négatif générique de l'onglet (qu'il ne doit pas répéter)
         specific = None
@@ -7864,7 +8865,8 @@ class PromptCorrectionDialog(tk.Toplevel):
                                  keep_loaded=ia.keep_loaded_var.get(),
                                  data=data if "wan_correction_system" in data else None, think=think, correct=True,
                                  want_negative=want_negative, target=self.target, seconds=self.seconds,
-                                 free_others=free, no_negative=no_negative, specific_negative=specific)
+                                 free_others=free, no_negative=no_negative, specific_negative=specific,
+                                 sequence=self.sequence)
         name = self.FILES[self.target]
         used = name in data.get("used", [])
         if self.specific_mode and "negatif_specifique.json" in data.get("used", []):
@@ -8050,6 +9052,9 @@ class PromptCorrectionDialog(tk.Toplevel):
                 widget.configure(autoseparators=True)
             widget.edit_separator()
             widget.see("1.0")
+        callback = getattr(tab, "on_prompt_replaced", None)   # ⑦ : le plan garde le nouveau prompt
+        if callable(callback):
+            callback()
         if self.app.prompt_ia.keep_loaded_var.get():   # modèle gardé chargé : déchargé avant que Chroma reprenne
             threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
         self.replaced = True
@@ -8176,6 +9181,10 @@ class App(CorrectionMixin, tk.Tk):
         # Onglet 6 : son -> vidéo (Wan 2.2 S2V) : le personnage d'une image chante ou parle sur un son.
         self.s2v = S2VTab(self.notebook, self)
         self.notebook.add(self.s2v, text="⑥  Son → Vidéo")
+
+        # Onglet 7 : séquence de clips image -> vidéo enchaînés (chaque plan part de la fin du précédent).
+        self.sequence_tab = SequenceTab(self.notebook, self)
+        self.notebook.add(self.sequence_tab, text="⑦  Séquence")
 
         # Onglet 3 : remplacement de visage (InsightFace + GFPGAN), résultat envoyé vers la vidéo ou l'onglet 4.
         self.faceswap = FaceSwapTab(self.notebook, self)
@@ -8377,7 +9386,7 @@ class App(CorrectionMixin, tk.Tk):
 
     def gpu_busy(self):
         """Vrai si une génération (ou un appel à Ollama) occupe le GPU ; sans message."""
-        tabs = [getattr(self, name, None) for name in ("t2i", "i2i", "faceswap", "s2v", "prompt_ia")]
+        tabs = [getattr(self, name, None) for name in ("t2i", "i2i", "faceswap", "s2v", "prompt_ia", "sequence_tab")]
         dialogs = [getattr(self, name, None) for name in ("correction_dialog", "improve_dialog")]
         workers = [getattr(self, "worker", None)] + [getattr(t, "worker", None) for t in tabs if t is not None]
         workers += [getattr(d, "worker", None) for d in dialogs if d is not None]
@@ -8392,7 +9401,7 @@ class App(CorrectionMixin, tk.Tk):
 
     # ------------------------------------------------------------------ préférences
     PREF_TABS = (("builder_tab", "builder"), ("prompt_ia", "prompt_ia"), ("t2i", "t2i"), ("faceswap", "faceswap"),
-                 ("i2i", "i2i"), ("i2v_tab", "i2v"), ("s2v", "s2v"))
+                 ("i2i", "i2i"), ("i2v_tab", "i2v"), ("s2v", "s2v"), ("sequence_tab", "sequence"))
 
     def _add_gears(self):
         """Roue dentée en bas de la colonne de chaque onglet, à gauche du bouton principal."""
@@ -8526,6 +9535,13 @@ class App(CorrectionMixin, tk.Tk):
                     check(s2v.sage_check.cget("text"), s2v.sage_var, s2v.sage_check),
                     dict(kind="combo", label="Qualité H.264", var=s2v.quality_var, values=quality)]),
             ]),
+            dict(key="sequence", title="⑦  Séquence",
+                 note="Modèle, steps, CFG, sampler, résolution, FPS et qualité : ceux de ⑤ Image → Vidéo. Ollama : "
+                      "modèle et Réflexion de l'onglet ✍ (page Général).",
+                 sections=[dict(title="Dossiers", items=[
+                     folder("Dossier des séquences (un sous-dossier par séquence)", self.sequence_tab.root_var,
+                            tip="Chaque nouvelle séquence y crée son dossier <nom>_<date> : sequence.json, image de "
+                                "départ, clips des plans, dernières images, vidéo assemblée.")])]),
         ]
 
     def open_preferences(self, page=None):
@@ -8994,20 +10010,23 @@ class App(CorrectionMixin, tk.Tk):
             image=self.image_path,
             last_video=self.last_video,
             tab={str(self.i2v_tab): "i2v", str(self.builder_tab): "builder", str(self.i2i): "i2i",
-                 str(self.faceswap): "faceswap", str(self.s2v): "s2v", str(self.prompt_ia): "prompt_ia"}.get(
+                 str(self.faceswap): "faceswap", str(self.s2v): "s2v", str(self.prompt_ia): "prompt_ia",
+                 str(self.sequence_tab): "sequence"}.get(
                 self.notebook.select(), "t2i"),
             theme=THEME,
             prompt_font=int(prompt_font().cget("size")),
             sidebar={"builder": pane_width(self.builder_tab.paned), "t2i": pane_width(self.t2i.paned),
                      "i2i": pane_width(self.i2i.paned), "faceswap": pane_width(self.faceswap.paned),
                      "i2v": pane_width(self.paned), "s2v": pane_width(self.s2v.paned),
-                     "prompt_ia": pane_width(self.prompt_ia.paned)},
+                     "prompt_ia": pane_width(self.prompt_ia.paned),
+                     "sequence": pane_width(self.sequence_tab.paned)},
             t2i=self.t2i.get_state(),
             i2i=self.i2i.get_state(),
             faceswap=self.faceswap.get_state(),
             builder=self.builder_tab.get_state(),
             s2v=self.s2v.get_state(),
             prompt_ia=self.prompt_ia.get_state(),
+            sequence=self.sequence_tab.get_state(),
             models_root=self.models_root_var.get(),
         )
         try:
@@ -9049,9 +10068,10 @@ class App(CorrectionMixin, tk.Tk):
         self.models_root_var.set(state.get("models_root", ""))
         self.s2v.set_state(state.get("s2v", {}), hint=self.checkpoint.get())
         self.prompt_ia.set_state(state.get("prompt_ia", {}))
+        self.sequence_tab.set_state(state.get("sequence") or {})
         self.notebook.select({"i2v": self.i2v_tab, "builder": self.builder_tab, "i2i": self.i2i,
-                             "faceswap": self.faceswap, "s2v": self.s2v,
-                             "prompt_ia": self.prompt_ia}.get(state.get("tab"), self.t2i))
+                             "faceswap": self.faceswap, "s2v": self.s2v, "prompt_ia": self.prompt_ia,
+                             "sequence": self.sequence_tab}.get(state.get("tab"), self.t2i))
         widths = state.get("sidebar") or {}
         self.builder_tab.paned.wanted_width = widths.get("builder") or 460
         self.t2i.paned.wanted_width = widths.get("t2i")
@@ -9060,18 +10080,21 @@ class App(CorrectionMixin, tk.Tk):
         self.paned.wanted_width = widths.get("i2v")
         self.s2v.paned.wanted_width = widths.get("s2v")
         self.prompt_ia.paned.wanted_width = widths.get("prompt_ia")
+        self.sequence_tab.paned.wanted_width = widths.get("sequence")
 
     def _on_close(self):
         self.cancel_event.set()  # arrête proprement une génération en cours
         self.t2i.cancel_event.set()
         self.i2i.cancel_event.set()
         self.s2v.cancel_event.set()
+        self.sequence_tab.cancel_event.set()
         self._save_state()
         self.player.stop()
         self.t2i.close()
         self.i2i.close()
         self.faceswap.close()
         self.s2v.close()
+        self.sequence_tab.close()
         self.prompt_ia.close()
         self.builder_tab.close()
         self.after_cancel(self._poll_job)

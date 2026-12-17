@@ -6,6 +6,7 @@ __pycache__/
 # Modèles (configs téléchargées, gros fichiers) et productions
 models/
 outputs/
+sequences/
 inputs/
 
 # Journal et réglages personnels (chemins, prompts)

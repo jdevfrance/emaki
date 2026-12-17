@@ -604,6 +604,42 @@ NOTES:
 """
 WAN_CORRECTION_OPTIONS = dict(CORRECTION_OPTIONS)
 
+# Séquence (onglet ⑦) : chaque plan part de la dernière image du plan précédent ; le modèle améliore le prompt d'un
+# plan en tenant compte du fil conducteur de la séquence et des plans déjà écrits (sequence.json).
+SEQUENCE_PROMPT = """You improve the prompt of ONE shot in a sequence of image-to-video clips made with Wan 2.2 (14B, umT5 text encoder) in a program called Emaki.
+The clips are chained: each shot starts exactly on the last frame of the previous shot, so the sequence plays as one continuous take. All people are adults.
+
+KEEP THE USER'S INTENT (most important)
+- The user wrote what happens in this shot. Keep every action, gesture, expression, movement, camera move and element they wrote. Never remove one, never censor or soften it.
+- You may add only what makes the shot work as part of the sequence: a short naming of the subject, the speed, direction and amplitude of a named movement, a natural continuation from the start frame, and "the camera stays still" when no camera move is named.
+- Never start a new scene: no cut, no change of place, time, lighting or clothing unless the user asked for it. The shot continues the previous one.
+- If the prompt is already well written for Wan, return it nearly unchanged (fix spelling, translate).
+
+USING THE SEQUENCE CONTEXT
+- The THREAD (if given) is the overall story or mood of the sequence: keep this shot consistent with it, but the user's prompt for this shot comes first.
+- The PREVIOUS SHOTS (if given) say what already happened: do not repeat an action that is already done, continue from where it ended.
+- The attached image is the first frame of THIS shot (the last frame of the previous shot, or the start image for shot 1). Describe directions (left, right) as seen in it. If the prompt contradicts it (a person or object that is not there, another place), keep the prompt and report it in the notes with a line starting with "⚠".
+
+HOW WAN 2.2 READS VIDEO PROMPTS
+- Write in English: translate any other language faithfully.
+- The start frame already shows who and where: at most one short phrase naming the subject and the place. Spend the words on what MOVES.
+- Order: the subject, then the action in chronological order, then the secondary motion (hair, fabric, water, smoke, background), then the camera movement, then the mood.
+- Plain sentences in the present tense with precise motion verbs, each with its speed, direction and amplitude. No tag lists, no weights like (word:1.2), no filler words such as masterpiece, best quality, 8k.
+- The clip is short (its length is given in the message): one main action, at most two in sequence. If the prompt asks for more, keep everything but say in the notes that it is a lot for the clip length.
+- Movements must be physically plausible and continuous from the first frame, and end in a pose from which the next shot can continue.
+- The model runs without a negative prompt: write what should happen, not what should not happen.
+- Nudity: keep it exactly as written, stated plainly and factually with neutral words; never sexualise it, never remove it.
+- Length: 40 to 120 words, one paragraph.
+
+OUTPUT FORMAT (exactly these blocks, nothing before or after, no markdown)
+PROMPT:
+<the improved paragraph, in English>
+
+NOTES:
+<2 to 6 very short lines in French, each starting with "- ", saying what you changed (for example "- traduit en anglais", "- raccord avec le plan précédent précisé", "- vitesse du mouvement précisée"), and the "⚠" lines if the prompt contradicts the image. Write "- rien à corriger" if the prompt was already good.>
+"""
+SEQUENCE_OPTIONS = dict(CORRECTION_OPTIONS)
+
 # Amélioration d'après l'image (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④) : le modèle regarde l'image
 # produite, la compare au prompt qui l'a produite (et à la remarque de l'utilisateur), puis réécrit le prompt pour
 # corriger les écarts, sans changer l'intention. Consigne modifiable dans amelioration.json.
@@ -644,8 +680,8 @@ ADVICE:
 """
 IMPROVE_OPTIONS = dict(temperature=0.4, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
                        num_ctx=8192, num_predict=2000)
-CORRECTION_TARGETS = ("chroma", "i2v", "s2v", "improve")   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ;
-# ⑥ : Wan son → vidéo ; improve : amélioration d'après l'image produite (② et ④)
+CORRECTION_TARGETS = ("chroma", "i2v", "s2v", "improve", "sequence")   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ;
+# ⑥ : Wan son → vidéo ; improve : amélioration d'après l'image produite (② et ④) ; sequence : un plan de ⑦
 
 # --- consignes modifiables (fichiers JSON) ---------------------------------------------------------------
 # Les valeurs ci-dessus sont celles par défaut. Pour les changer sans toucher au code : fichiers JSON dans le
@@ -664,7 +700,7 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
 DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json",
-              "negatif_specifique.json", "correction_wan.json", "amelioration.json")
+              "negatif_specifique.json", "correction_wan.json", "amelioration.json", "sequence.json")
 RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
 RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
@@ -772,6 +808,12 @@ HELP = {
                             "quand celui de l'onglet est vide.",
                             "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
                             "retour aux valeurs du code."],
+    "sequence.json": ["Onglet ⑦ Séquence : bouton « ✨ Améliorer avec Ollama » d'un plan, et case « améliorer juste "
+                      "avant de générer » : réécrit le prompt du plan pour Wan 2.2 en gardant son sens, en tenant "
+                      "compte du fil conducteur et des plans précédents, avec l'image de départ du plan.",
+                      "« system_prompt » : consigne (en anglais) ; « options » : réglages d'Ollama.",
+                      "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
+                      "retour aux valeurs du code."],
     "amelioration.json": ["Fenêtre « 🔁 Améliorer d'après l'image » de ② et ④ : le modèle compare l'image produite "
                           "au prompt qui l'a produite (et à votre remarque), liste les écarts et réécrit le prompt.",
                           "« system_prompt » : consigne (en anglais) ; « options » : réglages d'Ollama.",
@@ -810,6 +852,8 @@ def default_files() -> dict:
         "correction_wan.json": {"_aide": HELP["correction_wan.json"],
                                 "system_prompt": _lines(WAN_CORRECTION_PROMPT.rstrip()),
                                 "options": dict(WAN_CORRECTION_OPTIONS), "propose_negative": True},
+        "sequence.json": {"_aide": HELP["sequence.json"], "system_prompt": _lines(SEQUENCE_PROMPT.rstrip()),
+                          "options": dict(SEQUENCE_OPTIONS)},
     }
 
 
@@ -858,9 +902,9 @@ def _apply(name, content, data):
             data["raw_options"] = dict(options)
         if "default_request" in content:
             data["raw_request"] = _text(content["default_request"], "default_request").strip() or RAW_DEFAULT_REQUEST
-    elif name in ("correction.json", "correction_wan.json", "amelioration.json"):
+    elif name in ("correction.json", "correction_wan.json", "amelioration.json", "sequence.json"):
         prefix = {"correction.json": "correction", "correction_wan.json": "wan_correction",
-                  "amelioration.json": "improve"}[name]
+                  "amelioration.json": "improve", "sequence.json": "sequence"}[name]
         if "system_prompt" in content:
             text = _text(content["system_prompt"], "system_prompt").strip()
             if not text:
@@ -921,6 +965,7 @@ def load_data(folder=None) -> dict:
                 wan_correction_system=WAN_CORRECTION_PROMPT.rstrip(), wan_correction_options=dict(WAN_CORRECTION_OPTIONS),
                 wan_correction_negative=True,
                 improve_system=IMPROVE_PROMPT.rstrip(), improve_options=dict(IMPROVE_OPTIONS), improve_negative=True,
+                sequence_system=SEQUENCE_PROMPT.rstrip(), sequence_options=dict(SEQUENCE_OPTIONS), sequence_negative=False,
                 used=[], warnings=[], folder=str(folder))
     for name in DATA_FILES:
         path = folder / name
@@ -1072,6 +1117,33 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
     return "\n".join(lines)
 
 
+def build_sequence_message(prompt: str, context=None, seconds=None, has_image: bool = False) -> str:
+    """Message d'amélioration d'un plan de séquence (⑦) : fil conducteur, plans précédents, durée, image de départ.
+    context : dict(thread, previous=[prompts des plans précédents], index (0 = premier plan), total)."""
+    context = context or {}
+    index, total = int(context.get("index") or 0), context.get("total")
+    where = f"shot {index + 1}" + (f" of {total}" if total else "")
+    lines = [f"Improve the prompt of {where} of an image-to-video sequence for Wan 2.2. Keep its meaning."]
+    if seconds:
+        lines.append(f"Clip length: about {seconds:.1f} seconds.".replace(".0 seconds", " seconds"))
+    if has_image:
+        lines.append("The first frame of this shot is attached (" + ("the start image of the sequence)."
+                     if index == 0 else "the last frame of the previous shot)."))
+    else:
+        lines.append("No start frame is attached: rely on the text only.")
+    thread = (context.get("thread") or "").strip()
+    if thread:
+        lines += ["", "<thread>", thread, "</thread>"]
+    previous = [p.strip() for p in (context.get("previous") or []) if (p or "").strip()]
+    if previous:
+        lines += ["", "<previous_shots>"]
+        lines += [f"Shot {i + 1}: {p}" for i, p in enumerate(previous)]
+        lines.append("</previous_shots>")
+    lines.append(SEVERAL_PEOPLE_WAN)
+    lines += ["", "<prompt>", prompt.strip(), "</prompt>", "", NO_NEGATIVE_RULE]
+    return "\n".join(lines)
+
+
 def build_improve_message(prompt: str, negative: str = "", remark: str = "", no_negative: bool = False,
                           want_negative: bool = True) -> str:
     """Message d'amélioration : le prompt qui a produit l'image jointe, son négatif, la remarque de l'utilisateur."""
@@ -1097,7 +1169,7 @@ class Job:
     def __init__(self, model, request, style=None, image_path=None, studio=False, temperature=None,
                  keep_loaded=False, data=None, think=False, raw=False, correct=False, want_negative=False,
                  target="chroma", seconds=None, free_others=False, no_negative=False, negative="", remark="",
-                 specific_negative=None):
+                 specific_negative=None, sequence=None):
         self.model = (model or DEFAULT_MODEL).strip()
         self.request, self.style, self.image_path, self.studio = request, style, image_path, studio
         self.data = data or load_data()   # consignes en vigueur (code + fichiers de prompt_ia_data)
@@ -1108,7 +1180,8 @@ class Job:
         self.target = target if target in CORRECTION_TARGETS else "chroma"
         self.seconds = seconds
         # no_negative : le modèle tourne sans négatif (CFG 1) ; pas de négatif proposé, négations réécrites
-        self.no_negative = bool(no_negative) and bool(correct)
+        self.no_negative = (bool(no_negative) or self.target == "sequence") and bool(correct)
+        self.sequence = dict(sequence or {})   # ⑦ : fil conducteur, plans précédents, rang du plan
         self.want_negative = bool(want_negative) and self.correct and not self.no_negative
         # « ✨ Corriger pour Chroma » : négatif propre à l'image écrit à chaque correction (negatif_specifique.json)
         self.specific = None
@@ -1122,7 +1195,8 @@ class Job:
             if self.target == "chroma":
                 self.image_path = None
         self.negative, self.remark = negative or "", remark or ""   # amélioration : négatif utilisé, remarque
-        prefix = {"chroma": "correction", "improve": "improve"}.get(self.target, "wan_correction")
+        prefix = {"chroma": "correction", "improve": "improve", "sequence": "sequence"}.get(self.target,
+                                                                                          "wan_correction")
         self.options = dict(self.data[f"{prefix}_options"] if self.correct else self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
@@ -1222,6 +1296,12 @@ class Job:
                 system = self.data["improve_system"]
                 message = {"role": "user", "content": build_improve_message(
                     self.request, self.negative, self.remark, self.no_negative, self.want_negative)}
+                if images:
+                    message["images"] = images
+            elif self.target == "sequence":
+                system = self.data.get("sequence_system") or SEQUENCE_PROMPT.rstrip()
+                message = {"role": "user", "content": build_sequence_message(self.request, self.sequence, self.seconds,
+                                                                              bool(images))}
                 if images:
                     message["images"] = images
             else:
