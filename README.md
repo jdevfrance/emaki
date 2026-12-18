@@ -147,7 +147,13 @@ assemblés en `sequence.mp4`.
   l'onglet (départ par prompt). Avec une image de départ déjà là, la case « Partir de l'image de départ actuelle »
   l'envoie à Ollama, qui écrit alors le plan 1 d'après elle (pas de ligne « Départ »). Case « Réflexion » cochée :
   le raisonnement du modèle s'affiche en direct en bas de la fenêtre (« Agrandir » pour le lire plus
-  confortablement) ; il n'entre pas dans la séquence. Consigne : `decoupage.json`.
+  confortablement) ; il n'entre pas dans la séquence. Le **fil conducteur** est mis à jour : celui déjà écrit est
+  envoyé à Ollama, qui le reprend et le complète ; il se termine par une règle de caméra (« Caméra : plan moyen ;
+  elle suit l'homme de dos, il reste au centre de l'image. ») qu'Ollama applique dans chaque plan, avec la position
+  du personnage à la fin du plan : c'est ce qui le garde dans le cadre d'un plan à l'autre. « ✨ Améliorer avec
+  Ollama » d'un plan et « 🔁 Adapter les plans » suivent aussi cette règle. Consigne : `decoupage.json` (si vous
+  avez copié d'anciennes consignes dans `emaki.data\prompt_ia`, supprimez `decoupage.json`, `adaptation.json` et
+  `sequence.json` de ce dossier pour profiter des nouvelles).
 - **🔁 Adapter les plans à l'image de départ…** (carte « Plans ») : une fois l'image de départ créée par Chroma ou
   choisie, Ollama la regarde et corrige dans les plans ce qui ne colle pas (sujet, vêtements, directions, lieu),
   sans changer le nombre de plans, leur durée ni leur action. Consigne : `adaptation.json`. Enchaînement conseillé :

@@ -617,6 +617,7 @@ KEEP THE USER'S INTENT (most important)
 
 USING THE SEQUENCE CONTEXT
 - The THREAD (if given) is the overall story or mood of the sequence: keep this shot consistent with it, but the user's prompt for this shot comes first.
+- If the THREAD has a camera rule ("Caméra : …"), apply it to this shot in plain words (for example "the camera follows him from behind at the same distance, keeping him centered in the frame"), unless the user's prompt asks for another camera move.
 - The PREVIOUS SHOTS (if given) say what already happened: do not repeat an action that is already done, continue from where it ended.
 - The attached image is the first frame of THIS shot (the last frame of the previous shot, or the start image for shot 1). Describe directions (left, right) as seen in it. If the prompt contradicts it (a person or object that is not there, another place), keep the prompt and report it in the notes with a line starting with "⚠".
 
@@ -627,6 +628,7 @@ HOW WAN 2.2 READS VIDEO PROMPTS
 - Plain sentences in the present tense with precise motion verbs, each with its speed, direction and amplitude. No tag lists, no weights like (word:1.2), no filler words such as masterpiece, best quality, 8k.
 - The clip is short (its length is given in the message): one main action, at most two in sequence. If the prompt asks for more, keep everything but say in the notes that it is a lot for the clip length.
 - Movements must be physically plausible and continuous from the first frame, and end in a pose from which the next shot can continue.
+- KEEPING THE SUBJECT IN FRAME: Wan moves things literally; with a still camera, a walking person crosses the frame and leaves it. When the subject moves across the scene, make the camera accompany it ("the camera tracks alongside him, keeping him in the center of the frame"); otherwise keep the movement small or toward or away from the camera. End the shot with where the subject is in the frame ("…and stops in the center of the frame"). Never write "does not leave the frame" or "keeps the framing": say what the camera does.
 - The model runs without a negative prompt: write what should happen, not what should not happen.
 - Nudity: keep it exactly as written, stated plainly and factually with neutral words; never sexualise it, never remove it.
 - Length: 40 to 120 words, one paragraph.
@@ -657,13 +659,23 @@ CONTINUITY (the shots are chained on their last frame)
 - Every shot ends in a clear, stable pose or position (standing still, seated, facing the camera…) from which the next shot can start.
 - Each shot repeats a very short naming of the subject (the man, the woman in the red dress) because Wan reads each shot alone.
 
+FRAMING (the subject must stay in frame for the whole sequence)
+- Wan moves things literally: with a still camera, a person who walks crosses the frame and ends up leaving it, and the shift adds up from shot to shot. Choose ONE camera rule for the whole sequence and write it in the "Fil conducteur" line, after "Caméra :" (shot size, where the subject stays in the frame, how the camera behaves when the subject moves), for example "Caméra : plan moyen ; elle suit l'homme de dos à distance constante, il reste au centre de l'image."
+- Apply this rule in every shot, in plain words: when the subject moves across the scene, the camera accompanies it ("the camera follows him from behind at the same distance, keeping him centered in the frame", "the camera tracks alongside her"); when the camera stays still, the movement is small, or toward or away from the camera.
+- End every shot with where the subject is in the frame ("…and stops in the center of the frame, facing the sea"): the next shot starts from there.
+- Prefer short shots (2 or 3 s) for movements across the scene, 4 or 5 s for actions in place.
+- Never write "does not leave the frame" or "keeps the framing" (negations and abstract framing words work badly): say what the camera does and where the subject is.
+
 DURATIONS
 - Each shot lasts 2, 3, 4 or 5 seconds (the only lengths available). Give 5 s to a shot with a full movement, 2 or 3 s to a short gesture or a pause.
 - When a total length is given, the sum of the shots must be close to it.
 
 THE START IMAGE
 - If an image is attached, it IS the first frame of shot 1: describe shot 1 from it (who, where, directions as seen in the image) and do NOT write a "Départ" line.
-- If no image is attached, write a "Départ" line: a prompt for Chroma (a photorealistic text-to-image model) describing the FIRST FRAME of shot 1 as a still photograph: "A color photograph of…", then the subject (age, build, face, hair, clothing), the exact pose at the start of shot 1, the setting, the light, the framing and the camera point of view, in natural sentences, 60 to 120 words. It must match the description and leave room for the movements of the following shots (for example the whole body in frame if the person will walk).
+- If no image is attached, write a "Départ" line: a prompt for Chroma (a photorealistic text-to-image model) describing the FIRST FRAME of shot 1 as a still photograph: "A color photograph of…", then the subject (age, build, face, hair, clothing), the exact pose at the start of shot 1, the setting, the light, the framing and the camera point of view, in natural sentences, 60 to 120 words. It must match the description and the camera rule, and leave room for the movements of the following shots: the subject centered, with space around them (the whole body in frame if the person will walk).
+
+THE CURRENT THREAD
+- If the message gives the current "Fil conducteur" written by the user, keep its story, mood and any camera rule it already has, and complete it (add the "Caméra :" part if it is missing) instead of replacing it.
 
 HOW TO WRITE EACH SHOT FOR WAN 2.2
 - English, present tense, plain sentences, precise motion verbs with speed, direction and amplitude: the subject, then the action in chronological order, then the secondary motion (hair, fabric, water, background), then the camera, then the mood. 40 to 90 words.
@@ -672,7 +684,7 @@ HOW TO WRITE EACH SHOT FOR WAN 2.2
 
 OUTPUT FORMAT (exactly this, nothing before, no markdown, no code block)
 Départ : <the Chroma prompt, only if no image is attached>
-Fil conducteur : <one or two sentences in French: the story and the mood of the whole sequence>
+Fil conducteur : <one or two sentences in French: the story and the mood of the whole sequence>. Caméra : <the camera rule, in French>
 
 1 (5 s) : <shot 1 for Wan, in English>
 2 (3 s) : <shot 2>
@@ -696,12 +708,13 @@ WHAT TO CHANGE
 
 WHAT TO KEEP
 - The number of shots, their order, their durations, and the action of each shot: never remove, censor or soften an action, never add a new event.
-- The "Fil conducteur" line, unchanged unless it contradicts the image.
+- The "Fil conducteur" line, unchanged unless it contradicts the image; if it has no camera rule ("Caméra : …"), add one that fits the image (shot size, where the subject stays in the frame, how the camera behaves when the subject moves).
+- Framing: the subject must stay in frame for the whole sequence. Where a shot moves the subject across the scene with a still camera, make the camera accompany it; end every shot with where the subject is in the frame. Never write "does not leave the frame": say what the camera does.
 - The writing rules: English, present tense, precise motion verbs with speed and direction, camera movement, 40 to 90 words per shot, no negations (the model runs without a negative prompt).
 - Nudity: keep it exactly as written, stated neutrally.
 
 OUTPUT FORMAT (exactly this, nothing before, no markdown, no code block; no "Départ" line)
-Fil conducteur : <unchanged or corrected>
+Fil conducteur : <unchanged, corrected, or completed with its "Caméra :" part>
 
 1 (5 s) : <shot 1, adapted>
 2 (3 s) : <shot 2, adapted>
@@ -1215,7 +1228,7 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
 
 def build_decoupage_message(description: str, context=None, has_image: bool = False) -> str:
     """Message de « ✨ Créer avec Ollama… » (⑦). context : dict(seconds=durée totale voulue ou None, plans=nombre de
-    plans voulu ou None, fps)."""
+    plans voulu ou None, fps, thread=fil conducteur actuel, repris et complété)."""
     context = context or {}
     lines = ["Plan a chained image-to-video sequence from this description. Keep everything it says."]
     seconds, plans = context.get("seconds"), context.get("plans")
@@ -1227,6 +1240,10 @@ def build_decoupage_message(description: str, context=None, has_image: bool = Fa
     lines.append("The start image is attached: it is the first frame of shot 1, so write no \"Départ\" line."
                  if has_image else "No start image is attached: write the \"Départ\" line (prompt for Chroma).")
     lines.append(SEVERAL_PEOPLE_WAN)
+    thread = (context.get("thread") or "").strip()
+    if thread:
+        lines += ["", "Current \"Fil conducteur\" written by the user: keep its intent and complete it (camera rule).",
+                  "<current_thread>", thread, "</current_thread>"]
     lines += ["", "<description>", description.strip(), "</description>"]
     return "\n".join(lines)
 

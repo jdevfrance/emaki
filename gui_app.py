@@ -6884,7 +6884,8 @@ class SequenceOllamaDialog(tk.Toplevel):
             length = self.length_var.get()
             count = self.count_var.get()
             context = dict(seconds=int(length.split()[0]) if length[0].isdigit() else None,
-                           plans=int(count) if count.isdigit() else None, fps=self.tab._fps())
+                           plans=int(count) if count.isdigit() else None, fps=self.tab._fps(),
+                           thread=self.tab.seq.thread.strip())   # repris et complété (règle de caméra)
         target = "decoupage" if self.mode == "create" else "adaptation"
         self.job = prompt_ia.Job(ia.model_var.get(), request, image_path=str(self.image) if send_image else None,
                                  keep_loaded=ia.keep_loaded_var.get(),
@@ -6896,6 +6897,9 @@ class SequenceOllamaDialog(tk.Toplevel):
         image_text = ("envoyée" if send_image else "non lue (modèle sans vision)" if self.image and vision is False
                       else "non envoyée : Ollama écrit le prompt Chroma" if self.mode == "create" else "aucune")
         vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer")) if free else ""
+        if self.mode == "create":
+            vram = (" · Fil conducteur actuel : envoyé, à compléter" if context["thread"] else
+                    " · Fil conducteur : écrit par Ollama") + vram
         self.info.configure(text=f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} (réglages de "
                                  f"l'onglet ✍) · Consigne : {warning or (name if used else 'par défaut')} · Image de "
                                  f"départ : {image_text}{vram}.", foreground=WARNING if warning else MUTED)
@@ -7856,8 +7860,9 @@ class SequenceTab(ttk.Frame):
         self.seq.plans = plans
         if len(plans) != len(old) or redo:
             self.seq.output = ""
-        if thread:
+        if thread and thread != self.seq.thread:
             self.seq.thread = thread
+            self.panel.write("Fil conducteur mis à jour : " + thread)
         if content["start"]:   # ligne « Départ : » : prompt de l'image de départ
             self.seq.start_prompt = content["start"]
             if start_mode == "prompt" or not self.seq.start_image or self.seq.start_image_prompt:
