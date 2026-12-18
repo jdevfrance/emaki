@@ -351,7 +351,7 @@ def fit_size(width, height, area, multiple=16):
 # ---------------------------------------------------------------------- génération
 def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda frac, text: None,
         on_plan=lambda index, event, **info: None, cancel=None, only=None, status=lambda **event: None,
-        make_start=None):
+        make_start=None, session=None):
     """Génère les plans à faire, du premier non fait jusqu'au dernier (ou seulement `only`), puis assemble.
 
     base : i2v.Settings de l'onglet ⑤ (modèle, steps, CFG, sampler…) ; image, prompt, frames, seed, taille et
@@ -361,6 +361,7 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
     status : événements détaillés de i2v.generate (étapes, steps), pour le suivi de l'onglet.
     make_start(prompt) → chemin d'une image : mode prompt, crée l'image de départ (Chroma) si elle manque ou si le
     prompt a changé (avant le plan 1 seulement : sinon les plans faits seraient perdus).
+    session : i2v.WanSession passée à generate (modèles gardés entre les plans) ; c'est à l'appelant de la vider.
     Renvoie le chemin de la vidéo assemblée (ou None si un seul plan a été demandé)."""
     is_cancelled = (lambda: cancel is not None and cancel.is_set())
     start = seq.first_todo()
@@ -427,7 +428,9 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
             progress((n + max(0.0, min(1.0, frac))) / total, f"Plan {i + 1}/{len(seq.plans)} : {text}")
 
         try:
-            frames, output = generate(settings, log=log, progress=plan_progress, status=status, cancel=cancel)
+            extra = {"session": session} if session is not None else {}
+            frames, output = generate(settings, log=log, progress=plan_progress, status=status, cancel=cancel,
+                                      **extra)
         except Exception as e:
             if is_cancelled() or type(e).__name__ == "Cancelled":
                 plan.status, plan.error = "todo", ""

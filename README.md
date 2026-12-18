@@ -214,8 +214,13 @@ dossier de la séquence.
 La séquence est enregistrée automatiquement à chaque modification et rouverte au lancement suivant ;
 **📂 Ouvrir…** rouvre une autre séquence (son `sequence.json`), **＋ Nouvelle** en commence une autre.
 
-Limite de cette version : les modèles Wan sont rechargés à chaque plan (comme dans ⑤), ce qui ajoute le temps de
-chargement à chaque plan.
+**Wan gardé en mémoire entre les plans** (case cochée par défaut, carte « Seed et réglages vidéo » et ⚙
+Préférences, page ⑦) : l'encodeur de texte, le VAE et le transformer sont chargés une fois, au premier plan
+généré, puis rangés dans la RAM entre deux plans ; les plans suivants n'ont plus à les relire ni à les reconstruire
+(le journal l'indique : « Modèles Wan gardés en mémoire depuis le plan précédent »). Le GPU reste entièrement libre
+entre deux plans (Ollama peut améliorer le plan suivant). Coût : quelques Go de RAM pendant la génération, rendus à
+la fin, en cas d'erreur ou d'annulation. Décochez si la RAM manque : chaque plan recharge alors tout, comme dans ⑤.
+Pour un seul plan (« ▶ Générer ce plan »), rien n'est gardé.
 
 ## Prompt négatif en deux champs (② et ④)
 

@@ -6941,6 +6941,14 @@ class SequenceTab(ttk.Frame):
         Tooltip(self.seed_entry, lambda: "Seed du plan 1 (vide : tiré au hasard). Incrémenté : +1 à chaque plan. "
                                          "Le seed de chaque plan fait est enregistré dans sequence.json.")
         self.settings_label = self._note(body, "")
+        self.keep_wan_var = tk.BooleanVar(value=True)
+        keep = ttk.Checkbutton(body, variable=self.keep_wan_var, text="Garder Wan en mémoire entre les plans")
+        keep.pack(anchor="w", pady=(8, 0))
+        Tooltip(keep, lambda: "Plus rapide : l'encodeur de texte, le VAE et le transformer sont chargés une fois, au "
+                              "plan 1, puis rangés dans la RAM entre deux plans (le GPU reste libre pour Ollama). "
+                              "Coût : quelques Go de RAM pendant la génération, rendus à la fin. Décochez si la RAM "
+                              "manque (chaque plan recharge alors tout, comme dans ⑤).")
+        self.lockable.append(keep)
         ttk.Button(body, text="Voir les réglages de ⑤", command=lambda: self.app.notebook.select(self.app.i2v_tab)
                    ).pack(anchor="w", pady=(8, 0))
 
@@ -7862,11 +7870,16 @@ class SequenceTab(ttk.Frame):
         self.cancel_event.clear()
         self.generate_btn.configure(state="normal", text="■  Annuler la génération", style="Danger.TButton")
         self.panel.start(base)
-        self.worker = threading.Thread(target=self._run, args=(base, improver, only, maker), daemon=True)
+        session = None
+        if self.keep_wan_var.get() and len(indexes) > 1:   # un seul plan : rien à garder
+            from i2v import WanSession
+
+            session = WanSession()   # modèles Wan gardés d'un plan à l'autre, rendus à la fin (voir _run)
+        self.worker = threading.Thread(target=self._run, args=(base, improver, only, maker, session), daemon=True)
         self.worker.start()
         self._update_buttons()
 
-    def _run(self, base, improver, only, maker=None):
+    def _run(self, base, improver, only, maker=None, session=None):
         face_swap_engine.release()
         try:
             from i2v import generate
@@ -7876,6 +7889,7 @@ class SequenceTab(ttk.Frame):
             sdxl_i2i.release()
             output = sequence.run(
                 self.seq, base, generate, improve=improver, only=only, cancel=self.cancel_event, make_start=maker,
+                session=session,
                 log=lambda msg: self.events.put(("log", msg)),
                 progress=lambda frac, text: self.events.put(("progress", (frac, text))),
                 status=lambda **event: self.events.put(("status", event)),
@@ -7888,6 +7902,11 @@ class SequenceTab(ttk.Frame):
             self.events.put(("log", traceback.format_exc()))
             self.events.put(("error", str(e)))
         finally:
+            if session is not None:   # fin, erreur ou annulation : la RAM et la VRAM des modèles sont rendues
+                try:
+                    session.clear()
+                except Exception:
+                    pass
             free_memory()
 
     def _poll(self):
@@ -7979,11 +7998,13 @@ class SequenceTab(ttk.Frame):
     def get_state(self):
         if self.seq.folder:
             self.save()
-        return dict(folder=self.seq.folder, root=self.root_var.get(), current=self.current)
+        return dict(folder=self.seq.folder, root=self.root_var.get(), current=self.current,
+                    keep_wan=bool(self.keep_wan_var.get()))
 
     def set_state(self, state):
         if state.get("root"):
             self.root_var.set(state["root"])
+        self.keep_wan_var.set(bool(state.get("keep_wan", True)))
         folder = state.get("folder")
         if folder and (Path(folder) / sequence.FILE).is_file():
             try:
@@ -9861,7 +9882,11 @@ class App(CorrectionMixin, tk.Tk):
                  sections=[dict(title="Dossiers", items=[
                      folder("Dossier des séquences (un sous-dossier par séquence)", self.sequence_tab.root_var,
                             tip="Chaque nouvelle séquence y crée son dossier <nom>_<date> : sequence.json, image de "
-                                "départ, clips des plans, dernières images, vidéo assemblée.")])]),
+                                "départ, clips des plans, dernières images, vidéo assemblée.")]),
+                           dict(title="Mémoire", items=[
+                               check("Garder Wan en mémoire entre les plans", self.sequence_tab.keep_wan_var,
+                                     tip="Modèles chargés une fois au plan 1 et rangés dans la RAM entre deux plans "
+                                         "(GPU libre pour Ollama) ; quelques Go de RAM pendant la génération.")])]),
         ]
 
     def open_preferences(self, page=None):

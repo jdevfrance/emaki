@@ -177,6 +177,42 @@ def _remember(kind, key, value, limit):
         entries.pop(next(iter(entries)))
 
 
+class WanSession:
+    """Modèles Wan gardés en mémoire d'une génération à l'autre, pour les séquences (onglet ⑦) : sans elle,
+    chaque plan relit et reconstruit l'encodeur de texte, le VAE et le transformer.
+
+    Entre deux générations, tout est rangé dans la RAM (le GPU est entièrement libre : Ollama ou Chroma peuvent
+    passer entre deux plans) ; les gros poids fp8 restent adossés au fichier. Coût : quelques Gio de RAM
+    (embedding du texte, couches déquantifiées, VAE). Une session ne sert que pour un même checkpoint et un même
+    dossier de base ; clear() rend tout (fin de séquence, erreur, annulation)."""
+
+    def __init__(self):
+        self.key = None
+        self.aio = None
+        self.text = None          # (tokenizer, modèle, embedding)
+        self.vae = None
+        self.transformer = None
+        self.uses = 0             # générations servies (la 1re charge, les suivantes réutilisent)
+
+    def bind(self, key):
+        if self.key != key:
+            self.clear()
+            self.key = key
+
+    def clear(self):
+        if self.transformer is not None:
+            streamer = getattr(self.transformer, "_streamer", None)
+            if streamer is not None:
+                streamer.release()
+        self.key = self.aio = self.text = self.vae = self.transformer = None
+        self.uses = 0
+        wan_aio.free_memory()
+
+    @property
+    def loaded(self):
+        return self.transformer is not None
+
+
 # Étapes du pipeline, dans l'ordre (clé, libellé affiché).
 STAGES = [
     ("text", "Texte"),
@@ -188,8 +224,11 @@ STAGES = [
 ]
 
 
-def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
+def generate(s: Settings, log=print, progress=None, status=None, cancel=None, session=None):
     """Génère la vidéo. Renvoie (liste de frames PIL, chemin du .mp4).
+
+    `session` : WanSession optionnelle (séquences de ⑦) ; les modèles y sont gardés en mémoire pour la
+    génération suivante au lieu d'être libérés. Sans session : tout est libéré à la fin (onglet ⑤).
 
     `cancel` : threading.Event optionnel ; s'il est déclenché, la génération s'arrête au prochain bloc du
     transformer (ou à la prochaine étape) en levant wan_aio.Cancelled.
@@ -232,7 +271,15 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
     log(f"Image {original.size[0]}x{original.size[1]} -> vidéo {image.size[0]}x{image.size[1]}, "
         f"{s.num_frames} frames, seed {seed}")
 
-    aio = wan_aio.AIOCheckpoint(checkpoint)
+    if session is not None:
+        session.bind((str(Path(checkpoint).resolve()), str(Path(base_dir).resolve()), kind))
+        if session.aio is None:
+            session.aio = wan_aio.AIOCheckpoint(checkpoint)
+        aio = session.aio
+        if session.uses:
+            log("Modèles Wan gardés en mémoire depuis le plan précédent : pas de rechargement")
+    else:
+        aio = wan_aio.AIOCheckpoint(checkpoint)
     log(f"Modèle : {Path(checkpoint).name} — {wan_aio.KIND_LABELS[kind]}")
     # Lecture anticipée du transformer, en arrière-plan pendant l'encodage de l'image et le chargement : sans
     # elle, si Windows a sorti le fichier de son cache, le premier step attend que chaque poids soit lu à la
@@ -256,12 +303,20 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
         log("Texte : prompt déjà encodé (cache)")
         prompt_embeds, negative_embeds = (t.to(device) if t is not None else None for t in cached)
     else:
-        log("Encodeur de texte UMT5 (fp8)…")
-        tokenizer, te, embedding = wan_aio.load_text_encoder(aio, base_dir, device)
+        if session is not None and session.text is not None:
+            log("Encodeur de texte UMT5 (fp8, gardé en mémoire)…")
+            tokenizer, te, embedding = session.text
+            te.encoder.to(device)
+        else:
+            log("Encodeur de texte UMT5 (fp8)…")
+            tokenizer, te, embedding = wan_aio.load_text_encoder(aio, base_dir, device)
         prompt_embeds = wan_aio.encode_prompt(tokenizer, te, embedding, s.prompt, device)
         negative_embeds = None
         if cfg:
             negative_embeds = wan_aio.encode_prompt(tokenizer, te, embedding, s.negative_prompt, device)
+        if session is not None:   # rangé dans la RAM pour le plan suivant
+            te.encoder.to("cpu")
+            session.text = (tokenizer, te, embedding)
         del tokenizer, te, embedding
         wan_aio.free_memory()
         _remember("prompts", prompt_key, (prompt_embeds.cpu(), negative_embeds.cpu() if cfg else None), limit=8)
@@ -270,7 +325,13 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
 
     stage("image", "active")
     progress(0.08, "Encodage de l'image")
-    vae = wan_aio.load_vae(aio, base_dir, torch.float32 if s.vae_fp32 else torch.bfloat16)
+    vae_dtype = torch.float32 if s.vae_fp32 else torch.bfloat16
+    if session is not None and session.vae is not None and next(session.vae.parameters()).dtype == vae_dtype:
+        vae = session.vae
+    else:
+        vae = wan_aio.load_vae(aio, base_dir, vae_dtype)
+        if session is not None:
+            session.vae = vae
     image_file = Path(s.image).resolve()
     condition_key = (str(checkpoint), kind, str(image_file), image_file.stat().st_mtime, image_file.stat().st_size,
                      image.size, s.num_frames, s.vae_fp32)
@@ -300,10 +361,18 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
 
     stage("load", "active")
     progress(0.12, "Chargement du transformer")
-    log("Chargement du transformer 14B (fp8, lu directement dans le fichier)…")
     num_tokens = latent_shape[2] * (latent_shape[3] // 2) * (latent_shape[4] // 2)
-    transformer = wan_aio.load_transformer(aio, base_dir, device, kind,
-                                           vram_reserve_gib=wan_aio.activation_reserve_gib(num_tokens))
+    reserve = wan_aio.activation_reserve_gib(num_tokens)
+    if session is not None and session.transformer is not None:
+        log("Transformer 14B gardé en mémoire : remis sur le GPU…")
+        transformer = session.transformer
+        transformer.to(device)
+        wan_aio.attach_streamer(transformer, device, reserve)
+    else:
+        log("Chargement du transformer 14B (fp8, lu directement dans le fichier)…")
+        transformer = wan_aio.load_transformer(aio, base_dir, device, kind, vram_reserve_gib=reserve)
+        if session is not None:
+            session.transformer = transformer
     streamer = transformer._streamer
     log("Opérations fusionnées : " + ("compilées (Triton)" if transformer._fast_ops_compiled
                                       else "non compilées (Triton indisponible)"))
@@ -379,7 +448,11 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
         warm_stop.set()
         for h in hooks:
             h.remove()
-        streamer.close()
+        if session is not None:   # gardé pour le plan suivant, mais plus rien sur le GPU (place au décodage)
+            streamer.release()
+            transformer.to("cpu")
+        else:
+            streamer.close()
     if streamer.misses:
         log(f"Préchargement : {streamer.misses} blocs chargés sans anticipation (ordre des blocs imprévu)")
     del transformer, model_inputs, blocks, streamer
@@ -392,6 +465,9 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None):
     tiled = wan_aio.configure_vae_tiling(vae, image.size[0], image.size[1])
     log(f"Décodage VAE{' (par tuiles, VRAM insuffisante pour le décodage direct)' if tiled else ''}…")
     frames = wan_aio.decode_latents(vae, latents, device)
+    if session is not None:
+        vae.to("cpu")
+        session.uses += 1
     del vae
     wan_aio.free_memory()
     stage("decode", "done")

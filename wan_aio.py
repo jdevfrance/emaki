@@ -524,6 +524,18 @@ class BlockStreamer:
         for mod, name, tensor, _, _ in self.layout[i]:
             self._attach(mod, name, tensor, tensor)
 
+    def release(self):
+        """Comme close(), et rend aussi la VRAM des blocs résidents (poids d'origine remis, adossés au fichier ou à
+        la RAM) : le modèle peut rester en mémoire sans rien occuper sur le GPU, puis recevoir un nouveau
+        BlockStreamer à la génération suivante (séquences de ⑦, voir i2v.WanSession)."""
+        self.close()
+        for i, layout in enumerate(self.layout):
+            if self.resident[i]:
+                for mod, name, tensor, _, _ in layout:
+                    self._attach(mod, name, tensor, tensor)
+        self.resident = [False] * len(self.blocks)
+        self.resident_count = self.resident_bytes = 0
+
     def close(self):
         """À appeler quand le modèle n'est plus utilisé (libère le thread et les tampons)."""
         for fut in self.pending.values():
@@ -830,14 +842,20 @@ def load_transformer(aio, base_dir, device, kind, vram_reserve_gib=4.0):
     import wan_fast
 
     model._fast_ops_compiled = wan_fast.install(model)
-    # Poids des blocs : résidents dans la VRAM libre (moins la réserve de calcul), sinon préchargés en parallèle.
+    attach_streamer(model, device, vram_reserve_gib)
+    return model
+
+
+def attach_streamer(model, device, vram_reserve_gib=4.0):
+    """Poids des blocs : résidents dans la VRAM libre (moins la réserve de calcul), sinon préchargés en
+    parallèle. Appelé au chargement, et à chaque réutilisation d'un transformer gardé en mémoire."""
     blocks = list(model.blocks) + list(getattr(model, "vace_blocks", []))
     budget = torch.cuda.mem_get_info()[0] - vram_reserve_gib * 2**30
     # Ordre d'exécution (diffusers) : les blocs VACE calculent d'abord les indices de contrôle, puis les blocs
     # principaux.
     main = len(model.blocks)
     model._streamer = BlockStreamer(blocks, device, budget, order=list(range(main, len(blocks))) + list(range(main)))
-    return model
+    return model._streamer
 
 
 # ---------------------------------------------------------------------------
