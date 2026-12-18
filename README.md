@@ -140,7 +140,21 @@ L'onglet **⑦ Séquence** enchaîne plusieurs clips Wan 2.2 (image → vidéo) 
 l'image de départ, chaque plan suivant part de **la dernière image du plan précédent**, puis les clips sont
 assemblés en `sequence.mp4`.
 
-- **✨ Créer avec Ollama…** (carte « Séquence ») : décrivez la séquence en quelques phrases (ce qui se passe, dans
+- **✨ Créer avec Ollama…** (carte « Séquence ») — la fenêtre se lit de gauche à droite :
+  1. **Ce qui se passe**, dans l'ordre (Ctrl+Entrée : proposer), avec la durée totale et le nombre de plans
+     (« Auto » sinon), et la case « Partir de l'image de départ actuelle ».
+  2. **Règle de caméra** (facultative ; reprise du « Caméra : … » du fil conducteur). Ollama la vérifie : si Wan
+     ne peut pas la suivre telle quelle, la version corrigée s'affiche dessous en orange, avec **Garder ma
+     version** pour la refuser.
+  3. **Proposition** : le prompt de départ (Chroma), le fil conducteur, puis un plan par ligne, avec sa durée
+     (2 à 5 s, modifiable) et **↻** pour qu'Ollama réécrive ce plan seul, en raccord avec ses voisins. **Texte
+     brut** bascule sur le format « 1 (5 s) : … » (copier, modifier librement). **Affiner** + **Retoucher** :
+     une retouche en quelques mots (« plan 2 plus lent », « un plan de plus au début »), le reste est gardé.
+     Chaque demande crée une version : **← →** pour revenir à une version d'avant.
+  La réflexion du modèle s'affiche en direct, puis se replie quand la proposition arrive (▸ pour la relire).
+  **Remplacer les plans** charge la proposition dans l'onglet ; **Remplacer et créer l'image** enchaîne avec
+  l'image de départ par Chroma (réglages de ②).
+  En détail : décrivez la séquence en quelques phrases (ce qui se passe, dans
   l'ordre), choisissez si besoin la durée totale et le nombre de plans (sinon « Auto »). Ollama (modèle de l'onglet
   ✍) propose le prompt de l'image de départ pour Chroma (ligne « Départ »), le fil conducteur et les plans avec
   leur durée, au format texte des plans. La proposition est modifiable ; « Remplacer les plans » la charge dans

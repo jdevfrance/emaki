@@ -6706,17 +6706,19 @@ class S2VTab(CorrectionMixin, ttk.Frame):
 
 class SequenceOllamaDialog(tk.Toplevel):
     """⑦ Séquence, avec le modèle d'Ollama de l'onglet ✍ :
-    - mode « create » (« ✨ Créer avec Ollama… ») : une description libre devient une séquence complète (prompt
-      Chroma de l'image de départ si aucune image n'est envoyée, fil conducteur, plans et durées) ; decoupage.json ;
-    - mode « adapt » (« 🔁 Adapter les plans à l'image de départ… ») : les plans actuels sont relus d'après la vraie
-      image de départ, sans changer leur nombre, leur durée ni leur action ; adaptation.json.
-    La proposition s'affiche au format texte des plans (« 1 (5 s) : … »), modifiable ; « Remplacer les plans » la
-    charge dans l'onglet (comme « 📄 Charger un texte… »). Sans Ollama : message, rien ne plante."""
+    - mode « create » (« ✨ Créer avec Ollama… ») : 1 · ce qui se passe, 2 · règle de caméra (facultative, vérifiée et
+      corrigée pour Wan, « garder ma version » possible), 3 · proposition par plans (durée modifiable, ↻ réécrit un
+      seul plan) ou en texte brut, « Affiner » par une instruction, versions parcourues avec ← → ; decoupage.json ;
+    - mode « adapt » (« 🔁 Adapter les plans à l'image de départ… ») : les plans actuels relus d'après la vraie image
+      de départ ; adaptation.json.
+    « Remplacer les plans » charge la proposition dans l'onglet ; « Remplacer et créer l'image » enchaîne avec
+    l'image de départ par Chroma. Réflexion du modèle repliable. Sans Ollama : message, rien ne plante."""
 
     TITLES = {"create": "Créer la séquence avec Ollama", "adapt": "Adapter les plans à l'image de départ"}
     FILES = {"create": "decoupage.json", "adapt": "adaptation.json"}
     LENGTHS = ["Auto", "10 s", "15 s", "20 s", "25 s", "30 s", "45 s", "60 s"]
     COUNTS = ["Auto"] + [str(n) for n in range(2, 11)]
+    DURATIONS = ["2 s", "3 s", "4 s", "5 s"]
 
     def __init__(self, tab, mode="create"):
         super().__init__(tab)
@@ -6726,17 +6728,23 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.worker = None   # vu par App.gpu_busy() : pas de génération pendant la demande
         self.job = None
         self.answer = ""
+        self.pending = None   # demande en cours : ("propose" | "refine" | "rewrite", numéro du plan)
+        self.versions, self.index = [], -1   # propositions successives (← →)
+        self.view = "rows"
+        self.rows = []
+        self.sent_camera = ""   # règle de caméra envoyée avec la dernière demande
         self.image = tab.seq.start_image
         self.title(self.TITLES[self.mode])
         self.configure(bg=CARD)
         self.transient(tab.winfo_toplevel())
-        self.minsize(820, 540)
+        self.minsize(900, 600)
         self._thumb = None
         self._build()
-        center_window(self, 1150, 740)
+        center_window(self, 1240, 820)
         self.protocol("WM_DELETE_WINDOW", lambda: self._close(force=True))
         self.bind("<Escape>", lambda e: self._close(force=True))
         self._poll_job = self.after(100, self._poll)
+        self._refresh_buttons()
         if self.mode == "adapt":
             self.start()
 
@@ -6757,9 +6765,10 @@ class SequenceOllamaDialog(tk.Toplevel):
                 self._thumb = None
         icon = "✨" if self.mode == "create" else "🔁"
         ttk.Label(head, text=f"{icon}  " + self.TITLES[self.mode], style="CardTitle.TLabel").pack(anchor="w")
-        self.info = ttk.Label(head, text="", style="Muted.TLabel", justify="left", wraplength=920)
+        self.info = ttk.Label(head, text="", style="Muted.TLabel", justify="left", wraplength=980)
         self.info.pack(anchor="w", pady=(4, 10))
 
+        # bas de la fenêtre (rangé depuis le bas) : boutons, état, réflexion
         buttons = ttk.Frame(body, style="Inner.TFrame")
         buttons.pack(side="bottom", fill="x", pady=(12, 0))
         self.start_btn = ttk.Button(buttons, text="✨  Proposer" if self.mode == "create" else "↻  Recommencer",
@@ -6768,105 +6777,434 @@ class SequenceOllamaDialog(tk.Toplevel):
         think = ttk.Checkbutton(buttons, variable=self.app.prompt_ia.think_var, command=self._show_think_box,
                                 text="Réflexion (thinking) : plus lent, meilleur")
         think.pack(side="left", padx=(14, 0))
-        Tooltip(think, lambda: "Le modèle raisonne avant d'écrire la séquence (affiché en direct en bas) : plus lent, "
-                               "souvent mieux découpé. Même réglage que la case de l'onglet ✍ Prompt IA. Changé "
-                               "pendant une demande : appliqué à la suivante.")
-        self.apply_btn = ttk.Button(buttons, text="Remplacer les plans", style="Accent.TButton",
-                                    command=self._apply, state="disabled")
-        self.apply_btn.pack(side="right")
+        Tooltip(think, lambda: "Le modèle raisonne avant d'écrire (affiché en bas, repliable) : plus lent, souvent "
+                               "mieux découpé. Même réglage que la case de l'onglet ✍ Prompt IA.")
+        self.apply_image_btn = ttk.Button(buttons, text="Remplacer et créer l'image", style="Accent.TButton",
+                                          command=lambda: self._apply(create_image=True))
+        Tooltip(self.apply_image_btn, lambda: "Charge les plans dans l'onglet, puis Chroma crée tout de suite l'image "
+                                              "de départ d'après la ligne « Départ » (réglages de ②).")
+        self.apply_btn = ttk.Button(buttons, text="Remplacer les plans", command=self._apply)
         self.cancel_btn = ttk.Button(buttons, text="Fermer", command=self._close)
+        self.apply_btn.pack(side="right")   # « Remplacer et créer l'image » : ajouté à droite s'il y a un Départ
         self.cancel_btn.pack(side="right", padx=(0, 8))
-        self.status = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1080)
+        self.status = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1160)
         self.status.pack(side="bottom", anchor="w", pady=(8, 0))
-        self.notes = ttk.Label(body, text="", style="Inner.TLabel", justify="left", wraplength=1080)
-        self.notes.pack(side="bottom", anchor="w", pady=(10, 0))
-        # réflexion du modèle, en direct (case Réflexion cochée) ; n'entre pas dans la séquence
-        self.think_box = ttk.Frame(body, style="Inner.TFrame")
-        head = ttk.Frame(self.think_box, style="Inner.TFrame")
-        head.pack(fill="x", pady=(10, 4))
-        self.think_title = ttk.Label(head, text="Réflexion du modèle (en direct, n'entre pas dans la séquence)",
-                                     style="Muted.TLabel")
-        self.think_title.pack(side="left")
-        self.think_toggle = ttk.Button(head, text="Agrandir", command=self._toggle_think_size)
-        self.think_toggle.pack(side="right")
-        self.thinking = tk.Text(self.think_box, height=7, wrap="word", relief="flat", bg=SOFT_BG, fg=MUTED,
-                                font=("Segoe UI", 9), padx=10, pady=6, highlightthickness=1,
-                                highlightbackground=BORDER)
-        scroll = ttk.Scrollbar(self.think_box, orient="vertical", command=self.thinking.yview)
-        self.thinking.configure(yscrollcommand=scroll.set, state="disabled")
-        scroll.pack(side="right", fill="y")
-        self.thinking.pack(fill="both", expand=True)
-        self.think_chars = 0
-        self._show_think_box()
+        self._build_think(body)
 
         cols = ttk.Frame(body, style="Inner.TFrame")
         cols.pack(fill="both", expand=True)
-        cols.columnconfigure(0, weight=1, uniform="col")
-        cols.columnconfigure(1, weight=1, uniform="col")
-        cols.rowconfigure(1, weight=1)
-        left_title = ("Votre description (ce qui se passe, dans l'ordre ; Ctrl+Entrée : proposer)"
-                      if self.mode == "create" else "Plans actuels (modifiables ; Ctrl+Entrée : recommencer)")
-        ttk.Label(cols, text=left_title, style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
-        ttk.Label(cols, text="Proposition (modifiable avant de remplacer)", style="Muted.TLabel").grid(
-            row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+        cols.columnconfigure(0, weight=2, uniform="col")
+        cols.columnconfigure(1, weight=3, uniform="col")
+        cols.rowconfigure(0, weight=1)
         left = ttk.Frame(cols, style="Inner.TFrame")
-        left.grid(row=1, column=0, sticky="nsew")
-        self.source = text_area(left, 12)
-        self.source.pack(fill="both", expand=True)
-        self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
+        left.grid(row=0, column=0, sticky="nsew")
+        right = ttk.Frame(cols, style="Inner.TFrame")
+        right.grid(row=0, column=1, sticky="nsew", padx=(16, 0))
         if self.mode == "create":
-            self.source.insert("1.0", getattr(self.tab, "last_description", ""))
-            opts = ttk.Frame(left, style="Inner.TFrame")   # en bas : la description rétrécit, pas les options
-            opts.pack(side="bottom", fill="x", pady=(8, 0), before=self.source)
-            ttk.Label(opts, text="Durée totale", style="Muted.TLabel").pack(side="left")
-            self.length_var = tk.StringVar(value="Auto")
-            ttk.Combobox(opts, textvariable=self.length_var, values=self.LENGTHS, state="readonly",
-                         width=7).pack(side="left", padx=(6, 14))
-            ttk.Label(opts, text="Plans", style="Muted.TLabel").pack(side="left")
-            self.count_var = tk.StringVar(value="Auto")
-            ttk.Combobox(opts, textvariable=self.count_var, values=self.COUNTS, state="readonly",
-                         width=6).pack(side="left", padx=(6, 0))
-            self.use_image_var = tk.BooleanVar(value=bool(self.image))
-            use = ttk.Checkbutton(left, variable=self.use_image_var,
-                                  text="Partir de l'image de départ actuelle (sinon Ollama écrit son prompt Chroma)")
-            use.pack(side="bottom", anchor="w", pady=(8, 0), before=opts)
-            if not self.image:
-                use.configure(state="disabled")
-            Tooltip(use, lambda: "Cochée : l'image de départ est envoyée à Ollama, qui écrit le plan 1 à partir "
-                                 "d'elle. Décochée (ou pas d'image) : Ollama écrit aussi une ligne « Départ : », le "
-                                 "prompt de l'image de départ ; Chroma la créera (réglages de ②).")
+            self._build_create_left(left)
         else:
+            ttk.Label(left, text="Plans actuels (modifiables ; Ctrl+Entrée : recommencer)",
+                      style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+            self.source = text_area(left, 14)
+            self.source.pack(fill="both", expand=True)
             self.source.insert("1.0", sequence.plans_to_text(self.tab.seq))
+            self.source.edit_reset()
+            self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
+        self._build_proposal(right)
+
+    def _section(self, parent, text):
+        label = ttk.Label(parent, text=text, style="Muted.TLabel")
+        label.pack(anchor="w", pady=(0, 4))
+        return label
+
+    def _build_create_left(self, left):
+        # 2 · règle de caméra et options en bas : la description rétrécit, pas eux
+        camera_box = ttk.Frame(left, style="Inner.TFrame")
+        camera_box.pack(side="bottom", fill="x", pady=(14, 0))
+        self._section(camera_box, "2 · Règle de caméra (facultative : cadrage, mouvement de la caméra)")
+        self.camera = text_area(camera_box, 2)
+        self.camera.pack(fill="x")
+        story, camera = sequence.split_camera(self.tab.seq.thread)
+        self.thread_story = story
+        self.camera.insert("1.0", camera)
+        self.camera.edit_reset()
+        Tooltip(self.camera, lambda: "Exemples : « plan moyen, la caméra suit le personnage de dos » ; « caméra fixe, "
+                                     "plan large ». Ollama la garde dans son intention mais la corrige si Wan ne peut "
+                                     "pas la suivre telle quelle (correction expliquée dessous). Vide : Ollama en "
+                                     "choisit une. Reprise du fil conducteur (« Caméra : … »).")
+        self.camera_note = ttk.Label(camera_box, text="", style="Muted.TLabel", justify="left", wraplength=440)
+        self.camera_note.pack(anchor="w", fill="x", pady=(6, 0))
+        camera_box.bind("<Configure>", lambda e: self.camera_note.configure(wraplength=max(e.width - 10, 200)), add="+")
+        self.keep_btn = ttk.Button(camera_box, text="Garder ma version", command=self._keep_camera)
+        Tooltip(self.keep_btn, lambda: "Remet votre règle telle que vous l'avez écrite dans la proposition (fil "
+                                       "conducteur), sans la correction d'Ollama.")
+
+        opts_box = ttk.Frame(left, style="Inner.TFrame")
+        opts_box.pack(side="bottom", fill="x", pady=(8, 0))
+        opts = ttk.Frame(opts_box, style="Inner.TFrame")
+        opts.pack(fill="x")
+        ttk.Label(opts, text="Durée totale", style="Muted.TLabel").pack(side="left")
+        self.length_var = tk.StringVar(value="Auto")
+        ttk.Combobox(opts, textvariable=self.length_var, values=self.LENGTHS, state="readonly",
+                     width=7).pack(side="left", padx=(6, 14))
+        ttk.Label(opts, text="Plans", style="Muted.TLabel").pack(side="left")
+        self.count_var = tk.StringVar(value="Auto")
+        ttk.Combobox(opts, textvariable=self.count_var, values=self.COUNTS, state="readonly",
+                     width=6).pack(side="left", padx=(6, 0))
+        self.use_image_var = tk.BooleanVar(value=bool(self.image))
+        use = ttk.Checkbutton(opts_box, variable=self.use_image_var,
+                              text="Partir de l'image de départ actuelle")
+        use.pack(anchor="w", pady=(8, 0))
+        if not self.image:
+            use.configure(state="disabled")
+        Tooltip(use, lambda: "Cochée : l'image de départ est envoyée à Ollama, qui écrit le plan 1 à partir d'elle. "
+                             "Décochée (ou pas d'image) : Ollama écrit aussi une ligne « Départ : », le prompt de "
+                             "l'image de départ ; Chroma la créera (réglages de ②).")
+
+        self._section(left, "1 · Ce qui se passe, dans l'ordre (Ctrl+Entrée : proposer)")
+        self.source = text_area(left, 8)
+        self.source.pack(fill="both", expand=True)
+        self.source.insert("1.0", getattr(self.tab, "last_description", ""))
         self.source.edit_reset()
-        self.result = text_area(cols, 12)
-        self.result.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
-        self.result.bind("<KeyRelease>", lambda e: self._check_result(), add="+")
+        self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
         self.source.focus_set()
 
+    def _build_proposal(self, right):
+        head = ttk.Frame(right, style="Inner.TFrame")
+        head.pack(fill="x", pady=(0, 4))
+        self.prop_title = ttk.Label(head, text="3 · Proposition", style="Muted.TLabel")
+        self.prop_title.pack(side="left")
+        self.next_btn = ttk.Button(head, text="→", width=3, command=lambda: self._go(1))
+        self.next_btn.pack(side="right")
+        self.version_label = ttk.Label(head, text="", style="Muted.TLabel")
+        self.version_label.pack(side="right", padx=6)
+        self.prev_btn = ttk.Button(head, text="←", width=3, command=lambda: self._go(-1))
+        self.prev_btn.pack(side="right")
+        Tooltip(self.prev_btn, lambda: "Version précédente de la proposition (chaque demande en crée une)")
+        Tooltip(self.next_btn, lambda: "Version suivante de la proposition")
+        self.view_btn = ttk.Button(head, text="Texte brut", command=self._toggle_view)
+        self.view_btn.pack(side="right", padx=(0, 12))
+        Tooltip(self.view_btn, lambda: "Bascule entre la vue par plans et le texte « 1 (5 s) : … » (à copier, ou à "
+                                       "modifier librement)")
+
+        # retouche par instruction, notes : en bas de la colonne
+        refine = ttk.Frame(right, style="Inner.TFrame")
+        refine.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Label(refine, text="Affiner :", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        self.refine_var = tk.StringVar()
+        self.refine_entry = ttk.Entry(refine, textvariable=self.refine_var)
+        self.refine_entry.pack(side="left", fill="x", expand=True)
+        self.refine_entry.bind("<Return>", lambda e: self.refine())
+        self.refine_btn = ttk.Button(refine, text="Retoucher", command=self.refine)
+        self.refine_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self.refine_entry, lambda: "Une retouche, en quelques mots : « plan 2 plus lent », « ajoute un regard "
+                                           "vers la caméra à la fin », « un plan de plus au début ». Le reste est gardé ; "
+                                           "la proposition d'avant reste accessible avec ←.")
+        self.notes = ttk.Label(right, text="", style="Inner.TLabel", justify="left", wraplength=700)
+        self.notes.pack(side="bottom", anchor="w", fill="x", pady=(8, 0))
+
+        self.prop_box = ttk.Frame(right, style="Inner.TFrame")
+        self.prop_box.pack(fill="both", expand=True)
+        # vue par plans : liste qui défile
+        self.rows_frame = ttk.Frame(self.prop_box, style="Inner.TFrame")
+        self.canvas = tk.Canvas(self.rows_frame, highlightthickness=1, highlightbackground=BORDER, bg=CARD)
+        scroll = ttk.Scrollbar(self.rows_frame, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = ttk.Frame(self.canvas, style="Inner.TFrame", padding=(10, 8))
+        self._inner_id = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._inner_id, width=e.width))
+        self.app._scroll_canvases.append(self.canvas)
+        self.empty = ttk.Label(self.inner, text="La proposition d'Ollama s'affichera ici, plan par plan.",
+                               style="Muted.TLabel")
+        self.empty.pack(anchor="w")
+        # vue texte brut
+        self.result = text_area(self.prop_box, 14)
+        self.result.bind("<KeyRelease>", lambda e: self._summary(), add="+")
+        self.rows_frame.pack(fill="both", expand=True)
+
+    def _build_think(self, body):
+        """Réflexion du modèle, repliable (▾ / ▸) ; n'entre pas dans la séquence."""
+        self.think_box = ttk.Frame(body, style="Inner.TFrame")
+        head = ttk.Frame(self.think_box, style="Inner.TFrame")
+        head.pack(fill="x", pady=(10, 4))
+        self.think_title = ttk.Button(head, text="▾  Réflexion du modèle", command=self._toggle_think)
+        self.think_title.pack(side="left")
+        self.think_toggle = ttk.Button(head, text="Agrandir", command=self._toggle_think_size)
+        self.think_toggle.pack(side="right")
+        self.think_body = ttk.Frame(self.think_box, style="Inner.TFrame")
+        self.think_body.pack(fill="both", expand=True)
+        self.thinking = tk.Text(self.think_body, height=6, wrap="word", relief="flat", bg=SOFT_BG, fg=MUTED,
+                                font=("Segoe UI", 9), padx=10, pady=6, highlightthickness=1,
+                                highlightbackground=BORDER)
+        scroll = ttk.Scrollbar(self.think_body, orient="vertical", command=self.thinking.yview)
+        self.thinking.configure(yscrollcommand=scroll.set, state="disabled")
+        scroll.pack(side="right", fill="y")
+        self.thinking.pack(fill="both", expand=True)
+        self.think_open = True
+        self.think_chars = 0
+        self._show_think_box()
+
+    # ------------------------------------------------------------------ réflexion
     def _show_think_box(self):
-        """Zone de réflexion : visible si la case est cochée, ou s'il y a déjà une réflexion à relire."""
         if self.app.prompt_ia.think_var.get() or self.thinking.get("1.0", "end").strip():
-            if not self.think_box.winfo_ismapped():
-                self.think_box.pack(side="bottom", fill="x", before=self.notes)
+            if not self.think_box.winfo_manager():
+                self.think_box.pack(side="bottom", fill="x", before=self.status)
         else:
             self.think_box.pack_forget()
 
-    def _toggle_think_size(self):
-        big = int(self.thinking.cget("height")) <= 7
-        self.thinking.configure(height=18 if big else 7)
-        self.think_toggle.configure(text="Réduire" if big else "Agrandir")
+    def _think_label(self):
+        words = len(self.thinking.get("1.0", "end").split())
+        count = f" ({words} mots)" if words and not (self.worker and self.worker.is_alive()) else ""
+        return ("▾  " if self.think_open else "▸  ") + "Réflexion du modèle" + count
 
+    def _toggle_think(self):
+        self.think_open = not self.think_open
+        if self.think_open:
+            self.think_body.pack(fill="both", expand=True)
+        else:
+            self.think_body.pack_forget()
+        self.think_title.configure(text=self._think_label())
+
+    def _toggle_think_size(self):
+        big = int(self.thinking.cget("height")) <= 6
+        self.thinking.configure(height=16 if big else 6)
+        self.think_toggle.configure(text="Réduire" if big else "Agrandir")
+        if big and not self.think_open:
+            self._toggle_think()
+
+    # ------------------------------------------------------------------ proposition
+    def _current(self):
+        return self.versions[self.index] if 0 <= self.index < len(self.versions) else None
+
+    def _fps(self):
+        return self.tab._fps()
+
+    def _seconds_label(self, frames):
+        return f"{max(1, round((frames or 81) / self._fps()))} s"
+
+    def _store_view(self):
+        """Modifications faites dans la vue (lignes ou texte brut) → version affichée."""
+        version = self._current()
+        if version is None:
+            return
+        if self.view == "text":
+            content = sequence.read_plans_text(self.result.get("1.0", "end"), self._fps())
+            version["start"], version["thread"] = content["start"], content["thread"]
+            version["plans"] = [(p, n or 81) for p, n in content["plans"] if p]
+            return
+        if getattr(self, "row_start", None) is not None:
+            version["start"] = " ".join(self.row_start.get("1.0", "end").split())
+        if getattr(self, "row_thread", None) is not None:
+            version["thread"] = " ".join(self.row_thread.get("1.0", "end").split())
+        plans = []
+        for row, (_, frames) in zip(self.rows, version["plans"]):
+            plans.append((" ".join(row["text"].get("1.0", "end").split()), row.get("frames", frames)))
+        version["plans"] = plans
+
+    def _show_version(self, index):
+        self.index = index
+        version = self._current()
+        for child in self.inner.winfo_children():
+            child.destroy()
+        self.rows, self.row_start, self.row_thread = [], None, None
+        if version is None:
+            self.empty = ttk.Label(self.inner, text="La proposition d'Ollama s'affichera ici, plan par plan.",
+                                   style="Muted.TLabel")
+            self.empty.pack(anchor="w")
+        else:
+            if version["start"]:
+                ttk.Label(self.inner, text="Départ (image de départ créée par Chroma)", style="Muted.TLabel").pack(
+                    anchor="w")
+                self.row_start = text_area(self.inner, 3)
+                self.row_start.insert("1.0", version["start"])
+                self.row_start.pack(fill="x", pady=(2, 10))
+                self.row_start.bind("<KeyRelease>", lambda e: self._summary(), add="+")
+            ttk.Label(self.inner, text="Fil conducteur (avec la règle « Caméra : »)", style="Muted.TLabel").pack(
+                anchor="w")
+            self.row_thread = text_area(self.inner, 2)
+            self.row_thread.insert("1.0", version["thread"])
+            self.row_thread.pack(fill="x", pady=(2, 10))
+            for k, (prompt, frames) in enumerate(version["plans"]):
+                self._add_row(k, prompt, frames)
+            self.canvas.yview_moveto(0)
+            text = sequence.proposal_text(version["start"], version["thread"], version["plans"], self._fps())
+            self.result.delete("1.0", "end")
+            self.result.insert("1.0", text)
+            self.result.edit_reset()
+            self.notes.configure(text="\n".join("• " + n for n in version["notes"]),
+                                 foreground=WARNING if any(n.startswith("⚠") for n in version["notes"]) else TEXT)
+        self._show_camera_note()
+        self._summary()
+        self._refresh_buttons()
+
+    def _add_row(self, k, prompt, frames):
+        row = ttk.Frame(self.inner, style="Inner.TFrame")
+        row.pack(fill="x", pady=(0, 8))
+        side = ttk.Frame(row, style="Inner.TFrame")
+        side.pack(side="left", anchor="n", padx=(0, 8))
+        ttk.Label(side, text=str(k + 1), style="CardTitle.TLabel").pack(anchor="w")
+        var = tk.StringVar(value=self._seconds_label(frames))
+        values = list(self.DURATIONS)
+        if var.get() not in values:
+            values.append(var.get())
+        combo = ttk.Combobox(side, textvariable=var, values=values, state="readonly", width=5)
+        combo.pack(anchor="w", pady=(4, 0))
+        redo = ttk.Button(row, text="↻", width=3, command=lambda k=k: self.rewrite(k))
+        redo.pack(side="right", anchor="n", padx=(8, 0))
+        Tooltip(redo, lambda k=k: f"Ollama réécrit seulement le plan {k + 1} (même action, même durée), en raccord "
+                                  "avec le plan d'avant et celui d'après ; les autres plans ne bougent pas.")
+        text = text_area(row, 3)
+        text.insert("1.0", prompt)
+        text.pack(side="left", fill="x", expand=True)
+        text.bind("<KeyRelease>", lambda e: self._summary(), add="+")
+        entry = dict(frame=row, combo=combo, var=var, text=text, btn=redo, frames=frames)
+        combo.bind("<<ComboboxSelected>>", lambda e, entry=entry: self._on_duration(entry))
+        self.rows.append(entry)
+
+    def _on_duration(self, entry):
+        seconds = float(entry["var"].get().split()[0])
+        entry["frames"] = sequence.frames_for(seconds, "s", self._fps())
+        self._store_view()
+        self._summary()
+
+    def _toggle_view(self):
+        if self._current() is None:
+            return
+        self._store_view()
+        if self.view == "rows":
+            self.view = "text"
+            self._show_version(self.index)   # texte à jour
+            self.rows_frame.pack_forget()
+            self.result.pack(fill="both", expand=True)
+            self.view_btn.configure(text="Vue par plans")
+        else:
+            self.view = "rows"
+            self.result.pack_forget()
+            self.rows_frame.pack(fill="both", expand=True)
+            self._show_version(self.index)
+            self.view_btn.configure(text="Texte brut")
+
+    def _go(self, step):
+        target = self.index + step
+        if not 0 <= target < len(self.versions) or (self.worker and self.worker.is_alive()):
+            return
+        self._store_view()
+        self._show_version(target)
+
+    def _summary(self):
+        """Titre de la proposition : nombre de plans, durée ; état des boutons."""
+        version = self._current()
+        if version is None:
+            self.prop_title.configure(text="3 · Proposition")
+            self.version_label.configure(text="")
+            return
+        if self.view == "text":
+            content = sequence.read_plans_text(self.result.get("1.0", "end"), self._fps())
+            plans = [(p, n or 81) for p, n in content["plans"] if p]
+            has_start = bool(content["start"])
+        else:
+            plans = [(r["text"].get("1.0", "end").strip(), r["frames"]) for r in self.rows]
+            has_start = self.row_start is not None and bool(self.row_start.get("1.0", "end").strip())
+        frames = sum(n for _, n in plans) - max(len(plans) - 1, 0)
+        title = (f"3 · Proposition · {len(plans)} plan{'s' if len(plans) > 1 else ''} · "
+                 f"{frames / self._fps():.0f} s" if plans else "3 · Proposition · aucun plan lisible")
+        self.prop_title.configure(text=title)
+        self.version_label.configure(text=f"version {self.index + 1}/{len(self.versions)}")
+        self._has_plans, self._has_start = bool(plans), has_start
+        self._refresh_buttons()
+
+    def _refresh_buttons(self):
+        busy = bool(self.worker and self.worker.is_alive())
+        version = self._current()
+        ready = version is not None and getattr(self, "_has_plans", False) and not busy
+        self.apply_btn.configure(state="normal" if ready else "disabled")
+        show_image = (self.mode == "create" and version is not None and getattr(self, "_has_start", False))
+        if show_image and not self.apply_image_btn.winfo_manager():
+            self.apply_btn.pack_configure(padx=(0, 8))
+            self.apply_image_btn.pack(side="right", before=self.apply_btn)
+        elif not show_image and self.apply_image_btn.winfo_manager():
+            self.apply_image_btn.pack_forget()
+            self.apply_btn.pack_configure(padx=0)
+        self.apply_image_btn.configure(state="normal" if ready else "disabled")
+        self.start_btn.configure(state="disabled" if busy else "normal")
+        self.refine_btn.configure(state="normal" if version is not None and not busy else "disabled")
+        self.prev_btn.configure(state="normal" if self.index > 0 and not busy else "disabled")
+        self.next_btn.configure(state="normal" if self.index < len(self.versions) - 1 and not busy else "disabled")
+        self.view_btn.configure(state="normal" if version is not None else "disabled")
+        for row in self.rows:
+            row["btn"].configure(state="disabled" if busy else "normal")
+
+    # ------------------------------------------------------------------ règle de caméra
+    def _show_camera_note(self):
+        if self.mode != "create":
+            return
+        version = self._current()
+        self.keep_btn.pack_forget()
+        if version is None:
+            self.camera_note.configure(text="")
+            return
+        proposed = sequence.split_camera(version["thread"])[1]
+        mine = version.get("camera_sent", "")   # règle écrite par l'utilisateur pour cette proposition
+        same = " ".join(proposed.lower().split()).rstrip(".") == " ".join(mine.lower().split()).rstrip(".")
+        if version.get("camera_kept"):
+            self.camera_note.configure(text="Votre règle est gardée telle que vous l'avez écrite.", foreground=MUTED)
+        elif not proposed:
+            self.camera_note.configure(text="Pas de règle de caméra dans la proposition.", foreground=WARNING)
+        elif not mine:
+            self.camera_note.configure(text=f"Règle proposée par Ollama : « {proposed} »", foreground=MUTED)
+        elif same:
+            self.camera_note.configure(text="Votre règle convient à Wan : gardée telle quelle.", foreground=MUTED)
+        else:
+            self.camera_note.configure(text=f"⚠ Corrigée pour Wan : « {proposed} »", foreground=WARNING)
+            self.keep_btn.pack(anchor="w", pady=(6, 0))
+
+    def _keep_camera(self):
+        version = self._current()
+        if version is None:
+            return
+        self._store_view()
+        story = sequence.split_camera(version["thread"])[0]
+        version["thread"] = sequence.join_camera(story, version.get("camera_sent", self.sent_camera))
+        version["camera_kept"] = True
+        self._show_version(self.index)
+
+    # ------------------------------------------------------------------ demandes à Ollama
     def _status(self, text, warning=False):
         self.status.configure(text=text, foreground=WARNING if warning else MUTED)
 
-    # ------------------------------------------------------------------ demande
     def start(self):
-        if self.worker and self.worker.is_alive():
-            return
+        """✨ Proposer (create) ou ↻ Recommencer (adapt)."""
         request = self.source.get("1.0", "end").strip()
         if not request:
-            self._status("Écrivez d'abord la description de la séquence (à gauche)." if self.mode == "create"
+            self._status("Écrivez d'abord ce qui se passe dans la séquence (à gauche)." if self.mode == "create"
                          else "Aucun plan à adapter.", warning=True)
+            return
+        self._ask("propose", request)
+
+    def refine(self):
+        version = self._current()
+        instruction = self.refine_var.get().strip()
+        if version is None:
+            return
+        if not instruction:
+            self._status("Écrivez la retouche voulue dans le champ « Affiner » (ex. : « plan 2 plus lent »).",
+                         warning=True)
+            self.refine_entry.focus_set()
+            return
+        self._store_view()
+        self._ask("refine", instruction)
+
+    def rewrite(self, k):
+        if self._current() is None:
+            return
+        self._store_view()
+        self._ask("rewrite", None, plan=k)
+
+    def _ask(self, kind, text, plan=None):
+        if self.worker and self.worker.is_alive():
             return
         if self.app.is_busy():
             return
@@ -6876,41 +7214,58 @@ class SequenceOllamaDialog(tk.Toplevel):
         data = ia._data()
         think = bool(ia.think_var.get())
         vision = getattr(ia, "ollama_vision", None)
-        send_image = self.image and vision is not False and (
-            self.mode == "adapt" or bool(self.use_image_var.get()))
-        context = None
+        use_image = self.mode == "adapt" or bool(getattr(self, "use_image_var", None) and self.use_image_var.get())
+        send_image = bool(self.image) and vision is not False and use_image
+        description = self.source.get("1.0", "end").strip() if self.mode == "create" else ""
+        context, request = None, text
         if self.mode == "create":
-            self.tab.last_description = request
-            length = self.length_var.get()
-            count = self.count_var.get()
+            self.tab.last_description = description
+            length, count = self.length_var.get(), self.count_var.get()
+            self.sent_camera = " ".join(self.camera.get("1.0", "end").split())
+            story = self.thread_story if kind == "propose" else ""
             context = dict(seconds=int(length.split()[0]) if length[0].isdigit() else None,
-                           plans=int(count) if count.isdigit() else None, fps=self.tab._fps(),
-                           thread=self.tab.seq.thread.strip())   # repris et complété (règle de caméra)
-        target = "decoupage" if self.mode == "create" else "adaptation"
-        self.job = prompt_ia.Job(ia.model_var.get(), request, image_path=str(self.image) if send_image else None,
+                           plans=int(count) if count.isdigit() else None, fps=self._fps(), thread=story,
+                           camera=self.sent_camera if kind == "propose" else "")
+        if kind in ("refine", "rewrite"):
+            version = self._current()
+            context = dict(context or {}, fps=self._fps(), thread="", camera="",
+                           current=sequence.proposal_text("" if send_image else version["start"], version["thread"],
+                                                          version["plans"], self._fps()))
+            if kind == "refine":
+                context["refine"] = text
+            else:
+                context["rewrite"] = plan + 1
+            request = description
+        target = "decoupage" if (self.mode == "create" or kind != "propose") else "adaptation"
+        if target == "adaptation":
+            request = text
+        self.job = prompt_ia.Job(ia.model_var.get(), request or "-", image_path=str(self.image) if send_image else None,
                                  keep_loaded=ia.keep_loaded_var.get(),
                                  data=data if f"{target}_system" in data else None, think=think, correct=True,
                                  target=target, free_others=free, sequence=context)
-        name = self.FILES[self.mode]
+        name = self.FILES["create" if target == "decoupage" else "adapt"]
         warning = next((w for w in data.get("warnings", []) if w.startswith(name)), "")
         used = name in data.get("used", [])
         image_text = ("envoyée" if send_image else "non lue (modèle sans vision)" if self.image and vision is False
                       else "non envoyée : Ollama écrit le prompt Chroma" if self.mode == "create" else "aucune")
+        extra = ""
+        if self.mode == "create" and kind == "propose":
+            extra = (" · Fil conducteur actuel : envoyé, à compléter" if story else "") + \
+                    (" · Règle de caméra : envoyée, vérifiée pour Wan" if self.sent_camera else
+                     " · Règle de caméra : choisie par Ollama")
         vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer")) if free else ""
-        if self.mode == "create":
-            vram = (" · Fil conducteur actuel : envoyé, à compléter" if context["thread"] else
-                    " · Fil conducteur : écrit par Ollama") + vram
         self.info.configure(text=f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} (réglages de "
                                  f"l'onglet ✍) · Consigne : {warning or (name if used else 'par défaut')} · Image de "
-                                 f"départ : {image_text}{vram}.", foreground=WARNING if warning else MUTED)
+                                 f"départ : {image_text}{extra}{vram}.", foreground=WARNING if warning else MUTED)
+        self.pending = (kind, plan)
         job, events = self.job, self.events
 
         def run():
             try:
-                text = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
-                               log=lambda msg: events.put(("log", msg)),
-                               on_thinking=lambda chunk: events.put(("think", chunk)))
-                events.put(("done", text))
+                answer = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
+                                 log=lambda msg: events.put(("log", msg)),
+                                 on_thinking=lambda chunk: events.put(("think", chunk)))
+                events.put(("done", answer))
             except prompt_ia.Cancelled:
                 events.put(("cancelled", None))
             except prompt_ia.PromptIAError as e:
@@ -6923,16 +7278,20 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.thinking.configure(state="normal")
         self.thinking.delete("1.0", "end")
         self.thinking.configure(state="disabled")
-        self.think_title.configure(text="Réflexion du modèle (en direct, n'entre pas dans la séquence)")
         self._show_think_box()
-        self.result.delete("1.0", "end")
-        self.notes.configure(text="")
-        self.apply_btn.configure(state="disabled")
-        self.start_btn.configure(state="disabled")
+        if think and not self.think_open:   # réflexion en direct : dépliée pendant la demande
+            self._toggle_think()
         self.cancel_btn.configure(text="■  Arrêter")
-        self._status("Ollama réfléchit…" if think else "Ollama écrit la séquence…")
+        what = {"propose": "Ollama écrit la séquence…" if self.mode == "create" else "Ollama adapte les plans…",
+                "refine": "Ollama retouche la proposition…",
+                "rewrite": f"Ollama réécrit le plan {(plan or 0) + 1}…"}[kind]
+        self._status(what)
+        if kind == "rewrite" and plan is not None and plan < len(self.rows):
+            self.rows[plan]["text"].configure(bg=blend(SOFT_BG, ACCENT, 0.18))
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
+        self.think_title.configure(text=self._think_label())
+        self._refresh_buttons()
 
     def _poll(self):
         try:
@@ -6940,8 +7299,7 @@ class SequenceOllamaDialog(tk.Toplevel):
                 kind, payload = self.events.get_nowait()
                 if kind == "chunk":
                     self.answer += payload
-                    self.result.insert("end", payload)
-                    self.result.see("end")
+                    self._status(f"Réponse en cours… ({len(self.answer.split())} mots)")
                 elif kind == "think":
                     self.thinking.configure(state="normal")
                     self.thinking.insert("end", payload)
@@ -6953,17 +7311,23 @@ class SequenceOllamaDialog(tk.Toplevel):
                 elif kind == "log":
                     self._status(payload)
                 else:
-                    self.start_btn.configure(state="normal")
+                    self.worker = None
                     self.cancel_btn.configure(text="Fermer")
                     if getattr(self.job, "ollama_started", False):
                         self.app.prompt_ia.check_ollama()
                     if kind == "done":
                         self._finish(payload)
-                    elif kind == "cancelled":
-                        self._status("Arrêté.", warning=True)
+                        if self.think_open and self.think_chars:   # repliée : place aux plans (▸ pour relire)
+                            self._toggle_think()
                     else:
-                        self._status("Échec — voir le message.", warning=True)
-                        messagebox.showerror(self.TITLES[self.mode], payload, parent=self)
+                        self._show_version(self.index)   # couleur de la ligne en cours de réécriture
+                        if kind == "cancelled":
+                            self._status("Arrêté.", warning=True)
+                        else:
+                            self._status("Échec — voir le message.", warning=True)
+                            messagebox.showerror(self.TITLES[self.mode], payload, parent=self)
+                    self.think_title.configure(text=self._think_label())
+                    self._refresh_buttons()
         except queue.Empty:
             pass
         try:
@@ -6972,45 +7336,62 @@ class SequenceOllamaDialog(tk.Toplevel):
             pass
 
     def _finish(self, text):
-        if self.think_chars:
-            words = len(self.thinking.get("1.0", "end").split())
-            self.think_title.configure(text=f"Réflexion du modèle ({words} mots ; n'entre pas dans la séquence)")
+        kind, plan = self.pending or ("propose", None)
         plans_text, notes = sequence.split_ollama_answer(text or self.answer)
-        self.result.delete("1.0", "end")
-        self.result.insert("1.0", plans_text)
-        self.result.edit_reset()
-        warned = any(n.startswith("⚠") for n in notes)
-        self.notes.configure(text="\n".join("• " + n for n in notes), foreground=WARNING if warned else TEXT)
-        self._check_result()
-        if any(n.replace(" ", "").lower().startswith("⚠caméra") for n in notes):   # règle de caméra corrigée
-            self._status(self.status.cget("text") + "  Règle de caméra corrigée pour Wan : voir les notes.",
-                         warning=True)
-
-    def _check_result(self):
-        """Compte les plans de la proposition ; « Remplacer » seulement s'il y en a."""
-        content = sequence.read_plans_text(self.result.get("1.0", "end"), self.tab._fps())
-        plans = [p for p in content["plans"] if p[0]]
-        if not plans:
-            self.apply_btn.configure(state="disabled")
-            if not (self.worker and self.worker.is_alive()) and self.result.get("1.0", "end").strip():
-                self._status("Aucun plan lisible dans la proposition (format attendu : « 1 (5 s) : … »).",
-                             warning=True)
+        content = sequence.read_plans_text(plans_text, self._fps())
+        parsed = [(p, n) for p, n in content["plans"] if p]
+        if kind == "rewrite":
+            version = dict(self._current())
+            plans = list(version["plans"])
+            if not parsed or plan is None or plan >= len(plans):
+                self._show_version(self.index)
+                self._status("Ollama n'a pas renvoyé de plan lisible : rien n'a changé.", warning=True)
+                return
+            new = parsed[plan] if len(parsed) == len(plans) else parsed[0]
+            plans[plan] = (new[0], plans[plan][1])   # même durée
+            version.update(plans=plans, notes=notes, kind="rewrite")
+            self.versions = self.versions[:self.index + 1] + [version]
+            self._show_version(len(self.versions) - 1)
+            self._status(f"Plan {plan + 1} réécrit. ← : version d'avant.")
             return
-        total = sum(n or 81 for _, n in plans) - (len(plans) - 1)
-        seconds = total / max(self.tab._fps(), 1)
-        start = " · prompt de l'image de départ inclus" if content["start"] else ""
-        self._status(f"{len(plans)} plan(s), environ {seconds:.0f} s{start}. Modifiable à droite ; « Remplacer les "
-                     "plans » les charge dans l'onglet.")
-        self.apply_btn.configure(state="normal")
+        if not parsed:
+            self._show_version(self.index)
+            self.notes.configure(text="\n".join("• " + n for n in notes))
+            self._status("Aucun plan lisible dans la réponse d'Ollama : réessayez (ou Réflexion décochée).",
+                         warning=True)
+            return
+        previous = self._current()
+        start = content["start"] or (previous["start"] if kind == "refine" and previous else "")   # Départ gardé
+        version = dict(start=start, thread=content["thread"] or (previous or {}).get("thread", ""),
+                       plans=[(p, n or 81) for p, n in parsed], notes=notes, kind=kind,
+                       camera_sent=self.sent_camera if kind == "propose" else (previous or {}).get("camera_sent", ""))
+        self.versions = self.versions[:self.index + 1] + [version]
+        if kind == "refine":
+            self.refine_var.set("")
+        self._show_version(len(self.versions) - 1)
+        done = {"propose": "Proposition prête", "refine": "Proposition retouchée"}[kind]
+        tip = " Modifiable ici ; ↻ réécrit un plan ; « Affiner » + « Retoucher » ; ← → : versions." if self.mode == "create" \
+            else " Modifiable ici."
+        self._status(done + "." + tip)
 
-    def _apply(self):
-        text = self.result.get("1.0", "end")
-        mode = "prompt" if self.mode == "create" and not (self.image and self.use_image_var.get()) else None
-        if self.tab.apply_plans_text(text, source="la proposition d'Ollama", title=self.TITLES[self.mode],
-                                     parent=self, start_mode=mode):
-            if self.app.prompt_ia.keep_loaded_var.get():   # déchargé avant que Wan ou Chroma reprenne
-                threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
-            self._close()
+    # ------------------------------------------------------------------ fin
+    def _apply(self, create_image=False):
+        version = self._current()
+        if version is None:
+            return
+        self._store_view()
+        text = sequence.proposal_text(version["start"], version["thread"], version["plans"], self._fps()) \
+            if self.view == "rows" else self.result.get("1.0", "end")
+        mode = "prompt" if self.mode == "create" and version["start"] else None
+        if not self.tab.apply_plans_text(text, source="la proposition d'Ollama", title=self.TITLES[self.mode],
+                                         parent=self, start_mode=mode):
+            return
+        if self.app.prompt_ia.keep_loaded_var.get() and self.job is not None:   # déchargé avant Wan ou Chroma
+            threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
+        tab = self.tab
+        self._close()
+        if create_image:
+            tab.after(150, tab.create_start_image)
 
     def _close(self, force=False):
         if self.worker and self.worker.is_alive() and self.job:
@@ -7023,6 +7404,8 @@ class SequenceOllamaDialog(tk.Toplevel):
             self.after_cancel(self._poll_job)
         except (tk.TclError, ValueError):
             pass
+        if self.canvas in self.app._scroll_canvases:
+            self.app._scroll_canvases.remove(self.canvas)
         if getattr(self.app, "sequence_dialog", None) is self:
             self.app.sequence_dialog = None
         self.destroy()

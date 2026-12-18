@@ -690,6 +690,10 @@ HOW TO WRITE EACH SHOT FOR WAN 2.2
 - No tag lists, no weights, no filler words (masterpiece, 8k). The model runs without a negative prompt: write what happens, never what should not happen.
 - Nudity: keep it exactly as described, stated plainly and factually with neutral words; never sexualise it, never remove it.
 
+CHANGING AN EXISTING SEQUENCE
+- If the message gives the current sequence and a change to make (<change>), apply ONLY that change and keep everything else as it is, word for word where possible (same number of shots and same durations unless the change asks otherwise). Keep the chaining and the camera rule consistent around the changed part. Output the WHOLE sequence in the format below.
+- If the message asks to rewrite one shot (<rewrite_shot>), write a new version of that shot only: the same action and duration, better written for Wan, starting exactly where the previous shot ends and ending so that the next shot can continue, following the camera rule. Output only that shot's line ("3 (4 s) : …"), then the NOTES block.
+
 OUTPUT FORMAT (exactly this, nothing before, no markdown, no code block)
 Départ : <the Chroma prompt, only if no image is attached>
 Fil conducteur : <one or two sentences in French: the story and the mood of the whole sequence>. Caméra : <the camera rule, in French>
@@ -1243,8 +1247,32 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
 
 def build_decoupage_message(description: str, context=None, has_image: bool = False) -> str:
     """Message de « ✨ Créer avec Ollama… » (⑦). context : dict(seconds=durée totale voulue ou None, plans=nombre de
-    plans voulu ou None, fps, thread=fil conducteur actuel, repris et complété)."""
+    plans voulu ou None, fps, thread=fil conducteur actuel (repris et complété), camera=règle de caméra écrite par
+    l'utilisateur (vérifiée, corrigée si besoin), current=séquence proposée (format texte) avec refine=retouche à
+    faire, ou rewrite=numéro du plan à réécrire seul)."""
     context = context or {}
+    current = (context.get("current") or "").strip()
+    if current and context.get("rewrite"):
+        k = int(context["rewrite"])
+        lines = [f"Rewrite ONLY shot {k} of this sequence. Keep its action and its duration; it starts exactly where "
+                 f"shot {k - 1} ends" if k > 1 else f"Rewrite ONLY shot {k} of this sequence. Keep its action and its "
+                 "duration; it starts from the start image"]
+        lines[0] += " and must end so that the next shot can continue. Output only its line, then the NOTES block."
+        lines.append("The start image is attached." if has_image else "No start image is attached.")
+        lines += ["", "<current_sequence>", current, "</current_sequence>", "", f"<rewrite_shot>{k}</rewrite_shot>"]
+        if description.strip():
+            lines += ["", "<description>", description.strip(), "</description>"]
+        return "\n".join(lines)
+    if current and (context.get("refine") or "").strip():
+        lines = ["Change this sequence as asked in <change>, keep everything else, and output the whole sequence "
+                 "in the output format.",
+                 "The start image is attached: write no \"Départ\" line." if has_image else
+                 "No start image is attached: keep the \"Départ\" line (change it only if the change asks for it).",
+                 SEVERAL_PEOPLE_WAN, "", "<current_sequence>", current, "</current_sequence>", "",
+                 "<change>", context["refine"].strip(), "</change>"]
+        if description.strip():
+            lines += ["", "Original description, for reference:", "<description>", description.strip(), "</description>"]
+        return "\n".join(lines)
     lines = ["Plan a chained image-to-video sequence from this description. Keep everything it says."]
     seconds, plans = context.get("seconds"), context.get("plans")
     lines.append(f"Total length wanted: about {int(seconds)} seconds." if seconds else
@@ -1260,6 +1288,12 @@ def build_decoupage_message(description: str, context=None, has_image: bool = Fa
         lines += ["", "Current \"Fil conducteur\" written by the user: keep its intent and complete it; check its camera "
                       "rule and correct it if Wan cannot follow it as written (explain in the notes).",
                   "<current_thread>", thread, "</current_thread>"]
+    camera = (context.get("camera") or "").strip()
+    if camera:
+        lines += ["", "Camera rule written by the user: keep its intent, correct it only if Wan cannot follow it as "
+                      "written (explain each correction in the notes with \"⚠ Caméra :\"), and write it after "
+                      "\"Caméra :\" in the \"Fil conducteur\" line.",
+                  "<camera_rule>", camera, "</camera_rule>"]
     lines += ["", "<description>", description.strip(), "</description>"]
     return "\n".join(lines)
 

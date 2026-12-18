@@ -428,6 +428,42 @@ def read_plans_text(text: str, fps: int = 16) -> dict:
                 plans=list(zip(joined, durations)))
 
 
+_CAMERA = re.compile(r"(?:^|[\s.;,])cam[ée]ra\s*:\s*", re.IGNORECASE)
+
+
+def split_camera(thread: str) -> tuple[str, str]:
+    """Fil conducteur → (histoire et ambiance, règle de caméra « Caméra : … »)."""
+    text = (thread or "").strip()
+    matches = list(_CAMERA.finditer(text))
+    if not matches:
+        return text, ""
+    m = matches[-1]
+    return text[:m.start()].strip().rstrip(";,").strip(), text[m.end():].strip()
+
+
+def join_camera(story: str, camera: str) -> str:
+    """Histoire + règle de caméra → fil conducteur « … Caméra : … »."""
+    story, camera = (story or "").strip(), (camera or "").strip()
+    if not camera:
+        return story
+    if story and story[-1] not in ".!?…":
+        story += "."
+    return f"{story} Caméra : {camera}".strip()
+
+
+def proposal_text(start: str, thread: str, plans, fps: int = 16) -> str:
+    """Proposition (prompt de départ, fil conducteur, [(prompt, images)]) → texte des plans « 1 (5,1 s) : … »."""
+    lines = []
+    if (start or "").strip():
+        lines.append(f"{START_LABEL} : {start.strip()}")
+    if (thread or "").strip():
+        lines.append(f"{THREAD_LABEL} : {thread.strip()}")
+    lines.append("")
+    for i, (prompt, frames) in enumerate(plans):
+        lines.append(f"{i + 1} ({seconds_text(frames or 81, fps)}) : {(prompt or '').strip()}")
+    return "\n".join(lines) + "\n"
+
+
 _NOTES = re.compile(r"^\s*\**\s*(notes?|remarques?)\s*\**\s*:\s*\**\s*(.*)$", re.IGNORECASE)
 
 
