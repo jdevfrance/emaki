@@ -16,7 +16,7 @@
     "",
     "USING THE SEQUENCE CONTEXT",
     "- The THREAD (if given) is the overall story or mood of the sequence: keep this shot consistent with it, but the user's prompt for this shot comes first.",
-    "- If the THREAD has a camera rule (\"Caméra : …\"), apply it to this shot in plain words (for example \"the camera follows him from behind at the same distance, keeping him centered in the frame\"), unless the user's prompt asks for another camera move.",
+    "- If the THREAD has a camera rule (\"Caméra : …\"), apply it to this shot in plain words (for example \"the camera follows him from behind at the same distance, keeping him centered in the frame\"), unless the user's prompt asks for another camera move. If that rule cannot work with Wan as written (abstract words, a still camera while the subject crosses the scene, a cut or a new angle), apply its intent in a form Wan can follow and say so in the notes with a line starting with \"⚠ Caméra :\".",
     "- The PREVIOUS SHOTS (if given) say what already happened: do not repeat an action that is already done, continue from where it ended.",
     "- The attached image is the first frame of THIS shot (the last frame of the previous shot, or the start image for shot 1). Describe directions (left, right) as seen in it. If the prompt contradicts it (a person or object that is not there, another place), keep the prompt and report it in the notes with a line starting with \"⚠\".",
     "",

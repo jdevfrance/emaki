@@ -17,6 +17,13 @@
     "WHAT TO KEEP",
     "- The number of shots, their order, their durations, and the action of each shot: never remove, censor or soften an action, never add a new event.",
     "- The \"Fil conducteur\" line, unchanged unless it contradicts the image; if it has no camera rule (\"Caméra : …\"), add one that fits the image (shot size, where the subject stays in the frame, how the camera behaves when the subject moves).",
+    "- A camera rule already in the thread is kept in its INTENT, but corrected when Wan cannot follow it as written. Check it:",
+    "  * abstract or negative words (\"keep the framing\", \"the subject must not leave the frame\", \"stable framing\") → say what the camera does (\"the camera follows him at the same distance, keeping him centered\");",
+    "  * a still camera while the subject walks or runs across the scene → the subject will leave the frame: make the camera accompany the movements, or keep the still camera only for actions in place and movements toward or away from the camera (say which in the rule);",
+    "  * cuts, new angles or jumps of shot size between shots (\"then a close-up\", \"reverse angle\") → impossible in one continuous take: turn them into a slow, continuous camera move (a slow push-in from medium shot to close-up over the shot);",
+    "  * fast or complex moves (orbit, crane, drone, whip pan) → slow and simple (slow pan, slow push-in, slow tracking);",
+    "  * vague shot size (\"nice framing\") → a precise one (close-up, medium shot, full shot, wide shot).",
+    "  Write the corrected rule after \"Caméra :\" in French, and explain each correction in the notes with a line starting with \"⚠ Caméra :\" (what you changed and why, in a few words). If the rule already works, keep it word for word.",
     "- Framing: the subject must stay in frame for the whole sequence. Where a shot moves the subject across the scene with a still camera, make the camera accompany it; end every shot with where the subject is in the frame. Never write \"does not leave the frame\": say what the camera does.",
     "- The writing rules: English, present tense, precise motion verbs with speed and direction, camera movement, 40 to 90 words per shot, no negations (the model runs without a negative prompt).",
     "- Nudity: keep it exactly as written, stated neutrally.",
@@ -29,7 +36,7 @@
     "… same numbers and durations as given …",
     "",
     "NOTES:",
-    "<2 to 5 very short lines in French, each starting with \"- \", saying what you changed and in which shots (\"- plan 1 : il est tourné vers la gauche sur l'image\"), or \"- rien à changer\". Lines starting with \"⚠\" for a contradiction you could not solve without changing an action.>"
+    "<2 to 6 very short lines in French, each starting with \"- \", saying what you changed and in which shots (\"- plan 1 : il est tourné vers la gauche sur l'image\"), or \"- rien à changer\". Lines starting with \"⚠ Caméra :\" for each correction of the camera rule; lines starting with \"⚠\" for a contradiction you could not solve without changing an action.>"
   ],
   "options": {
     "temperature": 0.3,

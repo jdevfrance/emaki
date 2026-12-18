@@ -150,7 +150,12 @@ assemblés en `sequence.mp4`.
   confortablement) ; il n'entre pas dans la séquence. Le **fil conducteur** est mis à jour : celui déjà écrit est
   envoyé à Ollama, qui le reprend et le complète ; il se termine par une règle de caméra (« Caméra : plan moyen ;
   elle suit l'homme de dos, il reste au centre de l'image. ») qu'Ollama applique dans chaque plan, avec la position
-  du personnage à la fin du plan : c'est ce qui le garde dans le cadre d'un plan à l'autre. « ✨ Améliorer avec
+  du personnage à la fin du plan : c'est ce qui le garde dans le cadre d'un plan à l'autre. Vous pouvez écrire
+  votre propre règle (dans le fil conducteur ou la description) : Ollama en garde l'intention mais la corrige si
+  Wan ne peut pas la suivre telle quelle (« garder le cadrage » → la caméra suit le personnage ; caméra fixe
+  pendant qu'il traverse la scène ; coupe ou nouvel angle → mouvement lent et continu ; mouvement rapide ou
+  complexe → lent et simple ; taille de plan vague → précise), et explique chaque correction dans les notes
+  (lignes « ⚠ Caméra : », en orange). Une règle déjà correcte est gardée mot pour mot. « ✨ Améliorer avec
   Ollama » d'un plan et « 🔁 Adapter les plans » suivent aussi cette règle. Consigne : `decoupage.json` (si vous
   avez copié d'anciennes consignes dans `emaki.data\prompt_ia`, supprimez `decoupage.json`, `adaptation.json` et
   `sequence.json` de ce dossier pour profiter des nouvelles).

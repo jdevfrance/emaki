@@ -6979,8 +6979,12 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.result.delete("1.0", "end")
         self.result.insert("1.0", plans_text)
         self.result.edit_reset()
-        self.notes.configure(text="\n".join("• " + n for n in notes))
+        warned = any(n.startswith("⚠") for n in notes)
+        self.notes.configure(text="\n".join("• " + n for n in notes), foreground=WARNING if warned else TEXT)
         self._check_result()
+        if any(n.replace(" ", "").lower().startswith("⚠caméra") for n in notes):   # règle de caméra corrigée
+            self._status(self.status.cget("text") + "  Règle de caméra corrigée pour Wan : voir les notes.",
+                         warning=True)
 
     def _check_result(self):
         """Compte les plans de la proposition ; « Remplacer » seulement s'il y en a."""
