@@ -8,9 +8,15 @@ Une séquence vit dans son propre dossier, sous sequences/ (réglable dans les P
         plans.txt          les prompts en texte simple (« 1 : … ») : Bloc-notes, rechargeable
         depart.png         image de départ du plan 1 (copie : la séquence ne dépend plus du fichier d'origine)
         plan_01.mp4        clip de chaque plan
-        plan_01_fin.png    dernière image du plan (PNG, sans perte) : image de départ du plan suivant
+        plan_01_fin.png    dernière image du plan (PNG, sans perte)
+        plan_01_raccord.png  cette image aux couleurs recalées sur depart.png : image de départ du plan suivant
         …
         sequence.mp4       tous les plans bout à bout
+
+Dérive des couleurs : chaque plan part d'une image déjà passée par le VAE de Wan ; sur plusieurs plans, saturation,
+contraste et teinte dérivent. Avec color_fix > 0, la dernière image de chaque plan est recalée sur les couleurs de
+l'image de départ (moyenne et écart type de chaque canal Lab, méthode de Reinhard, écarts bornés) avant de servir
+de départ au plan suivant ; à décocher si la lumière doit changer au cours de la séquence.
 
 Raccord net : le plan suivant commence sur la dernière image du précédent ; à l'assemblage, la 1re image des plans
 2 et suivants (identique à la dernière du plan d'avant) est retirée, pour ne pas marquer d'arrêt.
@@ -63,6 +69,7 @@ class Plan:
     used_prompt: str = ""          # prompt réellement envoyé à Wan (après amélioration automatique)
     seed: int | None = None        # seed utilisé
     error: str = ""
+    link_frame: str = ""           # dernière image aux couleurs recalées (départ du plan suivant), vide sinon
 
     @property
     def done(self) -> bool:
@@ -85,6 +92,7 @@ class Sequence:
     start_prompt: str = ""         # prompt Chroma de l'image de départ (mode « prompt »)
     start_format: str = ""         # format de cette image (libellé des formats de ②) ; vide : celui de ②
     start_image_prompt: str = ""   # prompt qui a produit depart.png (vide : image choisie)
+    color_fix: float = 1.0         # recalage des couleurs aux raccords : 0 aucun, 0.5 léger, 1 complet
     output: str = ""               # vidéo assemblée
 
     # ------------------------------------------------------------------ fichiers
@@ -122,12 +130,41 @@ class Sequence:
         return self.path / START
 
     def start_for(self, index: int) -> Path | None:
-        """Image de départ du plan `index` : depart.png pour le 1er, sinon la dernière image du plan précédent."""
+        """Image de départ du plan `index` : depart.png pour le 1er, sinon la dernière image du plan précédent
+        (sa version aux couleurs recalées s'il y en a une)."""
         if index == 0:
             return self.start_image
         previous = self.plans[index - 1]
+        if not previous.done:
+            return None
+        link = self.file(previous.link_frame)
+        if link is not None and link.is_file():
+            return link
         path = self.file(previous.last_frame)
-        return path if previous.done and path is not None and path.is_file() else None
+        return path if path is not None and path.is_file() else None
+
+    def plan_link_frame(self, index: int) -> Path:
+        return self.path / f"plan_{index + 1:02d}_raccord.png"
+
+    def refresh_link(self, index: int) -> dict | None:
+        """Recalcule l'image de raccord du plan `index` (fait) avec le réglage actuel color_fix : recalée sur
+        depart.png, ou aucune (le plan suivant part alors de la dernière image brute). Renvoie les écarts corrigés,
+        ou None."""
+        plan = self.plans[index]
+        last = self.file(plan.last_frame)
+        if not plan.done or last is None or not last.is_file():
+            return None
+        if self.color_fix <= 0 or not self.start_image:
+            plan.link_frame = ""
+            return None
+        from PIL import Image
+
+        with Image.open(last) as image, Image.open(self.start_image) as reference:
+            fixed, info = match_colors(image, reference, self.color_fix)
+        target = self.plan_link_frame(index)
+        fixed.save(target)
+        plan.link_frame = target.name
+        return info
 
     def plan_video(self, index: int) -> Path:
         return self.path / f"plan_{index + 1:02d}.mp4"
@@ -204,6 +241,12 @@ class Sequence:
         for plan in seq.plans:   # un plan marqué fait dont les fichiers ont disparu est à refaire
             if plan.done and not ((seq.path / plan.video).is_file() and (seq.path / plan.last_frame).is_file()):
                 plan.status = "todo"
+            if plan.link_frame and not (seq.path / plan.link_frame).is_file():
+                plan.link_frame = ""
+        try:
+            seq.color_fix = min(1.0, max(0.0, float(seq.color_fix)))
+        except (TypeError, ValueError):
+            seq.color_fix = 1.0
         first = seq.first_todo()
         if first is not None:
             seq.invalidate_from(first)
@@ -220,6 +263,75 @@ class Sequence:
         if not isinstance(data, dict):
             raise ValueError(f"{FILE} : objet JSON attendu")
         return cls.from_dict(data, folder)
+
+
+# ---------------------------------------------------------------------- couleurs aux raccords
+FIX_LIMITS = dict(scale=(0.75, 1.33), shift=(12.0, 8.0, 8.0))   # écarts corrigés au plus (L, a, b)
+_RGB_XYZ = ((0.4124564, 0.3575761, 0.1804375), (0.2126729, 0.7151522, 0.0721750), (0.0193339, 0.1191920, 0.9503041))
+_WHITE = (0.95047, 1.0, 1.08883)   # D65
+
+
+def rgb_to_lab(rgb):
+    """sRGB (tableau numpy float, 0 à 1) → Lab (L 0 à 100). En numpy seul : ni OpenCV ni scikit-image."""
+    import numpy as np
+
+    linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    xyz = linear @ np.array(_RGB_XYZ, dtype=np.float32).T / np.array(_WHITE, dtype=np.float32)
+    f = np.where(xyz > (6 / 29) ** 3, np.cbrt(xyz), xyz / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], axis=-1)
+
+
+def lab_to_rgb(lab):
+    """Lab → sRGB (0 à 1, non borné)."""
+    import numpy as np
+
+    fy = (lab[..., 0] + 16) / 116
+    f = np.stack([fy + lab[..., 1] / 500, fy, fy - lab[..., 2] / 200], axis=-1)
+    xyz = np.where(f > 6 / 29, f ** 3, 3 * (6 / 29) ** 2 * (f - 4 / 29)) * np.array(_WHITE, dtype=np.float32)
+    linear = np.clip(xyz @ np.linalg.inv(np.array(_RGB_XYZ, dtype=np.float32)).T, 0.0, None)
+    return np.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear ** (1 / 2.4) - 0.055)
+
+
+def match_colors(image, reference, strength=1.0):
+    """Recale les couleurs de `image` sur `reference` (PIL), méthode de Reinhard dans l'espace Lab : pour chaque
+    canal, la moyenne et l'écart type sont ramenés vers ceux de la référence. Écarts bornés (FIX_LIMITS) pour ne pas
+    effacer un vrai changement de scène ; `strength` (0 à 1) dose la correction. Renvoie (image PIL, écarts)."""
+    import numpy as np
+
+    src = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
+    ref = reference.convert("RGB")
+    if ref.size[0] * ref.size[1] > 1024 * 1024:   # statistiques : une version réduite suffit
+        ref = ref.copy()
+        ref.thumbnail((1024, 1024))
+    ref = np.asarray(ref, dtype=np.float32) / 255.0
+    lab = rgb_to_lab(src)
+    ref_lab = rgb_to_lab(ref)
+    strength = max(0.0, min(1.0, float(strength)))
+    lo, hi = FIX_LIMITS["scale"]
+    info = {}
+    for c, name in enumerate(("L", "a", "b")):
+        channel = lab[..., c]
+        mean, std = float(channel.mean()), float(channel.std())
+        ref_mean, ref_std = float(ref_lab[..., c].mean()), float(ref_lab[..., c].std())
+        scale = min(hi, max(lo, ref_std / std)) if std > 1e-3 else 1.0
+        limit = FIX_LIMITS["shift"][c]
+        shift = min(limit, max(-limit, ref_mean - mean))
+        target = (channel - mean) * scale + mean + shift
+        lab[..., c] = channel + strength * (target - channel)
+        info[name] = dict(shift=shift * strength, scale=1 + (scale - 1) * strength)
+    out = (np.clip(lab_to_rgb(lab), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    from PIL import Image
+
+    return Image.fromarray(out), info
+
+
+def describe_fix(info) -> str:
+    """Écarts corrigés, en mots : « luminosité +2,1, contraste ×0,95, couleurs a −1,3 b +0,4 »."""
+    def num(x, sign=True):
+        return (f"{x:+.1f}" if sign else f"{x:.2f}").replace(".", ",").replace("-", "−")
+    return (f"luminosité {num(info['L']['shift'])}, contraste ×{num(info['L']['scale'], False)}, "
+            f"couleurs a {num(info['a']['shift'])} b {num(info['b']['shift'])}, "
+            f"saturation ×{num((info['a']['scale'] + info['b']['scale']) / 2, False)}")
 
 
 # ---------------------------------------------------------------------- texte simple
@@ -426,6 +538,12 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
         if is_cancelled():
             raise Cancelled()
         plan = seq.plans[i]
+        if i > 0 and seq.plans[i - 1].done:   # réglage des couleurs changé depuis : raccord refait à l'identique
+            try:
+                seq.refresh_link(i - 1)
+            except Exception as e:
+                seq.plans[i - 1].link_frame = ""
+                log(f"Recalage des couleurs impossible ({e}) ; raccord sans correction.")
         image = seq.start_for(i)
         if image is None:
             raise ValueError(f"Image de départ du plan {i + 1} introuvable : refaites le plan {i}.")
@@ -469,6 +587,13 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
         frames[-1].convert("RGB").save(last)
         plan.video, plan.last_frame = Path(output).name, last.name
         plan.status, plan.error = "done", ""
+        try:   # raccord : dernière image aux couleurs recalées, départ du plan suivant
+            info = seq.refresh_link(i)
+            if info:
+                log(f"Plan {i + 1} : couleurs du raccord recalées sur l'image de départ ({describe_fix(info)})")
+        except Exception as e:   # jamais bloquant : le plan suivant part de l'image brute
+            plan.link_frame = ""
+            log(f"Plan {i + 1} : recalage des couleurs impossible ({e}) ; raccord sans correction.")
         if only is not None:   # plan refait seul : les suivants partaient de l'ancienne fin
             seq.invalidate_from(i + 1)
         seq.output = ""

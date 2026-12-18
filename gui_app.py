@@ -6973,6 +6973,7 @@ class SequenceOllamaDialog(tk.Toplevel):
 
 class SequenceTab(ttk.Frame):
     FORMAT_OF_T2I = "Format de ② (Texte → Image)"
+    COLOR_FIX_LABELS = {1.0: "Recalées sur le départ", 0.5: "Recalées (léger)", 0.0: "Telles quelles"}
 
     """Onglet ⑦ Séquence : plusieurs clips Wan 2.2 (image → vidéo) enchaînés, chaque plan partant de la dernière
     image du précédent, puis assemblés en une vidéo (raccord net). Un prompt et une durée par plan ; Ollama est
@@ -7224,6 +7225,21 @@ class SequenceTab(ttk.Frame):
         Tooltip(self.seed_entry, lambda: "Seed du plan 1 (vide : tiré au hasard). Incrémenté : +1 à chaque plan. "
                                          "Le seed de chaque plan fait est enregistré dans sequence.json.")
         self.settings_label = self._note(body, "")
+        row = ttk.Frame(body, style="Inner.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Couleurs aux raccords", style="Muted.TLabel").pack(side="left")
+        self.color_fix_var = tk.StringVar(value=self.COLOR_FIX_LABELS[1.0])
+        color = ttk.Combobox(row, textvariable=self.color_fix_var, values=list(self.COLOR_FIX_LABELS.values()),
+                             state="readonly", width=24)
+        color.pack(side="left", padx=(8, 0), fill="x", expand=True)
+        color.bind("<<ComboboxSelected>>", lambda e: self._on_color_fix())
+        Tooltip(color, lambda: "Chaque plan part d'une image déjà passée par Wan : sur plusieurs plans, saturation, "
+                               "contraste et teinte dérivent. Recalées : la dernière image de chaque plan reprend les "
+                               "couleurs de l'image de départ (écarts bornés) avant de servir de départ au plan "
+                               "suivant. Léger : à moitié. Telles quelles : si la lumière doit changer au cours de la "
+                               "séquence (coucher de soleil, passage à l'intérieur). S'applique aux plans générés "
+                               "ensuite.")
+        self.lockable.append(color)
         self.keep_wan_var = tk.BooleanVar(value=True)
         keep = ttk.Checkbutton(body, variable=self.keep_wan_var, text="Garder Wan en mémoire entre les plans")
         keep.pack(anchor="w", pady=(8, 0))
@@ -7316,6 +7332,8 @@ class SequenceTab(ttk.Frame):
                 self.start_prompt.configure(state=state)
             self.start_prompt.edit_modified(False)
             self.start_format_var.set(self.seq.start_format or self.FORMAT_OF_T2I)
+            fix = min(self.COLOR_FIX_LABELS, key=lambda v: abs(v - float(self.seq.color_fix)))
+            self.color_fix_var.set(self.COLOR_FIX_LABELS[fix])
         finally:
             self._loading = False
         self._show_start_mode()
@@ -7435,7 +7453,7 @@ class SequenceTab(ttk.Frame):
             child.destroy()
         items = [("Départ", self.seq.start_image, None)]
         for i, plan in enumerate(self.seq.plans):
-            path = self.seq.file(plan.last_frame) if plan.done else None
+            path = self.seq.start_for(i + 1) if plan.done and i + 1 <= len(self.seq.plans) else None
             items.append((f"fin {i + 1}", path, i))
         for n, (text, path, index) in enumerate(items):
             box = ttk.Frame(self.strip, style="Inner.TFrame")
@@ -7867,6 +7885,14 @@ class SequenceTab(ttk.Frame):
         self.seq.start_prompt = self.start_prompt.get("1.0", "end-1c")
         self._refresh_start_state()
         self._schedule_save()
+
+    def _on_color_fix(self):
+        label = self.color_fix_var.get()
+        value = next((v for v, text in self.COLOR_FIX_LABELS.items() if text == label), 1.0)
+        if value != self.seq.color_fix:
+            self.seq.color_fix = value
+            self.panel.write("Couleurs aux raccords : " + label.lower() + " (pour les plans générés ensuite).")
+            self._schedule_save()
 
     def _on_start_format(self):
         value = self.start_format_var.get()

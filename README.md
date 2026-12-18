@@ -196,7 +196,8 @@ sequences/<nom>_<date>/
     plans.txt          les prompts en texte simple (« 1 : … »), lisibles dans le Bloc-notes
     depart.png         l'image de départ (copie de l'image choisie, ou image créée par Chroma)
     plan_01.mp4        clip de chaque plan
-    plan_01_fin.png    sa dernière image (PNG sans perte) : départ du plan suivant
+    plan_01_fin.png    sa dernière image (PNG sans perte)
+    plan_01_raccord.png  la même aux couleurs recalées : départ du plan suivant
     sequence.mp4       la séquence assemblée
 ```
 
@@ -224,6 +225,14 @@ dossier de la séquence.
 
 La séquence est enregistrée automatiquement à chaque modification et rouverte au lancement suivant ;
 **📂 Ouvrir…** rouvre une autre séquence (son `sequence.json`), **＋ Nouvelle** en commence une autre.
+
+**Couleurs aux raccords** (carte « Seed et réglages vidéo ») : chaque plan part d'une image déjà passée par Wan ;
+sur plusieurs plans, la saturation, le contraste et la teinte dérivent peu à peu. « Recalées sur le départ » (par
+défaut) : la dernière image de chaque plan reprend les couleurs de l'image de départ (moyenne et écart de chaque
+canal Lab, écarts bornés pour ne pas effacer un vrai changement de scène) avant de servir de départ au plan suivant
+(`plan_XX_raccord.png` ; la dernière image brute reste dans `plan_XX_fin.png`). « Recalées (léger) » : à moitié.
+« Telles quelles » : si la lumière doit changer au cours de la séquence (coucher de soleil, passage à l'intérieur).
+Le journal indique la correction faite à chaque raccord ; le réglage s'applique aux plans générés ensuite.
 
 **Wan gardé en mémoire entre les plans** (case cochée par défaut, carte « Seed et réglages vidéo » et ⚙
 Préférences, page ⑦) : l'encodeur de texte, le VAE et le transformer sont chargés une fois, au premier plan
