@@ -145,7 +145,9 @@ assemblés en `sequence.mp4`.
   ✍) propose le prompt de l'image de départ pour Chroma (ligne « Départ »), le fil conducteur et les plans avec
   leur durée, au format texte des plans. La proposition est modifiable ; « Remplacer les plans » la charge dans
   l'onglet (départ par prompt). Avec une image de départ déjà là, la case « Partir de l'image de départ actuelle »
-  l'envoie à Ollama, qui écrit alors le plan 1 d'après elle (pas de ligne « Départ »). Consigne : `decoupage.json`.
+  l'envoie à Ollama, qui écrit alors le plan 1 d'après elle (pas de ligne « Départ »). Case « Réflexion » cochée :
+  le raisonnement du modèle s'affiche en direct en bas de la fenêtre (« Agrandir » pour le lire plus
+  confortablement) ; il n'entre pas dans la séquence. Consigne : `decoupage.json`.
 - **🔁 Adapter les plans à l'image de départ…** (carte « Plans ») : une fois l'image de départ créée par Chroma ou
   choisie, Ollama la regarde et corrige dans les plans ce qui ne colle pas (sujet, vêtements, directions, lieu),
   sans changer le nombre de plans, leur durée ni leur action. Consigne : `adaptation.json`. Enchaînement conseillé :

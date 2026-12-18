@@ -63,6 +63,7 @@ pas dans ce dépôt, et résume les étapes suivantes.
 | 2026-12-13 | — | Prompt IA : section « plusieurs personnes » (étiquettes, disposition, points de contact), cadrage de groupe, règle dans les corrections (version 2026.12.13-15) |
 | 2026-12-13 | — | ✨ Corriger (Chroma et Wan) : détails remis dans l'ordre par catégorie même dans un prompt en phrases ; la phrase la plus récente gagne (version 2026.12.13-16) |
 | 2026-12-13 | — | Prompt IA → ② : une réponse sans négatif (mode brut) ne vide plus le négatif de ② (version 2026.12.13-17) |
+| 2026-12-18 | — | ⑦ Séquence : réflexion du modèle affichée en direct dans « ✨ Créer avec Ollama… » et « 🔁 Adapter les plans… » (agrandir/réduire, nombre de mots) (version 2026.12.18-4) |
 | 2026-12-18 | — | ⑦ Séquence : couleurs aux raccords recalées sur l'image de départ (dérive de saturation, contraste et teinte corrigée plan après plan ; complet, léger ou aucun) (version 2026.12.18-3) |
 | 2026-12-18 | — | ⑦ Séquence : « ✨ Créer avec Ollama… » (une description devient prompt de départ, fil conducteur et plans avec durées, à relire avant de remplacer ; consigne decoupage.json) et « 🔁 Adapter les plans à l'image de départ… » (plans relus d'après la vraie image ; adaptation.json) (version 2026.12.18-2) |
 | 2026-12-18 | — | ⑦ Séquence : modèles Wan gardés en mémoire d'un plan à l'autre (chargés au plan 1, rangés dans la RAM entre deux plans, GPU libre pour Ollama, rendus à la fin) ; option dans la carte « Seed et réglages vidéo » et les Préférences (version 2026.12.18-1) |

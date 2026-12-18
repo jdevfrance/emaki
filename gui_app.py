@@ -6765,9 +6765,12 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.start_btn = ttk.Button(buttons, text="✨  Proposer" if self.mode == "create" else "↻  Recommencer",
                                     command=self.start)
         self.start_btn.pack(side="left")
-        think = ttk.Checkbutton(buttons, variable=self.app.prompt_ia.think_var,
+        think = ttk.Checkbutton(buttons, variable=self.app.prompt_ia.think_var, command=self._show_think_box,
                                 text="Réflexion (thinking) : plus lent, meilleur")
         think.pack(side="left", padx=(14, 0))
+        Tooltip(think, lambda: "Le modèle raisonne avant d'écrire la séquence (affiché en direct en bas) : plus lent, "
+                               "souvent mieux découpé. Même réglage que la case de l'onglet ✍ Prompt IA. Changé "
+                               "pendant une demande : appliqué à la suivante.")
         self.apply_btn = ttk.Button(buttons, text="Remplacer les plans", style="Accent.TButton",
                                     command=self._apply, state="disabled")
         self.apply_btn.pack(side="right")
@@ -6777,6 +6780,24 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.status.pack(side="bottom", anchor="w", pady=(8, 0))
         self.notes = ttk.Label(body, text="", style="Inner.TLabel", justify="left", wraplength=1080)
         self.notes.pack(side="bottom", anchor="w", pady=(10, 0))
+        # réflexion du modèle, en direct (case Réflexion cochée) ; n'entre pas dans la séquence
+        self.think_box = ttk.Frame(body, style="Inner.TFrame")
+        head = ttk.Frame(self.think_box, style="Inner.TFrame")
+        head.pack(fill="x", pady=(10, 4))
+        self.think_title = ttk.Label(head, text="Réflexion du modèle (en direct, n'entre pas dans la séquence)",
+                                     style="Muted.TLabel")
+        self.think_title.pack(side="left")
+        self.think_toggle = ttk.Button(head, text="Agrandir", command=self._toggle_think_size)
+        self.think_toggle.pack(side="right")
+        self.thinking = tk.Text(self.think_box, height=7, wrap="word", relief="flat", bg=SOFT_BG, fg=MUTED,
+                                font=("Segoe UI", 9), padx=10, pady=6, highlightthickness=1,
+                                highlightbackground=BORDER)
+        scroll = ttk.Scrollbar(self.think_box, orient="vertical", command=self.thinking.yview)
+        self.thinking.configure(yscrollcommand=scroll.set, state="disabled")
+        scroll.pack(side="right", fill="y")
+        self.thinking.pack(fill="both", expand=True)
+        self.think_chars = 0
+        self._show_think_box()
 
         cols = ttk.Frame(body, style="Inner.TFrame")
         cols.pack(fill="both", expand=True)
@@ -6795,8 +6816,8 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
         if self.mode == "create":
             self.source.insert("1.0", getattr(self.tab, "last_description", ""))
-            opts = ttk.Frame(left, style="Inner.TFrame")
-            opts.pack(fill="x", pady=(8, 0))
+            opts = ttk.Frame(left, style="Inner.TFrame")   # en bas : la description rétrécit, pas les options
+            opts.pack(side="bottom", fill="x", pady=(8, 0), before=self.source)
             ttk.Label(opts, text="Durée totale", style="Muted.TLabel").pack(side="left")
             self.length_var = tk.StringVar(value="Auto")
             ttk.Combobox(opts, textvariable=self.length_var, values=self.LENGTHS, state="readonly",
@@ -6808,7 +6829,7 @@ class SequenceOllamaDialog(tk.Toplevel):
             self.use_image_var = tk.BooleanVar(value=bool(self.image))
             use = ttk.Checkbutton(left, variable=self.use_image_var,
                                   text="Partir de l'image de départ actuelle (sinon Ollama écrit son prompt Chroma)")
-            use.pack(anchor="w", pady=(8, 0))
+            use.pack(side="bottom", anchor="w", pady=(8, 0), before=opts)
             if not self.image:
                 use.configure(state="disabled")
             Tooltip(use, lambda: "Cochée : l'image de départ est envoyée à Ollama, qui écrit le plan 1 à partir "
@@ -6821,6 +6842,19 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.result.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
         self.result.bind("<KeyRelease>", lambda e: self._check_result(), add="+")
         self.source.focus_set()
+
+    def _show_think_box(self):
+        """Zone de réflexion : visible si la case est cochée, ou s'il y a déjà une réflexion à relire."""
+        if self.app.prompt_ia.think_var.get() or self.thinking.get("1.0", "end").strip():
+            if not self.think_box.winfo_ismapped():
+                self.think_box.pack(side="bottom", fill="x", before=self.notes)
+        else:
+            self.think_box.pack_forget()
+
+    def _toggle_think_size(self):
+        big = int(self.thinking.cget("height")) <= 7
+        self.thinking.configure(height=18 if big else 7)
+        self.think_toggle.configure(text="Réduire" if big else "Agrandir")
 
     def _status(self, text, warning=False):
         self.status.configure(text=text, foreground=WARNING if warning else MUTED)
@@ -6881,6 +6915,12 @@ class SequenceOllamaDialog(tk.Toplevel):
                 events.put(("error", f"Erreur inattendue : {e}\n\n{traceback.format_exc(limit=3)}"))
 
         self.answer = ""
+        self.think_chars = 0
+        self.thinking.configure(state="normal")
+        self.thinking.delete("1.0", "end")
+        self.thinking.configure(state="disabled")
+        self.think_title.configure(text="Réflexion du modèle (en direct, n'entre pas dans la séquence)")
+        self._show_think_box()
         self.result.delete("1.0", "end")
         self.notes.configure(text="")
         self.apply_btn.configure(state="disabled")
@@ -6899,7 +6939,13 @@ class SequenceOllamaDialog(tk.Toplevel):
                     self.result.insert("end", payload)
                     self.result.see("end")
                 elif kind == "think":
-                    self._status("Réflexion du modèle en cours…")
+                    self.thinking.configure(state="normal")
+                    self.thinking.insert("end", payload)
+                    self.thinking.see("end")
+                    self.thinking.configure(state="disabled")
+                    self.think_chars += len(payload)
+                    self._show_think_box()
+                    self._status("Le modèle réfléchit…")
                 elif kind == "log":
                     self._status(payload)
                 else:
@@ -6922,6 +6968,9 @@ class SequenceOllamaDialog(tk.Toplevel):
             pass
 
     def _finish(self, text):
+        if self.think_chars:
+            words = len(self.thinking.get("1.0", "end").split())
+            self.think_title.configure(text=f"Réflexion du modèle ({words} mots ; n'entre pas dans la séquence)")
         plans_text, notes = sequence.split_ollama_answer(text or self.answer)
         self.result.delete("1.0", "end")
         self.result.insert("1.0", plans_text)
