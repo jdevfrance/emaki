@@ -172,6 +172,20 @@ def setup_style(root):
               foreground=[("disabled", "white")],
               bordercolor=[("active", ACCENT_HOVER)])
 
+    # barre d'étapes de ⑦ Séquence : étape faite (✓), en cours (encadrée), à venir (grisée) ; repère clignotant
+    style.configure("Step.TButton", background=BG, foreground=MUTED, bordercolor=BG, lightcolor=BG, darkcolor=BG,
+                    padding=(10, 6), font=("Segoe UI", 10))
+    style.map("Step.TButton", background=[("active", HOVER)], bordercolor=[("active", HOVER)])
+    style.configure("StepDone.TButton", background=BG, foreground=SUCCESS, bordercolor=BG, lightcolor=BG,
+                    darkcolor=BG, padding=(10, 6), font=("Segoe UI", 10))
+    style.map("StepDone.TButton", background=[("active", HOVER)], bordercolor=[("active", HOVER)])
+    style.configure("StepCurrent.TButton", background=ACCENT_SOFT, foreground=TEXT, bordercolor=ACCENT,
+                    lightcolor=ACCENT_SOFT, darkcolor=ACCENT_SOFT, padding=(10, 6), font=("Segoe UI Semibold", 10))
+    style.map("StepCurrent.TButton", background=[("active", HOVER)])
+    style.configure("StepSep.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 11))
+    style.configure("Flash.TButton", background=ACCENT_SOFT, foreground=TEXT, bordercolor=ACCENT, lightcolor=ACCENT,
+                    darkcolor=ACCENT, padding=(12, 7))
+
     style.configure("Danger.TButton", background=DANGER, foreground="white", bordercolor=DANGER,
                     lightcolor=DANGER, darkcolor=DANGER, font=("Segoe UI Semibold", 11), padding=(14, 11))
     style.map("Danger.TButton", background=[("disabled", DANGER_DISABLED), ("pressed", DANGER_HOVER),
@@ -6719,6 +6733,36 @@ class SequenceOllamaDialog(tk.Toplevel):
     LENGTHS = ["Auto", "10 s", "15 s", "20 s", "25 s", "30 s", "45 s", "60 s"]
     COUNTS = ["Auto"] + [str(n) for n in range(2, 11)]
     DURATIONS = ["2 s", "3 s", "4 s", "5 s"]
+    PLACEHOLDER = ("Exemple : un homme marche lentement vers la mer au lever du soleil, s'arrête au bord de l'eau, "
+                   "regarde l'horizon, puis s'assoit sur le sable.\n\nDécrivez les actions dans l'ordre et comment "
+                   "chaque moment se termine.")
+    # menu « Exemples » : (titre, description, durée totale, règle de caméra)
+    EXAMPLES = [
+        ("Plage au lever du soleil",
+         "Un homme marche lentement vers la mer au lever du soleil, s'arrête au bord de l'eau, regarde l'horizon, "
+         "puis s'assoit sur le sable.", "15 s",
+         "plan moyen ; la caméra suit l'homme de dos à distance constante, il reste au centre de l'image"),
+        ("Café sous la pluie",
+         "Une femme est assise à la terrasse d'un café, sous un auvent, pendant qu'il pleut. Elle tient une tasse à "
+         "deux mains, lève les yeux vers la rue, sourit légèrement, puis boit une gorgée.", "15 s",
+         "plan rapproché, caméra fixe ; lent rapprochement vers son visage pendant le dernier plan"),
+        ("Danse dans un studio",
+         "Un danseur se tient au centre d'un studio vide baigné de lumière latérale. Il lève lentement les bras, "
+         "tourne sur lui-même, puis s'immobilise face à la caméra.", "15 s",
+         "plan large, caméra fixe ; le danseur reste au centre de l'image"),
+        ("Forêt dans la brume",
+         "Un randonneur avance sur un sentier dans une forêt brumeuse, s'arrête, pose la main sur un tronc couvert "
+         "de mousse, puis lève la tête vers les branches.", "20 s",
+         "plan moyen ; la caméra le suit de côté à distance constante, il reste au centre de l'image"),
+    ]
+    EMPTY_CREATE = ("Pour commencer :\n"
+                    "1.  À gauche, décrivez ce qui se passe, dans l'ordre — ou choisissez un modèle dans « Exemples ».\n"
+                    "2.  Facultatif : une règle de caméra (cadrage, mouvement).\n"
+                    "3.  Cliquez sur « ✨ Proposer » (ou Ctrl+Entrée).\n\n"
+                    "La proposition s'affichera ici, plan par plan : vous la relisez, la retouchez (↻ sur un plan, "
+                    "« Affiner »), puis vous la chargez dans l'onglet.")
+    EMPTY_ADAPT = ("Ollama relit les plans d'après l'image de départ…\n\nSa proposition s'affichera ici, plan par plan : "
+                   "relisez-la, puis « Remplacer les plans ».")
 
     def __init__(self, tab, mode="create"):
         super().__init__(tab)
@@ -6812,6 +6856,30 @@ class SequenceOllamaDialog(tk.Toplevel):
             self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
         self._build_proposal(right)
 
+    def _update_placeholder(self):
+        if not hasattr(self, "placeholder"):
+            return
+        if self.source.get("1.0", "end").strip():
+            self.placeholder.place_forget()
+        else:
+            self.placeholder.place(x=12, y=9)
+
+    def use_example(self, n):
+        """Menu « Exemples » : description type (remplace le texte, Ctrl+Z pour revenir), durée, règle de caméra
+        si le champ est vide."""
+        title, description, length, camera = self.EXAMPLES[n]
+        self.source.edit_separator()
+        self.source.delete("1.0", "end")
+        self.source.insert("1.0", description)
+        self.source.edit_separator()
+        self.length_var.set(length)
+        if not self.camera.get("1.0", "end").strip():
+            self.camera.insert("1.0", camera)
+        self._update_placeholder()
+        self.source.focus_set()
+        self._status(f"Exemple « {title} » chargé : adaptez-le, puis « ✨ Proposer ». Ctrl+Z dans la description "
+                     "pour revenir à votre texte.")
+
     def _section(self, parent, text):
         label = ttk.Label(parent, text=text, style="Muted.TLabel")
         label.pack(anchor="w", pady=(0, 4))
@@ -6861,12 +6929,33 @@ class SequenceOllamaDialog(tk.Toplevel):
                              "Décochée (ou pas d'image) : Ollama écrit aussi une ligne « Départ : », le prompt de "
                              "l'image de départ ; Chroma la créera (réglages de ②).")
 
-        self._section(left, "1 · Ce qui se passe, dans l'ordre (Ctrl+Entrée : proposer)")
+        row = ttk.Frame(left, style="Inner.TFrame")
+        row.pack(fill="x", pady=(0, 4))
+        ttk.Label(row, text="1 · Ce qui se passe, dans l'ordre (Ctrl+Entrée : proposer)",
+                  style="Muted.TLabel").pack(side="left")
+        examples = ttk.Menubutton(row, text="Exemples")
+        menu = tk.Menu(examples, tearoff=False, bg=CARD, fg=TEXT, activebackground=ACCENT_SOFT,
+                       activeforeground=TEXT, relief="flat", borderwidth=1)
+        for n, (title, *_rest) in enumerate(self.EXAMPLES):
+            menu.add_command(label=title, command=lambda n=n: self.use_example(n))
+        examples.configure(menu=menu)
+        examples.pack(side="right")
+        self.examples_menu = menu
+        Tooltip(examples, lambda: "Remplit la description (et la règle de caméra si elle est vide) avec un modèle à "
+                                  "adapter. Ctrl+Z dans la description pour revenir à votre texte.")
         self.source = text_area(left, 8)
         self.source.pack(fill="both", expand=True)
         self.source.insert("1.0", getattr(self.tab, "last_description", ""))
         self.source.edit_reset()
         self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
+        # texte d'exemple grisé tant que la description est vide (posé par-dessus, jamais dans le texte)
+        self.placeholder = tk.Label(self.source, text=self.PLACEHOLDER, bg=self.source.cget("bg"), fg=MUTED,
+                                    justify="left", anchor="nw", font=self.source.cget("font"), wraplength=380)
+        self.placeholder.bind("<Button-1>", lambda e: self.source.focus_set())
+        self.source.bind("<KeyRelease>", lambda e: self._update_placeholder(), add="+")
+        self.source.bind("<Configure>", lambda e: self.placeholder.configure(wraplength=max(e.width - 30, 150)),
+                         add="+")
+        self._update_placeholder()
         self.source.focus_set()
 
     def _build_proposal(self, right):
@@ -6917,9 +7006,7 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._inner_id, width=e.width))
         self.app._scroll_canvases.append(self.canvas)
-        self.empty = ttk.Label(self.inner, text="La proposition d'Ollama s'affichera ici, plan par plan.",
-                               style="Muted.TLabel")
-        self.empty.pack(anchor="w")
+        self._show_empty()
         # vue texte brut
         self.result = text_area(self.prop_box, 14)
         self.result.bind("<KeyRelease>", lambda e: self._summary(), add="+")
@@ -6949,7 +7036,9 @@ class SequenceOllamaDialog(tk.Toplevel):
 
     # ------------------------------------------------------------------ réflexion
     def _show_think_box(self):
-        if self.app.prompt_ia.think_var.get() or self.thinking.get("1.0", "end").strip():
+        """Zone de réflexion : pendant une demande avec Réflexion cochée, ou s'il y a une réflexion à relire."""
+        running = bool(self.worker and self.worker.is_alive())
+        if (running and self.app.prompt_ia.think_var.get()) or self.thinking.get("1.0", "end").strip():
             if not self.think_box.winfo_manager():
                 self.think_box.pack(side="bottom", fill="x", before=self.status)
         else:
@@ -7011,9 +7100,7 @@ class SequenceOllamaDialog(tk.Toplevel):
             child.destroy()
         self.rows, self.row_start, self.row_thread = [], None, None
         if version is None:
-            self.empty = ttk.Label(self.inner, text="La proposition d'Ollama s'affichera ici, plan par plan.",
-                                   style="Muted.TLabel")
-            self.empty.pack(anchor="w")
+            self._show_empty()
         else:
             if version["start"]:
                 ttk.Label(self.inner, text="Départ (image de départ créée par Chroma)", style="Muted.TLabel").pack(
@@ -7039,6 +7126,14 @@ class SequenceOllamaDialog(tk.Toplevel):
         self._show_camera_note()
         self._summary()
         self._refresh_buttons()
+
+    def _show_empty(self):
+        """Proposition vide : ce qu'il faut faire pour commencer."""
+        text = self.EMPTY_CREATE if self.mode == "create" else self.EMPTY_ADAPT
+        self.empty = ttk.Label(self.inner, text=text, style="Inner.TLabel", justify="left", wraplength=620)
+        self.empty.pack(anchor="w", fill="x", pady=(6, 0))
+        self.inner.bind("<Configure>", lambda e: self.empty.winfo_exists() and self.empty.configure(
+            wraplength=max(e.width - 30, 200)), add="+")
 
     def _add_row(self, k, prompt, frames):
         row = ttk.Frame(self.inner, style="Inner.TFrame")
@@ -7290,6 +7385,7 @@ class SequenceOllamaDialog(tk.Toplevel):
             self.rows[plan]["text"].configure(bg=blend(SOFT_BG, ACCENT, 0.18))
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
+        self._show_think_box()
         self.think_title.configure(text=self._think_label())
         self._refresh_buttons()
 
@@ -7386,6 +7482,11 @@ class SequenceOllamaDialog(tk.Toplevel):
         if not self.tab.apply_plans_text(text, source="la proposition d'Ollama", title=self.TITLES[self.mode],
                                          parent=self, start_mode=mode):
             return
+        image_used = self.mode == "adapt" or (self.image and self.use_image_var.get() and not version["start"])
+        if image_used:   # plans écrits d'après l'image de départ actuelle : étape « Adapter » faite
+            self.tab.seq.mark_adapted()
+            self.tab._schedule_save()
+            self.tab._update_buttons()
         if self.app.prompt_ia.keep_loaded_var.get() and self.job is not None:   # déchargé avant Wan ou Chroma
             threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
         tab = self.tab
@@ -7412,9 +7513,6 @@ class SequenceOllamaDialog(tk.Toplevel):
 
 
 class SequenceTab(ttk.Frame):
-    FORMAT_OF_T2I = "Format de ② (Texte → Image)"
-    COLOR_FIX_LABELS = {1.0: "Recalées sur le départ", 0.5: "Recalées (léger)", 0.0: "Telles quelles"}
-
     """Onglet ⑦ Séquence : plusieurs clips Wan 2.2 (image → vidéo) enchaînés, chaque plan partant de la dernière
     image du précédent, puis assemblés en une vidéo (raccord net). Un prompt et une durée par plan ; Ollama est
     facultatif : « ✨ Améliorer avec Ollama… » à la demande (fenêtre de comparaison), ou case « améliorer juste
@@ -7422,6 +7520,16 @@ class SequenceTab(ttk.Frame):
     sampler, résolution, FPS et qualité : ceux de l'onglet ⑤. Tout est enregistré dans le dossier de la séquence
     (sequences/<nom>_<date>/, voir sequence.py) : on peut fermer Emaki et reprendre plus tard."""
 
+    FORMAT_OF_T2I = "Format de ② (Texte → Image)"
+    COLOR_FIX_LABELS = {1.0: "Recalées sur le départ", 0.5: "Recalées (léger)", 0.0: "Telles quelles"}
+    STEP_TIPS = {
+        "describe": "Écrire les plans : « ✨ Créer avec Ollama… » à partir d'une description, ou un prompt par plan.",
+        "image": "L'image de départ du plan 1 : choisie, ou créée par Chroma d'après le prompt de départ.",
+        "adapt": "« 🔁 Adapter les plans à l'image de départ… » : Ollama corrige les plans d'après la vraie image. "
+                 "Facultative.",
+        "generate": "« Générer la séquence » : les plans à faire, puis l'assemblage.",
+        "review": "Regarder la séquence assemblée et les raccords (bande sous l'aperçu) ; refaire un plan raté.",
+    }
     GENERATE_TEXT = "Générer la séquence"
     PREVIEW_MAX = 480   # images gardées pour l'aperçu de la séquence entière (30 s à 16 FPS)
     STATUS_TEXT = {"todo": "à faire", "done": "✓ fait", "error": "✕ erreur", "running": "● en cours"}
@@ -7440,13 +7548,141 @@ class SequenceTab(ttk.Frame):
         self._save_job = None
         self._photos = {}
         self.root_var = tk.StringVar(value=str(sequence.SEQUENCES_DIR))
+        self._build_steps()
         self.paned, left, self.generate_btn, canvas, right = split_panes(self, self.GENERATE_TEXT, self._generate)
         self.paned.pack(fill="both", expand=True)
         app._scroll_canvases.append(canvas)
+        self.sidebar_canvas, self.sidebar = canvas, left
         self._build_sidebar(left)
         self._build_preview(right)
         self._refresh_all()
         self._poll_job = self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ barre d'étapes
+    def _build_steps(self):
+        """« 1 Décrire › 2 Image de départ › 3 Adapter › 4 Générer › 5 Vérifier » + « Étape suivante » : guide
+        sans rien imposer (un clic sur une étape montre son bouton ; tout reste faisable à la main)."""
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 14))
+        self.step_buttons = {}
+        for n, (key, label) in enumerate(sequence.STEPS):
+            if n:
+                ttk.Label(bar, text="›", style="StepSep.TLabel").pack(side="left", padx=2)
+            button = ttk.Button(bar, text=f"{n + 1}  {label}", style="Step.TButton",
+                                command=lambda k=key: self.show_step(k))
+            button.pack(side="left")
+            Tooltip(button, lambda k=key: self.STEP_TIPS[k] + self._step_state_text(k))
+            self.step_buttons[key] = button
+        self.next_btn = ttk.Button(bar, text="Étape suivante", style="Accent.TButton", command=self.next_step)
+        self.next_btn.pack(side="right")
+        Tooltip(self.next_btn, lambda: "Lance l'action logique pour avancer, d'après l'état de la séquence. Chaque "
+                                       "étape reste faisable à la main, dans l'ordre que vous voulez.")
+        self._steps_key = None
+
+    def _step_state_text(self, key):
+        state = self.seq.step_states().get(key)
+        return {"done": "\n\n✓ Faite.", "current": "\n\n● Étape en cours.", "skipped": "\n\nPassée (des plans sont "
+                "déjà générés sans adaptation).", "todo": "\n\nÀ venir."}.get(state, "")
+
+    def _next_action(self):
+        """(libellé, action) de « Étape suivante », d'après l'étape en cours."""
+        seq = self.seq
+        step = seq.current_step()
+        if step == "describe":
+            empty = next((i for i, p in enumerate(seq.plans) if not p.prompt.strip()), None)
+            if not any(p.prompt.strip() for p in seq.plans):
+                return "Créer avec Ollama", lambda: self.open_ollama("create")
+            return f"Écrire le plan {empty + 1}", lambda: (self.select_plan(empty), self.show_step("describe"))
+        if step == "image":
+            if seq.start_mode != "prompt":
+                return "Choisir l'image de départ", self._browse_image
+            if not seq.start_prompt.strip():
+                return "Écrire le prompt de départ", lambda: self.show_step("image")
+            return ("Recréer l'image de départ" if seq.start_image else "Créer l'image de départ",
+                    self.create_start_image)
+        if step == "adapt":
+            return "Adapter les plans à l'image", lambda: self.open_ollama("adapt")
+        if step == "generate":
+            todo = seq.first_todo()
+            if todo is None:
+                return "Assembler la séquence", self._generate
+            return (f"Reprendre au plan {todo + 1}" if seq.done_count() else "Générer la séquence"), self._generate
+        if step == "review":
+            return "Voir la séquence", lambda: self.show_sequence(user=True)
+        return "✓ Séquence terminée : la revoir", lambda: self.show_sequence(user=True)
+
+    def _refresh_steps(self, busy=False):
+        states = self.seq.step_states()
+        label, _ = self._next_action()
+        key = (tuple(states.items()), label, busy)
+        if key == self._steps_key:
+            return
+        self._steps_key = key
+        for n, (step, title) in enumerate(sequence.STEPS):
+            state = states[step]
+            text = {"done": f"✓  {title}", "skipped": f"{n + 1}  {title} (passée)"}.get(state, f"{n + 1}  {title}")
+            style = {"done": "StepDone.TButton", "current": "StepCurrent.TButton"}.get(state, "Step.TButton")
+            self.step_buttons[step].configure(text=text, style=style)
+        self.next_btn.configure(text=("Étape suivante : " if not label.startswith("✓") else "") + label + "  →",
+                                state="disabled" if busy else "normal")
+
+    def next_step(self):
+        if self.worker and self.worker.is_alive():
+            return
+        _, action = self._next_action()
+        action()
+
+    def _step_target(self, step):
+        """Widget à montrer pour une étape (bouton ou champ de la colonne de gauche, ou de l'aperçu)."""
+        seq = self.seq
+        if step == "describe":
+            return self.create_ollama_btn if not any(p.prompt.strip() for p in seq.plans) else self.prompt
+        if step == "image":
+            if seq.start_mode == "prompt":
+                return self.start_prompt if not seq.start_prompt.strip() else self.create_start_btn
+            return self.image_label
+        if step == "adapt":
+            return self.adapt_btn
+        if step == "generate":
+            return self.generate_btn
+        return self.play_all_btn
+
+    def show_step(self, step):
+        """Un clic sur une étape : la colonne défile jusqu'à son bouton, qui s'allume un instant."""
+        widget = self._step_target(step)
+        try:
+            if str(widget).startswith(str(self.sidebar)):
+                self.update_idletasks()
+                height = max(self.sidebar.winfo_height(), 1)
+                y = widget.winfo_rooty() - self.sidebar.winfo_rooty()
+                self.sidebar_canvas.yview_moveto(max(0.0, (y - 60) / height))
+            if isinstance(widget, tk.Text):
+                widget.focus_set()
+            self._flash(widget)
+        except tk.TclError:
+            pass
+
+    def _flash(self, widget, times=3):
+        """Fait clignoter un bouton (style) ou un champ (bordure) pour le repérer."""
+        if isinstance(widget, ttk.Button):
+            original = widget.cget("style") or "TButton"
+            if original == "Flash.TButton":
+                return
+
+            def toggle(n):
+                try:
+                    widget.configure(style="Flash.TButton" if n % 2 == 0 else original)
+                    if n < times * 2 - 1:
+                        self.after(260, lambda: toggle(n + 1))
+                except tk.TclError:
+                    pass
+            toggle(0)
+        elif isinstance(widget, tk.Text):
+            try:
+                widget.configure(highlightthickness=2, highlightbackground=ACCENT)
+                self.after(1500, lambda: widget.configure(highlightthickness=1, highlightbackground=BORDER))
+            except tk.TclError:
+                pass
 
     # ------------------------------------------------------------------ UI
     def _note(self, body, text):
@@ -7924,6 +8160,7 @@ class SequenceTab(ttk.Frame):
         plan_ok = self.current == 0 or self.seq.plans[self.current - 1].done
         has_output = bool(self.seq.output and self.seq.file(self.seq.output).is_file())
         todo = self.seq.first_todo()
+        self._refresh_steps(busy)
         key = (running, busy, plan_ok, has_output, bool(self.shown_video), todo, self.seq.done_count())
         if key == getattr(self, "_buttons_key", None):   # appelé souvent (boucle de l'onglet) : rien à refaire
             return
@@ -8291,7 +8528,7 @@ class SequenceTab(ttk.Frame):
         self._clear_video()
         self._refresh_all()
         if seq.output and seq.file(seq.output).is_file():
-            self.after(300, self.show_sequence)
+            self.after(300, lambda: self.show_sequence(user=False))
         return True
 
     def _open_folder(self):
@@ -8512,13 +8749,21 @@ class SequenceTab(ttk.Frame):
         self.player.load(frames, fps)
         self._update_buttons()
 
-    def show_sequence(self):
+    def show_sequence(self, user=True):
+        """Séquence assemblée dans l'aperçu ; user=True (bouton, étape) : étape « Vérifier » faite."""
         if self.seq.output and self.seq.file(self.seq.output).is_file():
             self._load_video(self.seq.file(self.seq.output), "Séquence", limit=self.PREVIEW_MAX)
+            if user:
+                self.seq.mark_reviewed()
+                self._schedule_save()
+                self._update_buttons()
 
     def _open_external(self):
         if self.shown_video and Path(self.shown_video).is_file():
             open_folder(self.shown_video)   # Windows : ouvre la vidéo dans le lecteur par défaut
+            if self.seq.output and Path(self.shown_video) == self.seq.file(self.seq.output):
+                self.seq.mark_reviewed()
+                self._schedule_save()
 
     # ------------------------------------------------------------------ Ollama
     def sequence_context(self, index):
@@ -8721,7 +8966,7 @@ class SequenceTab(ttk.Frame):
                     self.panel.set_progress(1.0, "Terminé")
                     self._finish(True, "Terminé" if payload else "Plan terminé")
                     if payload:
-                        self.show_sequence()
+                        self.show_sequence(user=False)
                 elif kind == "cancelled":
                     self._finish(None, "Annulé")
                 elif kind == "error":

@@ -140,7 +140,16 @@ L'onglet **⑦ Séquence** enchaîne plusieurs clips Wan 2.2 (image → vidéo) 
 l'image de départ, chaque plan suivant part de **la dernière image du plan précédent**, puis les clips sont
 assemblés en `sequence.mp4`.
 
-- **✨ Créer avec Ollama…** (carte « Séquence ») — la fenêtre se lit de gauche à droite :
+- **Barre d'étapes** (en haut de l'onglet) : « 1 Décrire › 2 Image de départ › 3 Adapter › 4 Générer ›
+  5 Vérifier ». Étape faite : ✓ en vert ; étape en cours : encadrée ; « Adapter » est facultative (« passée » si
+  des plans sont générés sans elle). Un clic sur une étape fait défiler la colonne jusqu'à son bouton, qui
+  clignote. **Étape suivante** (à droite) lance l'action logique d'après l'état de la séquence : Créer avec
+  Ollama (aucun plan), Écrire le plan N (plan vide), Choisir l'image ou Créer l'image de départ, Adapter les plans
+  à l'image, Générer (ou Reprendre au plan N), Voir la séquence. Elle guide sans rien imposer : tout reste
+  faisable à la main. L'état « adapté » et « vérifié » est enregistré dans `sequence.json`.
+- **✨ Créer avec Ollama…** (carte « Séquence ») — la fenêtre se lit de gauche à droite (au premier usage : un
+  exemple grisé dans la description, un menu **Exemples** qui remplit une description type et une règle de
+  caméra, et la marche à suivre à la place de la proposition vide) :
   1. **Ce qui se passe**, dans l'ordre (Ctrl+Entrée : proposer), avec la durée totale et le nombre de plans
      (« Auto » sinon), et la case « Partir de l'image de départ actuelle ».
   2. **Règle de caméra** (facultative ; reprise du « Caméra : … » du fil conducteur). Ollama la vérifie : si Wan

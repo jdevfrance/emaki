@@ -48,6 +48,18 @@ TEXT = "plans.txt"                 # les prompts en texte simple (« 1 : … »)
 THREAD_LABEL = "Fil conducteur"
 START_LABEL = "Départ"
 START_MODES = ("image", "prompt")
+# Étapes d'une séquence (barre d'étapes de l'onglet ⑦) : clé, libellé
+STEPS = (("describe", "Décrire"), ("image", "Image de départ"), ("adapt", "Adapter"), ("generate", "Générer"),
+         ("review", "Vérifier"))
+
+
+def file_signature(path) -> str:
+    """Taille et date d'un fichier : change dès qu'il est réécrit (image de départ, vidéo assemblée)."""
+    try:
+        st = Path(path).stat()
+    except (OSError, TypeError):
+        return ""
+    return f"{st.st_size}:{st.st_mtime_ns}"
 FORMAT = 1
 FRAME_CHOICES = (33, 49, 65, 81)   # 4k+1 ; à 16 FPS : ≈ 2, 3, 4 et 5 s
 SEED_MODES = {"incremented": "Incrémenté à chaque plan", "fixed": "Fixe (le même pour tous)",
@@ -93,6 +105,8 @@ class Sequence:
     start_format: str = ""         # format de cette image (libellé des formats de ②) ; vide : celui de ②
     start_image_prompt: str = ""   # prompt qui a produit depart.png (vide : image choisie)
     color_fix: float = 1.0         # recalage des couleurs aux raccords : 0 aucun, 0.5 léger, 1 complet
+    adapted_image: str = ""        # signature de depart.png quand les plans ont été écrits ou adaptés d'après elle
+    reviewed: str = ""             # signature de sequence.mp4 quand elle a été regardée (étape « Vérifier »)
     output: str = ""               # vidéo assemblée
 
     # ------------------------------------------------------------------ fichiers
@@ -171,6 +185,42 @@ class Sequence:
 
     def plan_last_frame(self, index: int) -> Path:
         return self.path / f"plan_{index + 1:02d}_fin.png"
+
+    # ------------------------------------------------------------------ étapes
+    def mark_adapted(self):
+        """Les plans viennent d'être écrits ou adaptés d'après l'image de départ actuelle."""
+        self.adapted_image = file_signature(self.start_image) if self.start_image else ""
+
+    def mark_reviewed(self):
+        """La séquence assemblée a été regardée."""
+        self.reviewed = file_signature(self.file(self.output)) if self.output else ""
+
+    def step_states(self) -> dict:
+        """État de chaque étape de STEPS : « done », « current » (la première à faire), « todo » ou « skipped »
+        (Adapter, passée : des plans sont déjà générés sans adaptation)."""
+        has_output = bool(self.output and self.file(self.output) is not None and self.file(self.output).is_file())
+        done = {
+            "describe": bool(self.plans) and all(p.prompt.strip() for p in self.plans),
+            "image": bool(self.start_image) and not self.start_prompt_changed(),
+            "adapt": bool(self.start_image) and self.adapted_image == file_signature(self.start_image),
+            "generate": has_output and self.first_todo() is None,
+            "review": has_output and self.first_todo() is None and
+                      self.reviewed == file_signature(self.file(self.output)),
+        }
+        states, current = {}, None
+        for key, _ in STEPS:
+            if done[key]:
+                states[key] = "done"
+            elif key == "adapt" and (self.done_count() or done["generate"]):
+                states[key] = "skipped"
+            elif current is None:
+                states[key] = current = "current"
+            else:
+                states[key] = "todo"
+        return states
+
+    def current_step(self) -> str | None:
+        return next((k for k, v in self.step_states().items() if v == "current"), None)
 
     # ------------------------------------------------------------------ état
     def first_todo(self) -> int | None:
