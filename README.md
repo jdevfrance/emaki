@@ -140,6 +140,17 @@ L'onglet **⑦ Séquence** enchaîne plusieurs clips Wan 2.2 (image → vidéo) 
 l'image de départ, chaque plan suivant part de **la dernière image du plan précédent**, puis les clips sont
 assemblés en `sequence.mp4`.
 
+- **✨ Créer avec Ollama…** (carte « Séquence ») : décrivez la séquence en quelques phrases (ce qui se passe, dans
+  l'ordre), choisissez si besoin la durée totale et le nombre de plans (sinon « Auto »). Ollama (modèle de l'onglet
+  ✍) propose le prompt de l'image de départ pour Chroma (ligne « Départ »), le fil conducteur et les plans avec
+  leur durée, au format texte des plans. La proposition est modifiable ; « Remplacer les plans » la charge dans
+  l'onglet (départ par prompt). Avec une image de départ déjà là, la case « Partir de l'image de départ actuelle »
+  l'envoie à Ollama, qui écrit alors le plan 1 d'après elle (pas de ligne « Départ »). Consigne : `decoupage.json`.
+- **🔁 Adapter les plans à l'image de départ…** (carte « Plans ») : une fois l'image de départ créée par Chroma ou
+  choisie, Ollama la regarde et corrige dans les plans ce qui ne colle pas (sujet, vêtements, directions, lieu),
+  sans changer le nombre de plans, leur durée ni leur action. Consigne : `adaptation.json`. Enchaînement conseillé :
+  ✨ Créer avec Ollama → 🎨 Créer l'image de départ (recommencer jusqu'à ce qu'elle plaise) → 🔁 Adapter les plans
+  → Générer la séquence.
 - **Départ (plan 1)** : **Une image** (cliquez pour la choisir, ou « ↳ Dernière image de ② », « ↳ Image de ⑤ »),
   ou **Un prompt → image Chroma** : écrivez le prompt de l'image de départ et choisissez son format (celui de ② par
   défaut, ou 16:9, 9:16…). **🎨 Créer l'image de départ** la crée tout de suite avec les réglages de ② (modèle,
@@ -284,7 +295,9 @@ ajouter), `options.json` (réglages d'Ollama), `cadrage.json` (mesure du cadrage
 (mode brut seulement), `correction.json` (bouton « ✨ Corriger pour Chroma » de ② et ④ : consigne, réglages,
 `propose_negative`), `negatif_specifique.json` (négatif propre à l'image écrit par cette correction : règles,
 `max_terms`, `enabled`), `correction_wan.json` (même chose pour « ✨ Corriger pour Wan » de ⑤ et ⑥),
-`amelioration.json` (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④). Un
+`amelioration.json` (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④), `sequence.json` (« ✨ Améliorer avec
+Ollama » d'un plan de ⑦), `decoupage.json` (« ✨ Créer avec Ollama… » de ⑦), `adaptation.json` (« 🔁 Adapter les
+plans à l'image de départ… » de ⑦). Un
 fichier présent remplace les valeurs correspondantes, relu à chaque prompt ; un fichier illisible est ignoré et
 signalé ; le supprimer rend les valeurs du code. Le dossier est hors du programme : jamais versionné ni écrasé
 par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\` (versionnés) : copiez ce dossier dans

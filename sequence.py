@@ -316,6 +316,31 @@ def read_plans_text(text: str, fps: int = 16) -> dict:
                 plans=list(zip(joined, durations)))
 
 
+_NOTES = re.compile(r"^\s*\**\s*(notes?|remarques?)\s*\**\s*:\s*\**\s*(.*)$", re.IGNORECASE)
+
+
+def split_ollama_answer(text: str) -> tuple[str, list[str]]:
+    """Réponse d'Ollama (« ✨ Créer avec Ollama… », « 🔁 Adapter… ») → (texte des plans, notes). Retire les blocs
+    de code markdown et le gras éventuels ; les notes commencent à la ligne « NOTES: »."""
+    plans, notes, in_notes = [], [], False
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        if line.strip().startswith("```"):
+            continue
+        m = _NOTES.match(line)
+        if m and not in_notes:
+            in_notes = True
+            if m.group(2).strip():
+                notes.append(m.group(2).strip())
+            continue
+        if in_notes:
+            if line.strip():
+                notes.append(line.strip().lstrip("-•* ").strip())
+        else:
+            plans.append(line.replace("**", ""))
+    return "\n".join(plans).strip() + "\n", [n for n in notes if n]
+
+
 def slug(name: str) -> str:
     """Nom de dossier sûr sous Windows (lettres, chiffres, - et _), accents retirés."""
     text = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()

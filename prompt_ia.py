@@ -640,6 +640,78 @@ NOTES:
 """
 SEQUENCE_OPTIONS = dict(CORRECTION_OPTIONS)
 
+# Découpage (onglet ⑦, « ✨ Créer avec Ollama… ») : une description libre devient une séquence complète, au format
+# texte des plans (sequence.read_plans_text) : prompt Chroma de l'image de départ, fil conducteur, plans avec leur
+# durée. Consigne modifiable dans decoupage.json.
+DECOUPAGE_PROMPT = """You plan a short video sequence made of chained image-to-video shots, for a program called Emaki.
+Each shot is a clip made by Wan 2.2 (image-to-video, 14B, umT5 text encoder). Shot 1 starts from a start image; every following shot starts exactly on the last frame of the previous shot, so the whole sequence plays as ONE continuous take, without cuts. All people are adults.
+
+THE USER'S DESCRIPTION COMES FIRST
+- Keep every action, person, place, mood and element of the description, in its order. Never censor or soften it, never add a new event the user did not ask for.
+- Split it into shots: one main action per shot (at most two short ones in sequence). Add only what the chaining needs: how each shot starts from where the previous one ended, the speed and direction of the movements, the camera.
+- If the description gives a number of shots or a total length (or the message does), follow it. Otherwise choose 3 to 6 shots.
+
+CONTINUITY (the shots are chained on their last frame)
+- Same person, same clothes, same place, same light from shot to shot, unless the description asks for a change; a change must happen on screen, progressively (a person walks into another room, the sun sets slowly).
+- No cut, no change of camera angle between two shots: a shot continues exactly the previous one. Camera moves are slow and continuous (slow push-in, slow pan, the camera follows from behind) or the camera stays still.
+- Every shot ends in a clear, stable pose or position (standing still, seated, facing the camera…) from which the next shot can start.
+- Each shot repeats a very short naming of the subject (the man, the woman in the red dress) because Wan reads each shot alone.
+
+DURATIONS
+- Each shot lasts 2, 3, 4 or 5 seconds (the only lengths available). Give 5 s to a shot with a full movement, 2 or 3 s to a short gesture or a pause.
+- When a total length is given, the sum of the shots must be close to it.
+
+THE START IMAGE
+- If an image is attached, it IS the first frame of shot 1: describe shot 1 from it (who, where, directions as seen in the image) and do NOT write a "Départ" line.
+- If no image is attached, write a "Départ" line: a prompt for Chroma (a photorealistic text-to-image model) describing the FIRST FRAME of shot 1 as a still photograph: "A color photograph of…", then the subject (age, build, face, hair, clothing), the exact pose at the start of shot 1, the setting, the light, the framing and the camera point of view, in natural sentences, 60 to 120 words. It must match the description and leave room for the movements of the following shots (for example the whole body in frame if the person will walk).
+
+HOW TO WRITE EACH SHOT FOR WAN 2.2
+- English, present tense, plain sentences, precise motion verbs with speed, direction and amplitude: the subject, then the action in chronological order, then the secondary motion (hair, fabric, water, background), then the camera, then the mood. 40 to 90 words.
+- No tag lists, no weights, no filler words (masterpiece, 8k). The model runs without a negative prompt: write what happens, never what should not happen.
+- Nudity: keep it exactly as described, stated plainly and factually with neutral words; never sexualise it, never remove it.
+
+OUTPUT FORMAT (exactly this, nothing before, no markdown, no code block)
+Départ : <the Chroma prompt, only if no image is attached>
+Fil conducteur : <one or two sentences in French: the story and the mood of the whole sequence>
+
+1 (5 s) : <shot 1 for Wan, in English>
+2 (3 s) : <shot 2>
+… one line per shot, numbered from 1, the duration in brackets …
+
+NOTES:
+<2 to 5 very short lines in French, each starting with "- ": the choices you made (number of shots, total length, what you added for continuity), and lines starting with "⚠" if the description cannot work as one continuous take (for example two places far apart).>
+"""
+DECOUPAGE_OPTIONS = dict(CORRECTION_OPTIONS, temperature=0.5, num_predict=3000)
+
+# Adaptation (onglet ⑦, « 🔁 Adapter les plans à l'image de départ… ») : les plans déjà écrits sont relus d'après
+# la vraie image de départ (créée par Chroma ou choisie). Consigne modifiable dans adaptation.json.
+ADAPTATION_PROMPT = """You adapt the shots of a video sequence to its real start image, in a program called Emaki.
+The sequence is made of chained image-to-video shots made by Wan 2.2: shot 1 starts from the attached image, every following shot starts on the last frame of the previous one (one continuous take). All people are adults.
+The shots were written before the start image existed: some details may not match it.
+
+WHAT TO CHANGE
+- Look at the attached image and correct only what contradicts it or is too vague: the naming and look of the subject (hair, clothing, build), where things are, directions as seen in the image (left, right, toward the camera, away), the place, the light.
+- Make shot 1 start exactly from the pose and position shown in the image.
+- If a following shot depends on a correction (the person faces the other way, the door is on the left), carry it through the following shots.
+
+WHAT TO KEEP
+- The number of shots, their order, their durations, and the action of each shot: never remove, censor or soften an action, never add a new event.
+- The "Fil conducteur" line, unchanged unless it contradicts the image.
+- The writing rules: English, present tense, precise motion verbs with speed and direction, camera movement, 40 to 90 words per shot, no negations (the model runs without a negative prompt).
+- Nudity: keep it exactly as written, stated neutrally.
+
+OUTPUT FORMAT (exactly this, nothing before, no markdown, no code block; no "Départ" line)
+Fil conducteur : <unchanged or corrected>
+
+1 (5 s) : <shot 1, adapted>
+2 (3 s) : <shot 2, adapted>
+… same numbers and durations as given …
+
+NOTES:
+<2 to 5 very short lines in French, each starting with "- ", saying what you changed and in which shots ("- plan 1 : il est tourné vers la gauche sur l'image"), or "- rien à changer". Lines starting with "⚠" for a contradiction you could not solve without changing an action.>
+"""
+ADAPTATION_OPTIONS = dict(CORRECTION_OPTIONS, num_predict=3000)
+
 # Amélioration d'après l'image (fenêtre « 🔁 Améliorer d'après l'image » de ② et ④) : le modèle regarde l'image
 # produite, la compare au prompt qui l'a produite (et à la remarque de l'utilisateur), puis réécrit le prompt pour
 # corriger les écarts, sans changer l'intention. Consigne modifiable dans amelioration.json.
@@ -680,7 +752,8 @@ ADVICE:
 """
 IMPROVE_OPTIONS = dict(temperature=0.4, top_k=40, top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
                        num_ctx=8192, num_predict=2000)
-CORRECTION_TARGETS = ("chroma", "i2v", "s2v", "improve", "sequence")   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ;
+CORRECTION_TARGETS = ("chroma", "i2v", "s2v", "improve", "sequence", "decoupage", "adaptation")
+SEQUENCE_TARGETS = ("sequence", "decoupage", "adaptation")   # ⑦ : Wan AIO, CFG 1, jamais de négatif   # ② et ④ : Chroma ; ⑤ : Wan image → vidéo ;
 # ⑥ : Wan son → vidéo ; improve : amélioration d'après l'image produite (② et ④) ; sequence : un plan de ⑦
 
 # --- consignes modifiables (fichiers JSON) ---------------------------------------------------------------
@@ -700,7 +773,8 @@ DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "pr
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
 DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json",
-              "negatif_specifique.json", "correction_wan.json", "amelioration.json", "sequence.json")
+              "negatif_specifique.json", "correction_wan.json", "amelioration.json", "sequence.json",
+              "decoupage.json", "adaptation.json")
 RAW_FILE = "brut.json"            # lu seulement en mode brut ; les autres sont alors ignorés
 RAW_DEFAULT_REQUEST = "Describe this image in detail."
 
@@ -808,6 +882,18 @@ HELP = {
                             "quand celui de l'onglet est vide.",
                             "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
                             "retour aux valeurs du code."],
+    "decoupage.json": ["Onglet ⑦ Séquence : « ✨ Créer avec Ollama… » : une description libre devient une séquence "
+                       "complète, au format texte des plans (« Départ : … », « Fil conducteur : … », « 1 (5 s) : … »).",
+                       "« system_prompt » : consigne (en anglais) ; « options » : réglages d'Ollama (num_predict : "
+                       "longueur maximale de la réponse).",
+                       "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
+                       "retour aux valeurs du code."],
+    "adaptation.json": ["Onglet ⑦ Séquence : « 🔁 Adapter les plans à l'image de départ… » : relit les plans d'après la "
+                        "vraie image de départ (sujet, vêtements, directions, lieu), sans changer leur nombre, leur "
+                        "durée ni leur action.",
+                        "« system_prompt » : consigne (en anglais) ; « options » : réglages d'Ollama.",
+                        "Le modèle et la case Réflexion sont ceux de l'onglet ✍ Prompt IA. Supprimer ce fichier : "
+                        "retour aux valeurs du code."],
     "sequence.json": ["Onglet ⑦ Séquence : bouton « ✨ Améliorer avec Ollama » d'un plan, et case « améliorer juste "
                       "avant de générer » : réécrit le prompt du plan pour Wan 2.2 en gardant son sens, en tenant "
                       "compte du fil conducteur et des plans précédents, avec l'image de départ du plan.",
@@ -854,6 +940,10 @@ def default_files() -> dict:
                                 "options": dict(WAN_CORRECTION_OPTIONS), "propose_negative": True},
         "sequence.json": {"_aide": HELP["sequence.json"], "system_prompt": _lines(SEQUENCE_PROMPT.rstrip()),
                           "options": dict(SEQUENCE_OPTIONS)},
+        "decoupage.json": {"_aide": HELP["decoupage.json"], "system_prompt": _lines(DECOUPAGE_PROMPT.rstrip()),
+                           "options": dict(DECOUPAGE_OPTIONS)},
+        "adaptation.json": {"_aide": HELP["adaptation.json"], "system_prompt": _lines(ADAPTATION_PROMPT.rstrip()),
+                            "options": dict(ADAPTATION_OPTIONS)},
     }
 
 
@@ -902,9 +992,11 @@ def _apply(name, content, data):
             data["raw_options"] = dict(options)
         if "default_request" in content:
             data["raw_request"] = _text(content["default_request"], "default_request").strip() or RAW_DEFAULT_REQUEST
-    elif name in ("correction.json", "correction_wan.json", "amelioration.json", "sequence.json"):
+    elif name in ("correction.json", "correction_wan.json", "amelioration.json", "sequence.json", "decoupage.json",
+                  "adaptation.json"):
         prefix = {"correction.json": "correction", "correction_wan.json": "wan_correction",
-                  "amelioration.json": "improve", "sequence.json": "sequence"}[name]
+                  "amelioration.json": "improve", "sequence.json": "sequence", "decoupage.json": "decoupage",
+                  "adaptation.json": "adaptation"}[name]
         if "system_prompt" in content:
             text = _text(content["system_prompt"], "system_prompt").strip()
             if not text:
@@ -966,6 +1058,10 @@ def load_data(folder=None) -> dict:
                 wan_correction_negative=True,
                 improve_system=IMPROVE_PROMPT.rstrip(), improve_options=dict(IMPROVE_OPTIONS), improve_negative=True,
                 sequence_system=SEQUENCE_PROMPT.rstrip(), sequence_options=dict(SEQUENCE_OPTIONS), sequence_negative=False,
+                decoupage_system=DECOUPAGE_PROMPT.rstrip(), decoupage_options=dict(DECOUPAGE_OPTIONS),
+                decoupage_negative=False,
+                adaptation_system=ADAPTATION_PROMPT.rstrip(), adaptation_options=dict(ADAPTATION_OPTIONS),
+                adaptation_negative=False,
                 used=[], warnings=[], folder=str(folder))
     for name in DATA_FILES:
         path = folder / name
@@ -1117,6 +1213,35 @@ def build_wan_correction_message(prompt: str, want_negative: bool, target: str =
     return "\n".join(lines)
 
 
+def build_decoupage_message(description: str, context=None, has_image: bool = False) -> str:
+    """Message de « ✨ Créer avec Ollama… » (⑦). context : dict(seconds=durée totale voulue ou None, plans=nombre de
+    plans voulu ou None, fps)."""
+    context = context or {}
+    lines = ["Plan a chained image-to-video sequence from this description. Keep everything it says."]
+    seconds, plans = context.get("seconds"), context.get("plans")
+    lines.append(f"Total length wanted: about {int(seconds)} seconds." if seconds else
+                 "Total length: choose it from the description (usually 10 to 25 seconds).")
+    lines.append(f"Number of shots wanted: exactly {int(plans)}." if plans else
+                 "Number of shots: choose it from the description (usually 3 to 6).")
+    lines.append("Each shot lasts 2, 3, 4 or 5 seconds.")
+    lines.append("The start image is attached: it is the first frame of shot 1, so write no \"Départ\" line."
+                 if has_image else "No start image is attached: write the \"Départ\" line (prompt for Chroma).")
+    lines.append(SEVERAL_PEOPLE_WAN)
+    lines += ["", "<description>", description.strip(), "</description>"]
+    return "\n".join(lines)
+
+
+def build_adaptation_message(plans_text: str, has_image: bool = False) -> str:
+    """Message de « 🔁 Adapter les plans à l'image de départ… » (⑦) : plans actuels au format texte."""
+    lines = ["Adapt these shots to the attached start image. Keep the number of shots, their durations and their "
+             "actions." if has_image else
+             "No start image could be attached (the model cannot read images): only make the shots consistent with "
+             "each other, keeping their number, durations and actions."]
+    lines.append(SEVERAL_PEOPLE_WAN)
+    lines += ["", "<shots>", plans_text.strip(), "</shots>"]
+    return "\n".join(lines)
+
+
 def build_sequence_message(prompt: str, context=None, seconds=None, has_image: bool = False) -> str:
     """Message d'amélioration d'un plan de séquence (⑦) : fil conducteur, plans précédents, durée, image de départ.
     context : dict(thread, previous=[prompts des plans précédents], index (0 = premier plan), total)."""
@@ -1180,7 +1305,7 @@ class Job:
         self.target = target if target in CORRECTION_TARGETS else "chroma"
         self.seconds = seconds
         # no_negative : le modèle tourne sans négatif (CFG 1) ; pas de négatif proposé, négations réécrites
-        self.no_negative = (bool(no_negative) or self.target == "sequence") and bool(correct)
+        self.no_negative = (bool(no_negative) or self.target in SEQUENCE_TARGETS) and bool(correct)
         self.sequence = dict(sequence or {})   # ⑦ : fil conducteur, plans précédents, rang du plan
         self.want_negative = bool(want_negative) and self.correct and not self.no_negative
         # « ✨ Corriger pour Chroma » : négatif propre à l'image écrit à chaque correction (negatif_specifique.json)
@@ -1195,8 +1320,8 @@ class Job:
             if self.target == "chroma":
                 self.image_path = None
         self.negative, self.remark = negative or "", remark or ""   # amélioration : négatif utilisé, remarque
-        prefix = {"chroma": "correction", "improve": "improve", "sequence": "sequence"}.get(self.target,
-                                                                                          "wan_correction")
+        prefix = {"chroma": "correction", "improve": "improve", "sequence": "sequence", "decoupage": "decoupage",
+                  "adaptation": "adaptation"}.get(self.target, "wan_correction")
         self.options = dict(self.data[f"{prefix}_options"] if self.correct else self.data["options"])
         if temperature is not None:
             self.options["temperature"] = float(temperature)
@@ -1296,6 +1421,16 @@ class Job:
                 system = self.data["improve_system"]
                 message = {"role": "user", "content": build_improve_message(
                     self.request, self.negative, self.remark, self.no_negative, self.want_negative)}
+                if images:
+                    message["images"] = images
+            elif self.target in ("decoupage", "adaptation"):
+                if self.target == "decoupage":
+                    system = self.data.get("decoupage_system") or DECOUPAGE_PROMPT.rstrip()
+                    content = build_decoupage_message(self.request, self.sequence, bool(images))
+                else:
+                    system = self.data.get("adaptation_system") or ADAPTATION_PROMPT.rstrip()
+                    content = build_adaptation_message(self.request, bool(images))
+                message = {"role": "user", "content": content}
                 if images:
                     message["images"] = images
             elif self.target == "sequence":

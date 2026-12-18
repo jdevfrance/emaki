@@ -6704,6 +6704,273 @@ class S2VTab(CorrectionMixin, ttk.Frame):
 
 
 
+class SequenceOllamaDialog(tk.Toplevel):
+    """⑦ Séquence, avec le modèle d'Ollama de l'onglet ✍ :
+    - mode « create » (« ✨ Créer avec Ollama… ») : une description libre devient une séquence complète (prompt
+      Chroma de l'image de départ si aucune image n'est envoyée, fil conducteur, plans et durées) ; decoupage.json ;
+    - mode « adapt » (« 🔁 Adapter les plans à l'image de départ… ») : les plans actuels sont relus d'après la vraie
+      image de départ, sans changer leur nombre, leur durée ni leur action ; adaptation.json.
+    La proposition s'affiche au format texte des plans (« 1 (5 s) : … »), modifiable ; « Remplacer les plans » la
+    charge dans l'onglet (comme « 📄 Charger un texte… »). Sans Ollama : message, rien ne plante."""
+
+    TITLES = {"create": "Créer la séquence avec Ollama", "adapt": "Adapter les plans à l'image de départ"}
+    FILES = {"create": "decoupage.json", "adapt": "adaptation.json"}
+    LENGTHS = ["Auto", "10 s", "15 s", "20 s", "25 s", "30 s", "45 s", "60 s"]
+    COUNTS = ["Auto"] + [str(n) for n in range(2, 11)]
+
+    def __init__(self, tab, mode="create"):
+        super().__init__(tab)
+        self.tab, self.app = tab, tab.app
+        self.mode = mode if mode in self.TITLES else "create"
+        self.events = queue.Queue()
+        self.worker = None   # vu par App.gpu_busy() : pas de génération pendant la demande
+        self.job = None
+        self.answer = ""
+        self.image = tab.seq.start_image
+        self.title(self.TITLES[self.mode])
+        self.configure(bg=CARD)
+        self.transient(tab.winfo_toplevel())
+        self.minsize(820, 540)
+        self._thumb = None
+        self._build()
+        center_window(self, 1150, 740)
+        self.protocol("WM_DELETE_WINDOW", lambda: self._close(force=True))
+        self.bind("<Escape>", lambda e: self._close(force=True))
+        self._poll_job = self.after(100, self._poll)
+        if self.mode == "adapt":
+            self.start()
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        body = ttk.Frame(self, padding=18, style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x")
+        if self.image:   # ce que le modèle regarde
+            try:
+                with Image.open(self.image) as im:
+                    thumb = im.convert("RGB")
+                thumb.thumbnail((140, 90), Image.Resampling.LANCZOS)
+                self._thumb = ImageTk.PhotoImage(thumb)
+                ttk.Label(head, image=self._thumb, style="Inner.TLabel").pack(side="right", padx=(12, 0))
+            except Exception:
+                self._thumb = None
+        icon = "✨" if self.mode == "create" else "🔁"
+        ttk.Label(head, text=f"{icon}  " + self.TITLES[self.mode], style="CardTitle.TLabel").pack(anchor="w")
+        self.info = ttk.Label(head, text="", style="Muted.TLabel", justify="left", wraplength=920)
+        self.info.pack(anchor="w", pady=(4, 10))
+
+        buttons = ttk.Frame(body, style="Inner.TFrame")
+        buttons.pack(side="bottom", fill="x", pady=(12, 0))
+        self.start_btn = ttk.Button(buttons, text="✨  Proposer" if self.mode == "create" else "↻  Recommencer",
+                                    command=self.start)
+        self.start_btn.pack(side="left")
+        think = ttk.Checkbutton(buttons, variable=self.app.prompt_ia.think_var,
+                                text="Réflexion (thinking) : plus lent, meilleur")
+        think.pack(side="left", padx=(14, 0))
+        self.apply_btn = ttk.Button(buttons, text="Remplacer les plans", style="Accent.TButton",
+                                    command=self._apply, state="disabled")
+        self.apply_btn.pack(side="right")
+        self.cancel_btn = ttk.Button(buttons, text="Fermer", command=self._close)
+        self.cancel_btn.pack(side="right", padx=(0, 8))
+        self.status = ttk.Label(body, text="", style="Muted.TLabel", justify="left", wraplength=1080)
+        self.status.pack(side="bottom", anchor="w", pady=(8, 0))
+        self.notes = ttk.Label(body, text="", style="Inner.TLabel", justify="left", wraplength=1080)
+        self.notes.pack(side="bottom", anchor="w", pady=(10, 0))
+
+        cols = ttk.Frame(body, style="Inner.TFrame")
+        cols.pack(fill="both", expand=True)
+        cols.columnconfigure(0, weight=1, uniform="col")
+        cols.columnconfigure(1, weight=1, uniform="col")
+        cols.rowconfigure(1, weight=1)
+        left_title = ("Votre description (ce qui se passe, dans l'ordre ; Ctrl+Entrée : proposer)"
+                      if self.mode == "create" else "Plans actuels (modifiables ; Ctrl+Entrée : recommencer)")
+        ttk.Label(cols, text=left_title, style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(cols, text="Proposition (modifiable avant de remplacer)", style="Muted.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+        left = ttk.Frame(cols, style="Inner.TFrame")
+        left.grid(row=1, column=0, sticky="nsew")
+        self.source = text_area(left, 12)
+        self.source.pack(fill="both", expand=True)
+        self.source.bind("<Control-Return>", lambda e: (self.start(), "break")[1])
+        if self.mode == "create":
+            self.source.insert("1.0", getattr(self.tab, "last_description", ""))
+            opts = ttk.Frame(left, style="Inner.TFrame")
+            opts.pack(fill="x", pady=(8, 0))
+            ttk.Label(opts, text="Durée totale", style="Muted.TLabel").pack(side="left")
+            self.length_var = tk.StringVar(value="Auto")
+            ttk.Combobox(opts, textvariable=self.length_var, values=self.LENGTHS, state="readonly",
+                         width=7).pack(side="left", padx=(6, 14))
+            ttk.Label(opts, text="Plans", style="Muted.TLabel").pack(side="left")
+            self.count_var = tk.StringVar(value="Auto")
+            ttk.Combobox(opts, textvariable=self.count_var, values=self.COUNTS, state="readonly",
+                         width=6).pack(side="left", padx=(6, 0))
+            self.use_image_var = tk.BooleanVar(value=bool(self.image))
+            use = ttk.Checkbutton(left, variable=self.use_image_var,
+                                  text="Partir de l'image de départ actuelle (sinon Ollama écrit son prompt Chroma)")
+            use.pack(anchor="w", pady=(8, 0))
+            if not self.image:
+                use.configure(state="disabled")
+            Tooltip(use, lambda: "Cochée : l'image de départ est envoyée à Ollama, qui écrit le plan 1 à partir "
+                                 "d'elle. Décochée (ou pas d'image) : Ollama écrit aussi une ligne « Départ : », le "
+                                 "prompt de l'image de départ ; Chroma la créera (réglages de ②).")
+        else:
+            self.source.insert("1.0", sequence.plans_to_text(self.tab.seq))
+        self.source.edit_reset()
+        self.result = text_area(cols, 12)
+        self.result.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
+        self.result.bind("<KeyRelease>", lambda e: self._check_result(), add="+")
+        self.source.focus_set()
+
+    def _status(self, text, warning=False):
+        self.status.configure(text=text, foreground=WARNING if warning else MUTED)
+
+    # ------------------------------------------------------------------ demande
+    def start(self):
+        if self.worker and self.worker.is_alive():
+            return
+        request = self.source.get("1.0", "end").strip()
+        if not request:
+            self._status("Écrivez d'abord la description de la séquence (à gauche)." if self.mode == "create"
+                         else "Aucun plan à adapter.", warning=True)
+            return
+        if self.app.is_busy():
+            return
+        ia = self.app.prompt_ia
+        free = bool(ia.free_chroma_var.get())
+        freed = release_gpu_models() if free else []
+        data = ia._data()
+        think = bool(ia.think_var.get())
+        vision = getattr(ia, "ollama_vision", None)
+        send_image = self.image and vision is not False and (
+            self.mode == "adapt" or bool(self.use_image_var.get()))
+        context = None
+        if self.mode == "create":
+            self.tab.last_description = request
+            length = self.length_var.get()
+            count = self.count_var.get()
+            context = dict(seconds=int(length.split()[0]) if length[0].isdigit() else None,
+                           plans=int(count) if count.isdigit() else None, fps=self.tab._fps())
+        target = "decoupage" if self.mode == "create" else "adaptation"
+        self.job = prompt_ia.Job(ia.model_var.get(), request, image_path=str(self.image) if send_image else None,
+                                 keep_loaded=ia.keep_loaded_var.get(),
+                                 data=data if f"{target}_system" in data else None, think=think, correct=True,
+                                 target=target, free_others=free, sequence=context)
+        name = self.FILES[self.mode]
+        warning = next((w for w in data.get("warnings", []) if w.startswith(name)), "")
+        used = name in data.get("used", [])
+        image_text = ("envoyée" if send_image else "non lue (modèle sans vision)" if self.image and vision is False
+                      else "non envoyée : Ollama écrit le prompt Chroma" if self.mode == "create" else "aucune")
+        vram = (" · VRAM libérée avant : " + (", ".join(freed) if freed else "rien à libérer")) if free else ""
+        self.info.configure(text=f"Modèle : {self.job.model} · Réflexion : {'oui' if think else 'non'} (réglages de "
+                                 f"l'onglet ✍) · Consigne : {warning or (name if used else 'par défaut')} · Image de "
+                                 f"départ : {image_text}{vram}.", foreground=WARNING if warning else MUTED)
+        job, events = self.job, self.events
+
+        def run():
+            try:
+                text = job.run(on_text=lambda chunk: events.put(("chunk", chunk)),
+                               log=lambda msg: events.put(("log", msg)),
+                               on_thinking=lambda chunk: events.put(("think", chunk)))
+                events.put(("done", text))
+            except prompt_ia.Cancelled:
+                events.put(("cancelled", None))
+            except prompt_ia.PromptIAError as e:
+                events.put(("error", str(e)))
+            except Exception as e:   # erreur imprévue : affichée, jamais fatale
+                events.put(("error", f"Erreur inattendue : {e}\n\n{traceback.format_exc(limit=3)}"))
+
+        self.answer = ""
+        self.result.delete("1.0", "end")
+        self.notes.configure(text="")
+        self.apply_btn.configure(state="disabled")
+        self.start_btn.configure(state="disabled")
+        self.cancel_btn.configure(text="■  Arrêter")
+        self._status("Ollama réfléchit…" if think else "Ollama écrit la séquence…")
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "chunk":
+                    self.answer += payload
+                    self.result.insert("end", payload)
+                    self.result.see("end")
+                elif kind == "think":
+                    self._status("Réflexion du modèle en cours…")
+                elif kind == "log":
+                    self._status(payload)
+                else:
+                    self.start_btn.configure(state="normal")
+                    self.cancel_btn.configure(text="Fermer")
+                    if getattr(self.job, "ollama_started", False):
+                        self.app.prompt_ia.check_ollama()
+                    if kind == "done":
+                        self._finish(payload)
+                    elif kind == "cancelled":
+                        self._status("Arrêté.", warning=True)
+                    else:
+                        self._status("Échec — voir le message.", warning=True)
+                        messagebox.showerror(self.TITLES[self.mode], payload, parent=self)
+        except queue.Empty:
+            pass
+        try:
+            self._poll_job = self.after(100, self._poll)
+        except tk.TclError:
+            pass
+
+    def _finish(self, text):
+        plans_text, notes = sequence.split_ollama_answer(text or self.answer)
+        self.result.delete("1.0", "end")
+        self.result.insert("1.0", plans_text)
+        self.result.edit_reset()
+        self.notes.configure(text="\n".join("• " + n for n in notes))
+        self._check_result()
+
+    def _check_result(self):
+        """Compte les plans de la proposition ; « Remplacer » seulement s'il y en a."""
+        content = sequence.read_plans_text(self.result.get("1.0", "end"), self.tab._fps())
+        plans = [p for p in content["plans"] if p[0]]
+        if not plans:
+            self.apply_btn.configure(state="disabled")
+            if not (self.worker and self.worker.is_alive()) and self.result.get("1.0", "end").strip():
+                self._status("Aucun plan lisible dans la proposition (format attendu : « 1 (5 s) : … »).",
+                             warning=True)
+            return
+        total = sum(n or 81 for _, n in plans) - (len(plans) - 1)
+        seconds = total / max(self.tab._fps(), 1)
+        start = " · prompt de l'image de départ inclus" if content["start"] else ""
+        self._status(f"{len(plans)} plan(s), environ {seconds:.0f} s{start}. Modifiable à droite ; « Remplacer les "
+                     "plans » les charge dans l'onglet.")
+        self.apply_btn.configure(state="normal")
+
+    def _apply(self):
+        text = self.result.get("1.0", "end")
+        mode = "prompt" if self.mode == "create" and not (self.image and self.use_image_var.get()) else None
+        if self.tab.apply_plans_text(text, source="la proposition d'Ollama", title=self.TITLES[self.mode],
+                                     parent=self, start_mode=mode):
+            if self.app.prompt_ia.keep_loaded_var.get():   # déchargé avant que Wan ou Chroma reprenne
+                threading.Thread(target=prompt_ia.unload, args=(self.job.model,), daemon=True).start()
+            self._close()
+
+    def _close(self, force=False):
+        if self.worker and self.worker.is_alive() and self.job:
+            self.job.cancel()
+            if not force and self.cancel_btn.cget("text").startswith("■"):
+                self.cancel_btn.configure(text="Fermer")
+                self._status("Arrêt demandé…", warning=True)
+                return
+        try:
+            self.after_cancel(self._poll_job)
+        except (tk.TclError, ValueError):
+            pass
+        if getattr(self.app, "sequence_dialog", None) is self:
+            self.app.sequence_dialog = None
+        self.destroy()
+
+
 class SequenceTab(ttk.Frame):
     FORMAT_OF_T2I = "Format de ② (Texte → Image)"
 
@@ -6750,6 +7017,7 @@ class SequenceTab(ttk.Frame):
     def _build_sidebar(self, left):
         gap = dict(fill="x", pady=(0, 14))
         self.lockable = []   # champs grisés pendant la génération
+        self.last_description = ""   # dernière description donnée à « ✨ Créer avec Ollama… » (rouvre la fenêtre)
 
         # Séquence
         outer, body = card(left, "Séquence")
@@ -6773,6 +7041,14 @@ class SequenceTab(ttk.Frame):
         self.lockable += [self.new_btn, self.open_btn]
         Tooltip(self.open_btn, lambda: "Rouvrir une séquence (son fichier sequence.json) pour la reprendre ou la "
                                        "modifier : les plans déjà faits sont gardés.")
+        self.create_ollama_btn = ttk.Button(body, text="✨  Créer avec Ollama…", command=lambda: self.open_ollama("create"))
+        self.create_ollama_btn.pack(fill="x", pady=(8, 0))
+        Tooltip(self.create_ollama_btn, lambda: "Décrivez la séquence en quelques phrases (ce qui se passe, dans l'ordre, "
+                                                "la durée voulue) : Ollama (modèle de l'onglet ✍) propose le prompt de "
+                                                "l'image de départ, le fil conducteur et les plans avec leur durée. Vous "
+                                                "relisez, modifiez, puis « Remplacer les plans ». Consigne : "
+                                                "decoupage.json.")
+        self.lockable.append(self.create_ollama_btn)
         self.folder_label = self._note(body, "")
 
         # Départ : une image, ou un prompt dont Chroma crée l'image
@@ -6870,6 +7146,13 @@ class SequenceTab(ttk.Frame):
         load_txt = ttk.Button(row, text="📄  Charger un texte…", command=self.import_text)
         load_txt.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.lockable.append(load_txt)
+        self.adapt_btn = ttk.Button(body, text="🔁  Adapter les plans à l'image de départ…",
+                                    command=lambda: self.open_ollama("adapt"))
+        self.adapt_btn.pack(fill="x", pady=(8, 0))
+        Tooltip(self.adapt_btn, lambda: "Ollama regarde la vraie image de départ (choisie, ou créée par Chroma) et "
+                                        "corrige dans les plans ce qui ne colle pas : sujet, vêtements, directions, "
+                                        "lieu. Nombre de plans, durées et actions gardés. Consigne : adaptation.json.")
+        self.lockable.append(self.adapt_btn)
         Tooltip(save_txt, lambda: "Enregistre les prompts dans un fichier texte simple : « 1 (5,1 s) : … », « 2 (3,1 s) : "
                                   "… » (durée de chaque plan entre parenthèses ; et "
                                   "« Fil conducteur : … » s'il y en a un), à garder, modifier dans le Bloc-notes ou "
@@ -7397,6 +7680,32 @@ class SequenceTab(ttk.Frame):
         self._refresh_strip()
         self._schedule_save()
 
+    # ------------------------------------------------------------------ Ollama : créer, adapter
+    def open_ollama(self, mode):
+        """« ✨ Créer avec Ollama… » ou « 🔁 Adapter les plans à l'image de départ… » (SequenceOllamaDialog)."""
+        dialog = getattr(self.app, "sequence_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            dialog.focus_set()
+            return None
+        if self.worker and self.worker.is_alive():
+            return None
+        self._prompt_changed()
+        if mode == "adapt":
+            if not self.seq.start_image:
+                messagebox.showinfo("Adapter les plans", "Pas encore d'image de départ : choisissez-la, ou créez-la "
+                                                         "(« 🎨 Créer l'image de départ »), puis adaptez les plans.",
+                                    parent=self.winfo_toplevel())
+                return None
+            if not any(p.prompt.strip() for p in self.seq.plans):
+                messagebox.showinfo("Adapter les plans", "Aucun plan à adapter : écrivez d'abord les plans.",
+                                    parent=self.winfo_toplevel())
+                return None
+        if self.app.is_busy():
+            return None
+        self.app.sequence_dialog = SequenceOllamaDialog(self, mode)
+        return self.app.sequence_dialog
+
     # ------------------------------------------------------------------ texte simple
     def export_text(self, path=None):
         """Les prompts et durées dans un fichier texte « 1 (5,1 s) : … » (voir sequence.plans_to_text)."""
@@ -7439,15 +7748,23 @@ class SequenceTab(ttk.Frame):
         except OSError as e:
             messagebox.showerror("Charger un texte", f"Lecture impossible :\n{e}", parent=self.winfo_toplevel())
             return False
+        return self.apply_plans_text(text, source=Path(path).name)
+
+    def apply_plans_text(self, text, source="", title="Charger un texte", parent=None, start_mode=None):
+        """Remplace les plans par ceux d'un texte « 1 (5 s) : … » (fichier, ou proposition d'Ollama). Les plans du
+        début dont le prompt et la durée sont les mêmes restent faits ; la case Ollama est gardée par numéro.
+        start_mode : « prompt » pour passer au départ par prompt si le texte a une ligne « Départ : »."""
+        if self.worker and self.worker.is_alive():
+            return False
+        parent = parent or self.winfo_toplevel()
         self.seq.fps = self._fps()
         content = sequence.read_plans_text(text, self.seq.fps)
         thread, parsed = content["thread"], content["plans"]
         parsed = [(p, n) for p, n in parsed if p]
         prompts = [p for p, _ in parsed]
         if not prompts:
-            messagebox.showwarning("Charger un texte", "Aucun plan trouvé dans ce fichier.\n\nFormat attendu : une "
-                                                      "ligne par plan, « 1 : phrase », « 2 : phrase »…",
-                                   parent=self.winfo_toplevel())
+            messagebox.showwarning(title, "Aucun plan trouvé.\n\nFormat attendu : une ligne par plan, « 1 (5 s) : "
+                                          "phrase », « 2 (3 s) : phrase »…", parent=parent)
             return False
         self._prompt_changed()
         old = self.seq.plans
@@ -7458,9 +7775,8 @@ class SequenceTab(ttk.Frame):
         redo = [i for i in range(kept, len(old)) if old[i].status != "todo"]
         has_text = any(p.prompt.strip() for p in old)
         if has_text and not messagebox.askyesno(
-                "Charger un texte", f"Remplacer les {len(old)} plan(s) actuels par les {len(prompts)} plan(s) du "
-                                    "fichier ?" + (f"\n\nLes plans {kept + 1} et suivants seront à refaire."
-                                                    if redo else ""), parent=self.winfo_toplevel()):
+                title, f"Remplacer les {len(old)} plan(s) actuels par ces {len(prompts)} plan(s) ?"
+                       + (f"\n\nLes plans {kept + 1} et suivants seront à refaire." if redo else ""), parent=parent):
             return False
         plans = []
         for i, (prompt, frames) in enumerate(parsed):
@@ -7477,12 +7793,12 @@ class SequenceTab(ttk.Frame):
             self.seq.thread = thread
         if content["start"]:   # ligne « Départ : » : prompt de l'image de départ
             self.seq.start_prompt = content["start"]
-            if not self.seq.start_image or self.seq.start_image_prompt:
+            if start_mode == "prompt" or not self.seq.start_image or self.seq.start_image_prompt:
                 self.seq.start_mode = "prompt"
         self.current = min(self.current, len(plans) - 1)
         self._refresh_all()
         self._schedule_save()
-        self.panel.write(f"{len(plans)} plan(s) chargé(s) depuis {Path(path).name}"
+        self.panel.write(f"{len(plans)} plan(s) chargé(s)" + (f" depuis {source}" if source else "")
                          + (f" ; {kept} plan(s) inchangé(s) gardé(s)" if kept else "") + ".")
         return True
 
@@ -7644,6 +7960,9 @@ class SequenceTab(ttk.Frame):
             messagebox.showerror("Image de départ", f"Image illisible :\n{e}", parent=self.winfo_toplevel())
             return
         self.panel.write(f"Image de départ créée par Chroma : {path}")
+        if any(p.prompt.strip() for p in self.seq.plans):
+            self.panel.write("Astuce : « 🔁 Adapter les plans à l'image de départ… » fait relire les plans par Ollama "
+                             "d'après cette image.")
 
     # ------------------------------------------------------------------ image de départ
     def _browse_image(self):
@@ -7999,12 +8318,13 @@ class SequenceTab(ttk.Frame):
         if self.seq.folder:
             self.save()
         return dict(folder=self.seq.folder, root=self.root_var.get(), current=self.current,
-                    keep_wan=bool(self.keep_wan_var.get()))
+                    keep_wan=bool(self.keep_wan_var.get()), description=self.last_description)
 
     def set_state(self, state):
         if state.get("root"):
             self.root_var.set(state["root"])
         self.keep_wan_var.set(bool(state.get("keep_wan", True)))
+        self.last_description = str(state.get("description") or "")
         folder = state.get("folder")
         if folder and (Path(folder) / sequence.FILE).is_file():
             try:
@@ -9728,7 +10048,7 @@ class App(CorrectionMixin, tk.Tk):
     def gpu_busy(self):
         """Vrai si une génération (ou un appel à Ollama) occupe le GPU ; sans message."""
         tabs = [getattr(self, name, None) for name in ("t2i", "i2i", "faceswap", "s2v", "prompt_ia", "sequence_tab")]
-        dialogs = [getattr(self, name, None) for name in ("correction_dialog", "improve_dialog")]
+        dialogs = [getattr(self, name, None) for name in ("correction_dialog", "improve_dialog", "sequence_dialog")]
         workers = [getattr(self, "worker", None)] + [getattr(t, "worker", None) for t in tabs if t is not None]
         workers += [getattr(d, "worker", None) for d in dialogs if d is not None]
         return any(w is not None and w.is_alive() for w in workers)
