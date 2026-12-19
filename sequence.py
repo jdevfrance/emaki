@@ -82,6 +82,7 @@ class Plan:
     seed: int | None = None        # seed utilisé
     error: str = ""
     link_frame: str = ""           # dernière image aux couleurs recalées (départ du plan suivant), vide sinon
+    reseed: int = 0                # +1 à chaque « ↻ Refaire » : un autre seed, donc un autre résultat
 
     @property
     def done(self) -> bool:
@@ -254,9 +255,22 @@ class Sequence:
         rng = rng or random
         if self.seed_mode == "random" or self.seed is None:
             return rng.randrange(2 ** 32)
+        reseed = self.plans[index].reseed if 0 <= index < len(self.plans) else 0
+        base = int(self.seed) + reseed * 1000003   # plan refait : seed décalé, reproductible
         if self.seed_mode == "fixed":
-            return int(self.seed)
-        return (int(self.seed) + index) % (2 ** 32)
+            return base % (2 ** 32)
+        return (base + index) % (2 ** 32)
+
+    def redo_from(self, index: int) -> list[int]:
+        """« ↻ Refaire » sous un raccord : le plan `index` (qui finit sur ce raccord) et les suivants sont à refaire,
+        avec d'autres seeds ; les plans d'avant sont gardés. Renvoie les plans à refaire."""
+        if not 0 <= index < len(self.plans):
+            return []
+        for plan in self.plans[index:]:
+            plan.reseed += 1
+        self.invalidate_from(index)
+        self.output = ""
+        return list(range(index, len(self.plans)))
 
     # ------------------------------------------------------------------ sauvegarde
     def to_dict(self) -> dict:

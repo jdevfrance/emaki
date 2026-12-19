@@ -183,6 +183,10 @@ def setup_style(root):
                     lightcolor=ACCENT_SOFT, darkcolor=ACCENT_SOFT, padding=(10, 6), font=("Segoe UI Semibold", 10))
     style.map("StepCurrent.TButton", background=[("active", HOVER)])
     style.configure("StepSep.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 11))
+    style.configure("Mini.TButton", background=CARD, foreground=TEXT, bordercolor=BORDER, lightcolor=CARD,
+                    darkcolor=CARD, padding=(6, 2), font=("Segoe UI", 9))
+    style.map("Mini.TButton", background=[("active", HOVER), ("disabled", DISABLED_BG)],
+              foreground=[("disabled", DISABLED_FG)])
     style.configure("Flash.TButton", background=ACCENT_SOFT, foreground=TEXT, bordercolor=ACCENT, lightcolor=ACCENT,
                     darkcolor=ACCENT, padding=(12, 7))
 
@@ -8025,7 +8029,7 @@ class SequenceTab(ttk.Frame):
         # raccords : image de départ puis dernière image de chaque plan
         strip_outer, strip = card(right, "Raccords")
         strip_outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
-        self.strip_canvas = tk.Canvas(strip, height=92, highlightthickness=0, bg=CARD)
+        self.strip_canvas = tk.Canvas(strip, height=124, highlightthickness=0, bg=CARD)
         self.strip_canvas.pack(fill="x")
         self.strip_scroll = ttk.Scrollbar(strip, orient="horizontal", command=self.strip_canvas.xview)
         self.strip_canvas.configure(xscrollcommand=self._strip_scrolled)
@@ -8228,6 +8232,44 @@ class SequenceTab(ttk.Frame):
             ttk.Label(box, text=text, style="Muted.TLabel").pack()
             target = 0 if index is None else index
             label.bind("<Button-1>", lambda e, t=target: self.select_plan(t))
+            running = bool(self.worker and self.worker.is_alive())
+            if index is not None and self.seq.plans[index].done:   # raccord raté : refaire le plan qui y finit
+                redo = ttk.Button(box, text="↻ Refaire", style="Mini.TButton",
+                                  command=lambda i=index: self.redo_from(i),
+                                  state="disabled" if running else "normal")
+                redo.pack(pady=(4, 0))
+                Tooltip(redo, lambda i=index: f"Refait le plan {i + 1} (celui qui finit sur ce raccord) et les plans "
+                                              "suivants, avec d'autres seeds. Les plans d'avant sont gardés.")
+            elif index is None and self.seq.start_mode == "prompt" and self.seq.start_image:
+                redo = ttk.Button(box, text="↻ Recréer", style="Mini.TButton", command=self.create_start_image,
+                                  state="disabled" if running else "normal")
+                redo.pack(pady=(4, 0))
+                Tooltip(redo, lambda: "Chroma recrée l'image de départ (tous les plans seront à refaire).")
+
+    def redo_from(self, index):
+        """« ↻ Refaire » sous le raccord « fin N » : plans N et suivants refaits (autres seeds), puis assemblage ;
+        les plans 1 à N−1 ne sont pas recalculés."""
+        if self.worker and self.worker.is_alive():
+            return
+        if self.app.is_busy():
+            return
+        count = len(self.seq.plans) - index
+        kept = (f"Les plans 1 à {index} sont gardés." if index > 1 else
+                "Le plan 1 est gardé." if index == 1 else "Aucun plan n'est gardé.")
+        what = f"le plan {index + 1}" + (f" et les {count - 1} suivants" if count > 2 else
+                                         " et le suivant" if count == 2 else "")
+        if not messagebox.askyesno("Refaire depuis ce raccord",
+                                   f"Refaire {what}, avec d'autres seeds ?\n\n{kept} Les anciens clips sont "
+                                   "remplacés.", parent=self.winfo_toplevel()):
+            return
+        self.seq.redo_from(index)
+        self.panel.write(f"Reprise depuis le raccord du plan {index + 1} : {what} à refaire.")
+        self.select_plan(index)
+        self._refresh_tree()
+        self._refresh_strip()
+        self._refresh_used()
+        self._schedule_save()
+        self._generate()
 
     def _update_buttons(self):
         running = bool(self.worker and self.worker.is_alive())
@@ -8983,6 +9025,7 @@ class SequenceTab(ttk.Frame):
             session = WanSession()   # modèles Wan gardés d'un plan à l'autre, rendus à la fin (voir _run)
         self.worker = threading.Thread(target=self._run, args=(base, improver, only, maker, session), daemon=True)
         self.worker.start()
+        self._refresh_strip()   # boutons « ↻ Refaire » grisés pendant la génération
         self._update_buttons()
 
     def _run(self, base, improver, only, maker=None, session=None):

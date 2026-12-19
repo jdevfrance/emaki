@@ -222,7 +222,9 @@ assemblés en `sequence.mp4`.
   taille est calculée une fois, d'après l'image de départ, et gardée pour tous les plans. Sans prompt négatif
   (Wan AIO, CFG 1). Seed : incrémenté à chaque plan (par défaut), fixe ou aléatoire.
 - **Raccords** : la bande sous l'aperçu montre l'image de départ et la dernière image de chaque plan (clic : ce
-  plan). « ▶ Séquence entière » montre la vidéo assemblée (aperçu : 30 premières secondes ; « Ouvrir dans le
+  plan). **↻ Refaire**, sous un raccord raté : refait le plan qui finit sur ce raccord et tous les suivants, avec
+  d'autres seeds (après confirmation), puis réassemble ; les plans d'avant ne sont pas recalculés. **↻ Recréer**,
+  sous l'image de départ créée par Chroma : nouvelle image de départ (tous les plans à refaire). « ▶ Séquence entière » montre la vidéo assemblée (aperçu : 30 premières secondes ; « Ouvrir dans le
   lecteur » pour tout voir).
 
 Chaque séquence a son dossier, créé dès qu'elle a une image ou un prompt (dossier des séquences réglable dans
