@@ -6780,13 +6780,20 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.image = tab.seq.start_image
         self.title(self.TITLES[self.mode])
         self.configure(bg=CARD)
-        self.transient(tab.winfo_toplevel())
+        # Fenêtre indépendante (pas « transient ») : sous Windows, elle garde ses boutons Réduire et Agrandir.
+        self.zoomed = False
         self.minsize(900, 600)
         self._thumb = None
         self._build()
         center_window(self, 1240, 820)
+        if getattr(tab, "dialog_zoomed", False):   # plein écran choisi la dernière fois
+            self.after(50, lambda: self._set_zoomed(True))
+        self.lift()
+        self.focus_force()
         self.protocol("WM_DELETE_WINDOW", lambda: self._close(force=True))
         self.bind("<Escape>", lambda e: self._close(force=True))
+        self.bind("<F11>", lambda e: self.toggle_zoom())
+        self.bind("<Configure>", self._on_resize, add="+")
         self._poll_job = self.after(100, self._poll)
         self._refresh_buttons()
         if self.mode == "adapt":
@@ -6807,6 +6814,10 @@ class SequenceOllamaDialog(tk.Toplevel):
                 ttk.Label(head, image=self._thumb, style="Inner.TLabel").pack(side="right", padx=(12, 0))
             except Exception:
                 self._thumb = None
+        self.zoom_btn = ttk.Button(head, text="⛶  Plein écran", command=self.toggle_zoom)
+        self.zoom_btn.pack(side="right", anchor="n", padx=(12, 0))
+        Tooltip(self.zoom_btn, lambda: "Agrandit la fenêtre à tout l'écran, ou la remet à sa taille (F11). Emaki "
+                                       "retient le choix pour la prochaine ouverture.")
         icon = "✨" if self.mode == "create" else "🔁"
         ttk.Label(head, text=f"{icon}  " + self.TITLES[self.mode], style="CardTitle.TLabel").pack(anchor="w")
         self.info = ttk.Label(head, text="", style="Muted.TLabel", justify="left", wraplength=980)
@@ -6879,6 +6890,70 @@ class SequenceOllamaDialog(tk.Toplevel):
         self.source.focus_set()
         self._status(f"Exemple « {title} » chargé : adaptez-le, puis « ✨ Proposer ». Ctrl+Z dans la description "
                      "pour revenir à votre texte.")
+
+    # ------------------------------------------------------------------ plein écran
+    def _is_zoomed(self):
+        try:
+            if str(self.state()) == "zoomed":
+                return True
+        except tk.TclError:
+            pass
+        try:
+            if str(self.attributes("-zoomed")) in ("1", "true", "True"):
+                return True
+        except tk.TclError:
+            pass
+        return getattr(self, "_manual_zoom", False)
+
+    def _set_zoomed(self, on):
+        """Agrandie à tout l'écran (barre des tâches visible) ou remise à sa taille. Windows : état « zoomed » ;
+        Linux : attribut « -zoomed », ou à défaut la taille de l'écran."""
+        if not on:
+            self._manual_zoom = False
+            try:
+                self.attributes("-zoomed", False)
+            except tk.TclError:
+                pass
+        try:
+            self.state("zoomed" if on else "normal")
+            if on:
+                self._native_zoom = True
+        except tk.TclError:
+            self._native_zoom = False
+            try:
+                self.attributes("-zoomed", bool(on))
+                self.update_idletasks()
+                applied = str(self.attributes("-zoomed")) in ("1", "true", "True")
+            except tk.TclError:
+                applied = False
+            self._manual_zoom = bool(on) and not applied
+            if self._manual_zoom:   # pas de gestionnaire de fenêtres qui sache agrandir : taille de l'écran
+                self.geometry(f"{self.winfo_screenwidth()}x{self.winfo_screenheight()}+0+0")
+        self.zoomed = bool(on)
+        self.tab.dialog_zoomed = bool(on)
+        self.zoom_btn.configure(text="🗗  Réduire" if on else "⛶  Plein écran")
+        if not on:
+            center_window(self, 1240, 820)
+
+    def toggle_zoom(self):
+        self._set_zoomed(not getattr(self, "zoomed", False))
+
+    def _on_resize(self, event):
+        """Textes à la largeur de la fenêtre (plein écran ou bord tiré à la souris) ; bouton suivant l'état réel
+        (Agrandir de Windows, double-clic sur la barre de titre)."""
+        if event.widget is not self:
+            return
+        width = max(event.width, 600)
+        self.info.configure(wraplength=width - 220)
+        self.status.configure(wraplength=width - 60)
+        self.notes.configure(wraplength=max(int(width * 0.55), 400))
+        if not getattr(self, "_native_zoom", True):
+            return
+        real = self._is_zoomed()
+        if real != getattr(self, "zoomed", False) and str(self.state()) in ("zoomed", "normal"):
+            self.zoomed = real
+            self.tab.dialog_zoomed = real
+            self.zoom_btn.configure(text="🗗  Réduire" if real else "⛶  Plein écran")
 
     def _section(self, parent, text):
         label = ttk.Label(parent, text=text, style="Muted.TLabel")
@@ -9030,13 +9105,15 @@ class SequenceTab(ttk.Frame):
         if self.seq.folder:
             self.save()
         return dict(folder=self.seq.folder, root=self.root_var.get(), current=self.current,
-                    keep_wan=bool(self.keep_wan_var.get()), description=self.last_description)
+                    keep_wan=bool(self.keep_wan_var.get()), description=self.last_description,
+                    dialog_zoomed=bool(getattr(self, "dialog_zoomed", False)))
 
     def set_state(self, state):
         if state.get("root"):
             self.root_var.set(state["root"])
         self.keep_wan_var.set(bool(state.get("keep_wan", True)))
         self.last_description = str(state.get("description") or "")
+        self.dialog_zoomed = bool(state.get("dialog_zoomed", False))   # fenêtre « Créer avec Ollama » en plein écran
         folder = state.get("folder")
         if folder and (Path(folder) / sequence.FILE).is_file():
             try:

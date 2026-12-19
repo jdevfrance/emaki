@@ -162,7 +162,9 @@ assemblés en `sequence.mp4`.
      Chaque demande crée une version : **← →** pour revenir à une version d'avant.
   La réflexion du modèle s'affiche en direct, puis se replie quand la proposition arrive (▸ pour la relire).
   **Remplacer les plans** charge la proposition dans l'onglet ; **Remplacer et créer l'image** enchaîne avec
-  l'image de départ par Chroma (réglages de ②).
+  l'image de départ par Chroma (réglages de ②). **Plein écran** : le bouton Agrandir de la barre de titre (Windows),
+  le bouton « ⛶ Plein écran » en haut à droite ou F11 ; « 🗗 Réduire » (ou F11) la remet à sa taille ; Emaki retient
+  le choix pour la prochaine ouverture.
   En détail : décrivez la séquence en quelques phrases (ce qui se passe, dans
   l'ordre), choisissez si besoin la durée totale et le nombre de plans (sinon « Auto »). Ollama (modèle de l'onglet
   ✍) propose le prompt de l'image de départ pour Chroma (ligne « Départ »), le fil conducteur et les plans avec
