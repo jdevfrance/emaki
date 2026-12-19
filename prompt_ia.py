@@ -39,6 +39,13 @@ CONNECT_TIMEOUT = 3        # vérification rapide (Ollama lancé ?)
 READ_TIMEOUT = 900         # chargement d'un gros modèle depuis un disque lent : plusieurs minutes possibles
 
 
+def no_vision_error(text) -> bool:
+    """Message d'Ollama signalant un modèle qui ne lit pas les images (« does not support images », « vision »,
+    « Multimodal data provided, but model does not support multimodal requests »…)."""
+    low = str(text or "").lower()
+    return ("multimodal" in low and "support" in low) or ("image" in low and any(w in low for w in ("support", "vision", "image input")))
+
+
 class PromptIAError(Exception):
     """Erreur expliquée à l'utilisateur (message en français, sans trace Python)."""
 
@@ -101,7 +108,7 @@ def _friendly(e, model="") -> PromptIAError:
             return PromptIAError("Ollama n'a pas répondu à temps (modèle trop lourd ou disque lent).")
         return PromptIAError("Ollama ne répond pas. Lancez Ollama (icône près de l'horloge), puis réessayez.\n"
                              f"Adresse utilisée : {ollama_host()}")
-    if "image" in low and ("support" in low or "vision" in low):
+    if no_vision_error(low):
         return PromptIAError(f"Le modèle « {model} » ne lit pas les images. Retirez l'image ou choisissez un "
                              "modèle avec vision (Gemma 4).")
     if "memory" in low or "cuda" in low or "out of" in low:
@@ -1621,7 +1628,7 @@ class Job:
                 log("Ce modèle ne gère pas la réflexion (think) : nouvel essai sans elle.")
                 return self._run(self._payload(with_think=False), on_text, log)
             # Correction vidéo avec un modèle qui ne lit pas les images : on réessaie sans l'image de départ.
-            if self.correct and self.image_path and any(w in str(e).lower() for w in ("image", "vision")):
+            if self.correct and self.image_path and no_vision_error(str(e)):
                 log("Ce modèle ne lit pas les images : correction sans l'image de départ.")
                 self.image_path, self._images, self._size = None, None, []
                 return self._run(self._payload(with_think=True), on_text, log)
