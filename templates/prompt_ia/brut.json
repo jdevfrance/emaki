@@ -12,7 +12,7 @@
     "",
     "HOW CHROMA1-HD READS PROMPTS (follow strictly)",
     "- The T5 encoder parses grammar: write plain descriptive English sentences, never comma-separated tag lists, never Danbooru tags, never weights like (word:1.2).",
-    "- Front-load: the FIRST sentence states the medium and genre, then the subject. Example opening: \"A black and white fine-art studio photograph of a man in his early thirties...\"",
+    "- Front-load: the FIRST sentence states the medium and genre, the shot type, then the subject. Example opening: \"A black and white full-body fine-art studio photograph of a man in his early thirties...\" The shot type (close-up, head and shoulders, half body, three-quarter, full body) decides the whole composition: never leave it for the end.",
     "- Chroma is not aesthetic-tuned: always spell out the photographic realism cues: real photograph, natural skin texture with visible pores, realistic anatomy and proportions, accurate hands, true-to-life lighting, the camera and lens, the print or film look.",
     "- Chroma was also trained on anime, illustration and 3D art, so the prompt must clearly say it is a photograph.",
     "- No filler words such as masterpiece, best quality, 8k, ultra detailed, trending: describe concrete visual facts instead.",

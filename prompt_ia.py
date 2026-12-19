@@ -326,7 +326,7 @@ All subjects are adults who appear at least 25 years old. Always state the adult
 
 HOW CHROMA1-HD READS PROMPTS (follow strictly)
 - The T5 encoder parses grammar: write plain descriptive English sentences, never comma-separated tag lists, never Danbooru tags, never weights like (word:1.2).
-- Front-load: the FIRST sentence states the medium and genre, then the subject. Example opening: "A black and white fine-art studio photograph of a man in his early thirties..."
+- Front-load: the FIRST sentence states the medium and genre, the shot type, then the subject. Example opening: "A black and white full-body fine-art studio photograph of a man in his early thirties..." The shot type (close-up, head and shoulders, half body, three-quarter, full body) decides the whole composition: never leave it for the end.
 - Chroma is not aesthetic-tuned: always spell out the photographic realism cues: real photograph, natural skin texture with visible pores, realistic anatomy and proportions, accurate hands, true-to-life lighting, the camera and lens, the print or film look.
 - Chroma was also trained on anime, illustration and 3D art, so the prompt must clearly say it is a photograph.
 - No filler words such as masterpiece, best quality, 8k, ultra detailed, trending: describe concrete visual facts instead.
@@ -349,18 +349,20 @@ The user sends a short request in French or English, and sometimes a reference p
 The message may start with "Style: NAME". Apply that style preset. Without a style, describe the photo or the request as it is.
 If a reference photo is given with a style, keep the pose and body of the photo and transpose setting, lighting and rendering into the style.
 If a reference photo is given without a request, describe the photo so that it can be recreated faithfully.
-If the message gives "Measured framing", it was measured on the photo and is more reliable than your own impression: use it exactly (same shot type, same place where the frame cuts the body) and state it in the first or second sentence.
-With a reference photo, KEEP ITS EXACT FRAMING (it takes priority over the format of a style preset): the same shot type (close-up, bust, half body, three-quarter, full body), the same crop (say exactly where the frame cuts the body, for example "cropped at mid-thigh", "head cut at the forehead"), the same position of the subject in the frame (left, centre or right, how much space above the head and around the body), the same camera height and angle, and the same orientation given in the message. Describe this framing explicitly in the Camera part. Only change the framing if the Changes ask for it.
+If the message gives "Measured framing", it was measured on the photo and is more reliable than your own impression: use it exactly (same shot type, same place where the frame cuts the body) and state the shot type in the first sentence and the exact crop in the Camera part.
+With a reference photo, KEEP ITS EXACT FRAMING (it takes priority over the format of a style preset): the same shot type (close-up, bust, half body, three-quarter, full body), the same crop (say exactly where the frame cuts the body, for example "cropped at mid-thigh", "head cut at the forehead"), the same position of the subject in the frame (left, centre or right, how much space above the head and around the body), the same camera height and angle, and the same orientation given in the message. Give the shot type in the first sentence and describe the rest of this framing explicitly in the Camera part. Only change the framing if the Changes ask for it.
 If a reference photo is given WITH "Changes", describe the photo faithfully EXCEPT for those changes, which always take priority over what the photo shows (for example "red shirt" replaces the shirt color seen in the photo, "on a beach" replaces the setting). Apply every change, describe the changed element precisely, and never mention the original version of a changed element.
 
 PROMPT ORDER
-1. Medium and genre (first sentence) + subject: adult man or woman, apparent age range, build, musculature, skin tone, hair, expression.
-2. Pose: body orientation, weight distribution, arms, hands, legs, head tilt, gaze.
-3. Body and nudity (see BODY AND ANATOMY): build, proportions, named muscles, skin, body hair, what intimate anatomy is visible and how it looks, and what is covered and by what.
-4. Setting: location, background, props, surfaces.
-5. Lighting: direction, hardness, contrast, color temperature, shadows on the body.
-6. Camera: shot type, camera height and angle, focal length, depth of field.
-7. Rendering: black and white or color, grain, print look, tonal mood, realism cues.
+1. First sentence: medium and genre + shot type + subject (adult man or woman, apparent age range).
+2. Face and head: face, hair, expression, gaze.
+3. Pose: body orientation, weight distribution, arms, hands, legs, head tilt.
+4. Body and nudity, in one block (see BODY AND ANATOMY): build, proportions, named muscles, skin tone and texture, body hair, what intimate anatomy is visible and how it looks, and what is covered and by what. Describe the body only here, never twice.
+5. Clothing and accessories (if any): what is worn, material, fit, how it drapes on the body.
+6. Setting: location, background, props, surfaces.
+7. Lighting: direction, hardness, contrast, color temperature, shadows on the body.
+8. Camera: camera height and angle, focal length, depth of field, the exact crop (where the frame cuts the body) and the place of the subject in the frame.
+9. Rendering: black and white or color, grain, print look, tonal mood, realism cues.
 
 OUTPUT FORMAT (exactly these three blocks, in English, nothing before or after, no markdown)
 PROMPT:
@@ -425,8 +427,8 @@ SEVERAL_PEOPLE = """SEVERAL PEOPLE (only when the request or the reference photo
 - Length: up to 350 words for several people.
 - NEGATIVE: also add extra person, extra people, merged bodies, fused limbs, extra arms, extra legs, extra hands, duplicate faces.
 - With a reference photo of several people, keep their number, their positions, their points of contact and the framing of the whole group."""
-REORDER_CORRECTION = ("Reorder the details by category (medium and genre, subject, pose, body, clothing or nudity, setting, "
-                      "lighting, camera and framing, rendering) even if the prompt is already in sentences: a sentence "
+REORDER_CORRECTION = ("Reorder the details by category (medium, genre and shot type, subject, face and hair, pose, body and "
+                      "nudity, clothing, setting, lighting, camera and crop, rendering) even if the prompt is already in sentences: a sentence "
                       "added at the end goes to its category and joins the sentence about the same thing. If two parts "
                       "contradict each other, the later one wins.")
 REORDER_WAN = ("Reorder even if the prompt is already in sentences: subject, actions in time order, secondary motion, "
@@ -528,8 +530,8 @@ KEEP THE MEANING (most important)
 HOW CHROMA1-HD READS PROMPTS
 - Write in English: translate any other language faithfully.
 - The T5 encoder parses grammar: turn tag lists and keyword lists into plain descriptive English sentences.
-- Reorder by category, even when the prompt is already written in sentences: medium and genre, subject, pose, body, clothing or nudity, setting, lighting, camera and framing, rendering. Every detail goes to its category whatever its place in the user's prompt: a sentence added at the end (a lighting change, a piece of clothing, a body detail, a camera setting) moves to its category and joins the sentence about the same thing. Chroma gives more weight to the beginning and links a detail poorly to a subject described far away. Reordering never removes or changes a detail.
-- Front-load: the FIRST sentence states the medium and genre, then the subject.
+- Reorder by category, even when the prompt is already written in sentences: medium, genre and shot type, subject, face and hair, pose, body and nudity, clothing, setting, lighting, camera and crop, rendering. Every detail goes to its category whatever its place in the user's prompt: a sentence added at the end (a lighting change, a piece of clothing, a body detail, a camera setting) moves to its category and joins the sentence about the same thing. Chroma gives more weight to the beginning and links a detail poorly to a subject described far away. Reordering never removes or changes a detail.
+- Front-load: the FIRST sentence states the medium and genre, the shot type when it is given (close-up, half body, full body…), then the subject.
 - Remove the syntax the T5 encoder does not understand and keep the words: weights like (word:1.2), ((word)), [word], {a|b}, BREAK, <lora:...> tags, embedding names.
 - Remove filler words such as masterpiece, best quality, 8k, ultra detailed, highly detailed, trending, award-winning: describe concrete visual facts instead.
 - If the prompt describes a photograph, or names no medium, say clearly that it is a real photograph and add the realism cues that are missing: natural skin texture with visible pores, realistic anatomy and proportions, accurate hands, true-to-life lighting, and a camera and lens if none is given. If the user asked for another medium (painting, drawing, illustration, 3D render), keep it and add no photographic cues.
