@@ -295,6 +295,24 @@ def unload_others(model: str) -> list[str]:
     return others
 
 
+def unload_all(log=None) -> list[str]:
+    """Décharge tous les modèles chargés par Ollama (ceux d'Emaki gardés chargés, ou un modèle resté ouvert dans
+    Ollama Desktop) avant une génération Chroma ou Wan, qui a besoin de toute la VRAM. Seulement pour un Ollama
+    local (un Ollama sur une autre machine n'utilise pas cette carte). Renvoie les noms déchargés ; ne lève jamais."""
+    try:
+        if not local_host():
+            return []
+        names = loaded_models()
+        for name in names:
+            unload(name)
+        if names and log:
+            log("Ollama : " + ", ".join(names) + " déchargé" + ("s" if len(names) > 1 else "")
+                + " (VRAM rendue avant la génération).")
+        return names
+    except Exception:
+        return []
+
+
 # --- consignes du modèle ---------------------------------------------------------------------------------
 STYLES = {  # libellé affiché -> clé envoyée au modèle (None : décrire tel quel)
     "Aucun (décrire tel quel)": None,
@@ -335,6 +353,13 @@ HOW CHROMA1-HD READS PROMPTS (follow strictly)
 - Do not write photographer names: describe their visual traits.
 - Length: 120 to 220 words, one paragraph; up to 300 words for a nude or partly nude subject (the body needs it).
 
+COMPOSITION AS CHROMA UNDERSTANDS IT (tested on Chroma1-HD)
+- Placement: Chroma centres a single subject. For an off-center subject, write "off-center composition" in the first sentence, say which part of the image the subject occupies ("occupies only the left third of the image") and that the rest of the image is the same uniform background. Never describe the empty part as a grey area, a zone or a panel: Chroma draws it as a separate wall. A landscape format helps. Left and right may come out mirrored.
+- Asymmetric limbs: describe each arm and each leg by its own action and place ("one arm raised above the head, the other lying flat along the body"), not only with left and right: Chroma makes limbs symmetrical.
+- Crop: Chroma prefers to show the whole body. When the frame cuts the body, also say what is outside the frame ("the feet and lower legs are outside the frame, below the bottom edge").
+- Orientation: say how each body is seen from the camera (facing the camera, in profile facing the left edge, three-quarter view, seen from behind). Without it, Chroma turns faces toward the lens.
+- Small pose details (a tilted head, a foot on a rung, clasped hands) are easily lost: make them clear and specific ("head clearly tilted, ear close to the shoulder").
+
 BODY AND ANATOMY (nude or partly nude adults; also apply what is visible of the body when clothed)
 - Build and proportions: overall build (slim, lean, athletic, muscular, stocky, heavy-set), body fat level, shoulder width compared with the hips, torso and leg length, height impression.
 - Musculature, named and with its level of definition: shoulders and deltoids, chest and pectorals, arms (biceps, triceps, forearms, visible veins), abdomen (defined abdominal muscles, obliques, V-line at the hips, or a flat or soft stomach), back (shoulder blades, spine groove, latissimus), buttocks, thighs and quadriceps, calves.
@@ -369,7 +394,8 @@ PROMPT:
 <the paragraph>
 
 NEGATIVE:
-<one comma-separated line. Always include: illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed, low quality, blurry, out of focus, deformed, disfigured, bad anatomy, extra limbs, extra fingers, deformed hands, watermark, text.
+<one comma-separated line. Always include: illustration, painting, drawing, anime, cartoon, 3d render, cgi, plastic skin, airbrushed, low quality, blurry, out of focus, deformed, disfigured, bad anatomy, extra limbs, extra fingers, deformed hands, watermark, text, black borders, frame, letterbox.
+For a plain or seamless backdrop also add: split background, two-tone backdrop; for an off-center subject also add: centered composition.
 Then add style-breaking elements: color, saturated colors for black and white styles; modern objects, digital sharpness for 19th-century styles.
 For a nude or partly nude subject also add: doll-like smooth anatomy, missing genitals, malformed genitals, censored, blurred or pixelated crotch, extra nipples, unnatural muscles, distorted proportions.>
 
@@ -420,7 +446,10 @@ SEVERAL_PEOPLE = """SEVERAL PEOPLE (only when the request or the reference photo
 - State the exact number of people in the first sentence (for example "a black and white photograph of two adult men"), with an adult age range for each person.
 - Give each person a short, distinct label based on position or a clear trait ("the man on the left", "the woman in the foreground", "the taller man") and use exactly that label every time. Avoid pronouns when they could refer to more than one person.
 - Describe each person completely in his or her own sentences, one person after the other: age, build, skin tone, hair, face, body and anatomy (BODY AND ANATOMY applies to each person), clothing or nudity, pose. Never mix the traits of two people in one sentence: Chroma swaps or blends them.
-- Then the arrangement: where each person is in the frame (left, right, centre, foreground, background), the distance between them, who is in front, who faces whom, differences in height.
+- Then the arrangement: where each person is in the frame (left, right, centre, foreground, background), the distance between them, who is in front, who faces whom. Labels like "the man on the left" are well respected by Chroma.
+- Differences in height: state them in the first sentence and make them obvious ("a very tall man and a much shorter man"); a subtle comparison ("his head reaches the other's chin") is ignored.
+- Orientation of each person as seen from the camera (facing the camera, in profile facing the left edge, seen from behind). Poses defined by orientation (back to back, facing away from each other) need it for each person ("both are seen in profile, the woman on the left faces the left edge, the woman on the right faces the right edge, the backs of their heads almost touch"); otherwise Chroma turns every face toward the lens.
+- A group in full body: write "wide shot showing the whole group from head to feet, with the floor visible around their feet"; otherwise Chroma crops the group at the thighs.
 - Then the interaction, with precise points of contact: whose hand rests on which part of whose body, whose arm is around whose shoulders, where the bodies touch, where each person looks. For crossed or intertwined limbs, say whose arm or leg goes where.
 - Interactions stay non-sexual: embrace, support, contact, a sculptural group pose; no sexual act and no sexual touching.
 - Give each person a distinct face (features, hair, age) unless the request asks for twins.
@@ -532,6 +561,7 @@ HOW CHROMA1-HD READS PROMPTS
 - The T5 encoder parses grammar: turn tag lists and keyword lists into plain descriptive English sentences.
 - Reorder by category, even when the prompt is already written in sentences: medium, genre and shot type, subject, face and hair, pose, body and nudity, clothing, setting, lighting, camera and crop, rendering. Every detail goes to its category whatever its place in the user's prompt: a sentence added at the end (a lighting change, a piece of clothing, a body detail, a camera setting) moves to its category and joins the sentence about the same thing. Chroma gives more weight to the beginning and links a detail poorly to a subject described far away. Reordering never removes or changes a detail.
 - Front-load: the FIRST sentence states the medium and genre, the shot type when it is given (close-up, half body, full body…), then the subject.
+- Rephrase what the prompt asks so that Chroma understands it, without adding anything: an off-center subject → "off-center composition", which part of the image the subject occupies, the rest of the image the same uniform background (never an empty "grey area" or "zone", drawn as a wall); asymmetric arms or legs → each one by its own action; a crop → also what is outside the frame; a body orientation → how it is seen from the camera; a height difference → stated early and made obvious; a group in full body → "wide shot showing the whole group from head to feet".
 - Remove the syntax the T5 encoder does not understand and keep the words: weights like (word:1.2), ((word)), [word], {a|b}, BREAK, <lora:...> tags, embedding names.
 - Remove filler words such as masterpiece, best quality, 8k, ultra detailed, highly detailed, trending, award-winning: describe concrete visual facts instead.
 - If the prompt describes a photograph, or names no medium, say clearly that it is a real photograph and add the realism cues that are missing: natural skin texture with visible pores, realistic anatomy and proportions, accurate hands, true-to-life lighting, and a camera and lens if none is given. If the user asked for another medium (painting, drawing, illustration, 3D render), keep it and add no photographic cues.

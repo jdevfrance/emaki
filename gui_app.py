@@ -2762,6 +2762,15 @@ def release_gpu_models() -> list:
     return freed
 
 
+def release_ollama(log=None) -> list:
+    """Décharge les modèles d'Ollama avant une génération (Chroma, Wan) : un modèle gardé chargé ou ouvert dans
+    Ollama Desktop occupe presque toute la VRAM. À appeler dans le fil de travail ; jamais bloquant ni levant."""
+    try:
+        return prompt_ia.unload_all(log)
+    except Exception:
+        return []
+
+
 class CorrectionMixin:
     """Bouton « ✨ Corriger pour Chroma / Wan… » sous le prompt d'un onglet (② et ④ : Chroma, ⑤ : Wan image →
     vidéo, ⑥ : Wan son → vidéo). L'onglet a `prompt`, `negative`, et `app` (sauf l'application elle-même, qui porte
@@ -3550,6 +3559,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
 
     def _run(self, settings):
         face_swap_engine.release()  # VRAM des modèles de face swap rendue avant Chroma
+        release_ollama(lambda msg: self.events.put(("log", msg)))   # et celle d'un modèle d'Ollama encore chargé
         try:
             image, output = self._generator(settings)(
                 settings,
@@ -6592,6 +6602,7 @@ class S2VTab(CorrectionMixin, ttk.Frame):
 
     def _run(self, settings):
         face_swap_engine.release()  # VRAM des modèles de face swap rendue avant Wan
+        release_ollama(lambda msg: self.events.put(("log", msg)))   # et celle d'un modèle d'Ollama encore chargé
         try:
             import chroma_t2i
             import s2v
@@ -8761,6 +8772,7 @@ class SequenceTab(ttk.Frame):
         self.panel.start(self.app.t2i._collect(prompt=prompt))
 
         def run():
+            release_ollama(lambda msg: self.events.put(("log", msg)))   # VRAM rendue avant Chroma
             try:
                 self.events.put(("start_created", (make(prompt), prompt)))
             except (Cancelled, sequence.Cancelled):
@@ -9030,6 +9042,7 @@ class SequenceTab(ttk.Frame):
 
     def _run(self, base, improver, only, maker=None, session=None):
         face_swap_engine.release()
+        release_ollama(lambda msg: self.events.put(("log", msg)))   # modèle d'Ollama encore chargé : VRAM rendue
         try:
             from i2v import generate
             import chroma_t2i
@@ -11657,6 +11670,7 @@ class App(CorrectionMixin, tk.Tk):
     def _run(self, settings):
         # Thread de travail : communique avec l'UI uniquement via la file d'événements.
         face_swap_engine.release()  # VRAM des modèles de face swap rendue avant Wan
+        release_ollama(lambda msg: self.events.put(("log", msg)))   # et celle d'un modèle d'Ollama encore chargé
         try:
             from i2v import generate  # import tardif : torch/diffusers ne ralentissent pas l'ouverture
             import chroma_t2i
