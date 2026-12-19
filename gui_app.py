@@ -5,6 +5,7 @@ Lancement : Emaki.bat  (gui.py affiche le splash screen puis ouvre cette fenêtr
 """
 
 import copy
+import difflib
 import dataclasses
 import json
 import math
@@ -9201,6 +9202,600 @@ PROMPT_IA_FORMATS = {
 }
 
 
+class ConsignesMergeDialog(tk.Toplevel):
+    """« Mettre à jour mes consignes » : fusion des consignes personnalisées (emaki.data\\prompt_ia) avec les
+    nouvelles consignes livrées, façon WinMerge (moteur : fusion.py). À gauche ta version, modifiable ; à droite
+    la consigne d'Emaki, en lecture seule ; au milieu, « ← » prend un bloc. Les réglages (températures,
+    cases…) sont dans une liste à part. Enregistrer copie d'abord ta version en <nom>.<date>.bak."""
+
+    FILLER = "\u200b"   # ligne vide d'alignement (invisible) à gauche : retirée à la lecture de ta version
+    SETTINGS = "⚙ Réglages"
+
+    def __init__(self, parent, folder=None, merges=None):
+        super().__init__(parent)
+        import fusion
+        self.fusion = fusion
+        self.title("Mettre à jour mes consignes")
+        self.configure(bg=CARD)
+        self.folder = Path(folder or prompt_ia.DATA_DIR)
+        merges = fusion.pending(self.folder) if merges is None else merges
+        self.files = [m for m in merges if not isinstance(m, dict)]
+        self.errors = [m for m in merges if isinstance(m, dict)]
+        self.backups = {}          # fichier -> dernière sauvegarde (.bak) de cette fenêtre
+        self.current = None        # FileMerge affiché
+        self.section = None        # chemin de la section de texte, ou SETTINGS
+        self.block = None          # indice du bloc courant
+        self._rows, self._blocks = [], []
+        self._rendering = False
+        self._reparse_job = None
+        self._section_paths = []
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Control-s>", lambda e: self.save())
+        self.bind("<F7>", lambda e: self.move(1))
+        self.bind("<Shift-F7>", lambda e: self.move(-1))
+        self.bind("<Alt-Left>", lambda e: self.take_current())
+        if self.files:
+            self.show_file(0)
+        center_window(self, 1320, 800)
+
+    # ------------------------------------------------------------------ construction
+    def _build(self):
+        f = self.fusion
+        body = ttk.Frame(self, padding=(14, 12), style="Inner.TFrame")
+        body.pack(fill="both", expand=True)
+        head = ttk.Frame(body, style="Inner.TFrame")
+        head.pack(fill="x")
+        ttk.Label(head, text="🔀 Mettre à jour mes consignes", style="CardTitle.TLabel").pack(side="left")
+        self.file_var = tk.StringVar()
+        self.file_combo = ttk.Combobox(head, textvariable=self.file_var, state="readonly", width=58)
+        self.file_combo.pack(side="left", padx=(16, 0))
+        self.file_combo.bind("<<ComboboxSelected>>", lambda e: self.show_file(self.file_combo.current()))
+        self.section_var = tk.StringVar()
+        self.section_combo = ttk.Combobox(head, textvariable=self.section_var, state="readonly", width=46)
+        self.section_combo.pack(side="left", padx=(8, 0))
+        self.section_combo.bind("<<ComboboxSelected>>",
+                                lambda e: self.show_section(self._section_paths[self.section_combo.current()]))
+        intro = ("À gauche ta version (modifiable), à droite la nouvelle consigne d'Emaki. « ← » prend un bloc ; "
+                 "tes propres lignes restent tant que tu ne les remplaces pas. F7 / Maj+F7 : différence suivante / "
+                 "précédente ; Alt+← : prendre le bloc ; Ctrl+S : enregistrer.")
+        if self.errors:
+            intro += "\nIllisible (non proposé) : " + " ; ".join(f"{e['name']} ({e['error']})" for e in self.errors)
+        ttk.Label(body, text=intro, style="Muted.TLabel", wraplength=1250, justify="left").pack(anchor="w",
+                                                                                                pady=(6, 6))
+        bar = self.bar = ttk.Frame(body, style="Inner.TFrame")
+        bar.pack(fill="x", pady=(0, 6))
+        self.prev_btn = ttk.Button(bar, text="↑ Précédente", command=lambda: self.move(-1))
+        self.prev_btn.pack(side="left")
+        self.next_btn = ttk.Button(bar, text="↓ Suivante", command=lambda: self.move(1))
+        self.next_btn.pack(side="left", padx=(6, 0))
+        self.take_btn = ttk.Button(bar, text="← Prendre ce bloc", command=self.take_current)
+        self.take_btn.pack(side="left", padx=(12, 0))
+        self.take_all_btn = ttk.Button(bar, text="Tout prendre sauf conflits", command=self.take_all)
+        self.take_all_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self.take_all_btn, "Prend tous les changements d'Emaki de ce fichier qui ne touchent pas tes "
+                                   "propres lignes. Les conflits et « à voir » restent à choisir.")
+        self.reset_btn = ttk.Button(bar, text="Rétablir ce fichier", command=self.reset_file)
+        self.reset_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self.reset_btn, "Oublie ce que tu as pris ou modifié ici depuis le dernier enregistrement.")
+        self.summary = ttk.Label(bar, text="", style="Muted.TLabel")
+        self.summary.pack(side="right")
+
+        # zone texte : gauche | milieu | droite, défilement commun
+        self.text_frame = ttk.Frame(body, style="Inner.TFrame")
+        self.text_frame.pack(fill="both", expand=True)
+        tf = self.text_frame
+        tf.columnconfigure(0, weight=1)
+        tf.columnconfigure(2, weight=1)
+        tf.rowconfigure(1, weight=1)
+        self.left_title = ttk.Label(tf, text="Ta version", style="Muted.TLabel")
+        self.left_title.grid(row=0, column=0, sticky="w")
+        self.right_title = ttk.Label(tf, text="Nouvelle consigne d'Emaki (lecture seule)", style="Muted.TLabel")
+        self.right_title.grid(row=0, column=2, sticky="w")
+        mono = ("Consolas", 10)
+        common = dict(wrap="none", font=mono, relief="flat", bg=SOFT_BG, fg=TEXT, highlightthickness=1,
+                      highlightbackground=BORDER, undo=False, height=20, padx=6, pady=4)
+        self.left = tk.Text(tf, insertbackground=TEXT, **common)
+        self.mid = tk.Text(tf, width=3, cursor="hand2", **{k: v for k, v in common.items() if k != "padx"})
+        self.right = tk.Text(tf, **common)
+        self.left.grid(row=1, column=0, sticky="nsew")
+        self.mid.grid(row=1, column=1, sticky="ns")
+        self.right.grid(row=1, column=2, sticky="nsew")
+        self.vbar = ttk.Scrollbar(tf, orient="vertical", command=self._yview)
+        self.vbar.grid(row=1, column=3, sticky="ns")
+        self.lbar = ttk.Scrollbar(tf, orient="horizontal", command=self.left.xview)
+        self.lbar.grid(row=2, column=0, sticky="ew")
+        self.rbar = ttk.Scrollbar(tf, orient="horizontal", command=self.right.xview)
+        self.rbar.grid(row=2, column=2, sticky="ew")
+        self.left.configure(xscrollcommand=self.lbar.set, yscrollcommand=self._on_scroll(self.left))
+        self.right.configure(xscrollcommand=self.rbar.set, yscrollcommand=self._on_scroll(self.right))
+        self.mid.configure(yscrollcommand=self._on_scroll(self.mid))
+        colors = {f.THEIRS: SUCCESS, f.ADDED: SUCCESS, f.MINE: ACCENT, f.CONFLICT: DANGER, f.UNKNOWN: WARNING}
+        for t in (self.left, self.right):
+            for kind, color in colors.items():
+                t.tag_configure(f"k_{kind}", background=blend(SOFT_BG, color, 0.22))
+            t.tag_configure("fill", background=blend(SOFT_BG, MUTED, 0.12))
+            t.tag_configure("cur", relief="solid", borderwidth=1)
+            t.tag_raise("cur")
+            t.tag_raise("sel")
+        for kind, color in colors.items():
+            self.mid.tag_configure(f"a_{kind}", foreground=color, font=("Segoe UI Semibold", 11), justify="center")
+        self.mid.tag_configure("a_cur", background=blend(SOFT_BG, ACCENT, 0.35))
+        for t in (self.left, self.mid, self.right):
+            t.bind("<MouseWheel>", self._wheel)
+            t.bind("<Button-4>", self._wheel)
+            t.bind("<Button-5>", self._wheel)
+            t.bind("<ButtonRelease-1>", lambda e, w=t: self._clicked(w, e), add="+")
+        self.left.bind("<KeyRelease>", lambda e: self._show_detail(), add="+")
+        self.left.bind("<<Modified>>", self._on_modified)
+
+        # détail de la ligne : les deux versions en entier, mots différents surlignés
+        detail = ttk.Frame(tf, style="Inner.TFrame")
+        detail.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        detail.columnconfigure(0, weight=1)
+        detail.columnconfigure(1, weight=1)
+        ttk.Label(detail, text="Ta ligne", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(detail, text="Ligne d'Emaki", style="Muted.TLabel").grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.detail_left = tk.Text(detail, height=4, wrap="word", font=prompt_font(), relief="flat", bg=SOFT_BG,
+                                   fg=TEXT, highlightthickness=1, highlightbackground=BORDER, padx=6, pady=4)
+        self.detail_right = tk.Text(detail, height=4, wrap="word", font=prompt_font(), relief="flat", bg=SOFT_BG,
+                                    fg=TEXT, highlightthickness=1, highlightbackground=BORDER, padx=6, pady=4)
+        self.detail_left.grid(row=1, column=0, sticky="ew")
+        self.detail_right.grid(row=1, column=1, sticky="ew", padx=(8, 0))
+        for t in (self.detail_left, self.detail_right):
+            t.tag_configure("diff", background=blend(SOFT_BG, WARNING, 0.35))
+            t.configure(state="disabled")
+
+        # réglages : liste à part
+        self.settings_frame = ttk.Frame(body, style="Inner.TFrame")
+        cols = ("reglage", "toi", "emaki", "etat")
+        self.tree = ttk.Treeview(self.settings_frame, columns=cols, show="headings", height=14)
+        for col, text, width in (("reglage", "Réglage", 260), ("toi", "Ta valeur", 300),
+                                 ("emaki", "Valeur d'Emaki", 300), ("etat", "État", 180)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda e: self.edit_setting())
+        row = ttk.Frame(self.settings_frame, style="Inner.TFrame")
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="← Prendre la valeur d'Emaki", command=self.take_setting).pack(side="left")
+        ttk.Button(row, text="✎ Modifier ma valeur…", command=self.edit_setting).pack(side="left", padx=(6, 0))
+
+        legend = ttk.Frame(body, style="Inner.TFrame")
+        legend.pack(fill="x", pady=(8, 0))
+        for kind, color in ((f.THEIRS, SUCCESS), (f.MINE, ACCENT), (f.CONFLICT, DANGER), (f.UNKNOWN, WARNING)):
+            tk.Label(legend, text=f"  {f.KIND_TEXT[kind]}  ", bg=blend(SOFT_BG, color, 0.22), fg=TEXT,
+                     font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+        ttk.Label(legend, text="conflit : la même ligne a changé chez toi et chez Emaki ; à voir : impossible de "
+                               "savoir qui l'a changée (ancienne copie)", style="Muted.TLabel").pack(side="left")
+
+        foot = ttk.Frame(body, style="Inner.TFrame")
+        foot.pack(fill="x", pady=(10, 0))
+        self.status = ttk.Label(foot, text="", style="Muted.TLabel")
+        self.status.pack(side="left", fill="x", expand=True)
+        self.save_btn = ttk.Button(foot, text="Enregistrer", style="Accent.TButton", command=self.save)
+        self.save_btn.pack(side="right")
+        ttk.Button(foot, text="Fermer", command=self.close).pack(side="right", padx=(0, 8))
+        self.restore_btn = ttk.Button(foot, text="↶ Revenir à ma version d'avant", command=self.restore)
+        Tooltip(self.restore_btn, "Remet le fichier tel qu'il était avant le dernier enregistrement (copie .bak).")
+        if not self.files:
+            for w in (self.text_frame, self.prev_btn, self.next_btn, self.take_btn, self.take_all_btn,
+                      self.reset_btn, self.save_btn, self.file_combo, self.section_combo):
+                w.pack_forget()
+            ttk.Label(body, text="Tes consignes personnalisées sont à jour : rien à fusionner.",
+                      style="CardTitle.TLabel").pack(pady=40)
+
+    # ------------------------------------------------------------------ fichiers et sections
+    def _file_labels(self):
+        return [f"{m.name} — {m.summary()}{' • modifié' if m.changed() else ''}" for m in self.files]
+
+    def _refresh_files(self):
+        labels = self._file_labels()
+        index = self.files.index(self.current) if self.current in self.files else 0
+        self.file_combo.configure(values=labels)
+        self.file_var.set(labels[index] if labels else "")
+
+    def show_file(self, index):
+        if not (0 <= index < len(self.files)):
+            return
+        self._flush_edit()
+        self.current = self.files[index]
+        self._refresh_files()
+        self._refresh_sections()
+        first = next((p for p in self._section_paths if self._section_diff_count(p)), self._section_paths[0]
+                     if self._section_paths else None)
+        self.show_section(first)
+        self._update_restore()
+
+    def _section_diff_count(self, path):
+        if path == self.SETTINGS:
+            return len(self.current.settings())
+        return sum(1 for b in self.current.blocks(path) if b["kind"] != "same")
+
+    def _refresh_sections(self):
+        m = self.current
+        self._section_paths = list(m.text_paths())
+        if m.setting_paths():
+            self._section_paths.append(self.SETTINGS)
+        labels = []
+        for p in self._section_paths:
+            n = self._section_diff_count(p)
+            name = p if p == self.SETTINGS else self.fusion.path_label(p)
+            labels.append(f"{name} — {n} différence{'s' if n > 1 else ''}" if n else f"{name} — ✓ identique")
+        self.section_combo.configure(values=labels)
+        if self.section in self._section_paths:
+            self.section_var.set(labels[self._section_paths.index(self.section)])
+
+    def show_section(self, path):
+        self._flush_edit()
+        self.section = path
+        self.block = None
+        if path in self._section_paths:
+            self.section_combo.current(self._section_paths.index(path))
+        if path == self.SETTINGS:
+            self.text_frame.pack_forget()
+            if not self.settings_frame.winfo_manager():
+                self.settings_frame.pack(fill="both", expand=True, after=self.bar)
+            self._render_settings()
+        else:
+            self.settings_frame.pack_forget()
+            if not self.text_frame.winfo_manager():
+                self.text_frame.pack(fill="both", expand=True, after=self.bar)
+            self._render()
+            diffs = self._diff_blocks()
+            if diffs:
+                self.goto(diffs[0])
+        self._update_summary()
+
+    # ------------------------------------------------------------------ affichage du texte
+    def _diff_blocks(self):
+        return [i for i, b in enumerate(self._blocks) if b["kind"] != "same"]
+
+    def _render(self, cursor_real=None, cursor_col=0):
+        if self.current is None or self.section in (None, self.SETTINGS):
+            return
+        m, path = self.current, self.section
+        mine, theirs = m.lines(path), m.lines(path, "theirs")
+        self._blocks = m.blocks(path)
+        self._rows = self.fusion.rows(mine, theirs, self._blocks)
+        top = self.left.yview()[0]
+        self._rendering = True
+        try:
+            for t in (self.left, self.mid, self.right):
+                t.configure(state="normal")
+                t.delete("1.0", "end")
+            seen = set()
+            for n, (l, r, bi, li) in enumerate(self._rows):
+                kind = self._blocks[bi]["kind"]
+                end = "" if n == len(self._rows) - 1 else "\n"
+                tag = () if kind == "same" else (f"k_{kind}",)
+                self.left.insert("end", (l if l is not None else self.FILLER) + end,
+                                 tag if l is not None else ("fill",))
+                self.right.insert("end", (r if r is not None else "") + end, tag if r is not None else ("fill",))
+                if kind != "same" and bi not in seen:
+                    seen.add(bi)
+                    self.mid.insert("end", "←", (f"a_{kind}", f"b{bi}"))
+                    self.mid.tag_bind(f"b{bi}", "<Button-1>", lambda e, b=bi: self._arrow(b))
+                self.mid.insert("end", end)
+            self.mid.configure(state="disabled")
+            self.right.configure(state="disabled")
+            self.left.edit_modified(False)
+        finally:
+            self._rendering = False
+        self._yview("moveto", top)
+        if cursor_real is not None:
+            row = next((n for n, r in enumerate(self._rows) if r[3] == cursor_real), None)
+            if row is not None:
+                self.left.mark_set("insert", f"{row + 1}.{cursor_col}")
+        if self.block is not None and self.block < len(self._blocks) and self._blocks[self.block]["kind"] != "same":
+            self._mark_current()
+        else:
+            self.block = None
+        self._update_summary()
+
+    def _block_rows(self, bi):
+        rows = [n for n, r in enumerate(self._rows) if r[2] == bi]
+        return (rows[0], rows[-1]) if rows else (0, 0)
+
+    def _mark_current(self):
+        for t in (self.left, self.right):
+            t.tag_remove("cur", "1.0", "end")
+        self.mid.tag_remove("a_cur", "1.0", "end")
+        if self.block is None:
+            return
+        a, b = self._block_rows(self.block)
+        for t in (self.left, self.right):
+            t.tag_add("cur", f"{a + 1}.0", f"{b + 1}.end")
+        self.mid.tag_add("a_cur", f"{a + 1}.0", f"{b + 1}.end")
+
+    def goto(self, bi):
+        self.block = bi
+        self._mark_current()
+        a, _ = self._block_rows(bi)
+        total = max(len(self._rows), 1)
+        self._yview("moveto", max(0.0, (a - 4) / total))
+        self.left.mark_set("insert", f"{a + 1}.0")
+        self._show_detail(a)
+
+    def move(self, step):
+        if self.section == self.SETTINGS:
+            return
+        diffs = self._diff_blocks()
+        if not diffs:
+            self.status.configure(text="Plus de différence dans cette section.")
+            return
+        if self.block is None:
+            target = diffs[0] if step > 0 else diffs[-1]
+        else:
+            later = [d for d in diffs if (d > self.block if step > 0 else d < self.block)]
+            target = (later[0] if step > 0 else later[-1]) if later else None
+        if target is None:   # section suivante ou précédente qui a des différences
+            paths = [p for p in self._section_paths if self._section_diff_count(p)]
+            if self.section in paths and len(paths) > 1:
+                nxt = paths[(paths.index(self.section) + (1 if step > 0 else -1)) % len(paths)]
+                self.show_section(nxt)
+                if nxt != self.SETTINGS and step < 0 and self._diff_blocks():
+                    self.goto(self._diff_blocks()[-1])
+            return
+        self.goto(target)
+
+    def _yview(self, *args):
+        for t in (self.left, self.mid, self.right):
+            t.yview(*args)
+
+    def _on_scroll(self, widget):
+        def update(first, last):
+            self.vbar.set(first, last)
+            for t in (self.left, self.mid, self.right):
+                if t is not widget and abs(t.yview()[0] - float(first)) > 1e-6:
+                    t.yview("moveto", first)
+        return update
+
+    def _wheel(self, event):
+        delta = -1 if getattr(event, "num", None) == 4 else 1 if getattr(event, "num", None) == 5 else \
+            (-1 if event.delta > 0 else 1)
+        self._yview("scroll", delta * 3, "units")
+        return "break"
+
+    def _row_at(self, widget):
+        try:
+            return int(widget.index("insert").split(".")[0]) - 1
+        except (tk.TclError, ValueError):
+            return None
+
+    def _clicked(self, widget, event=None):
+        try:
+            row = int(widget.index(f"@{event.x},{event.y}").split(".")[0]) - 1 if event else self._row_at(widget)
+        except (tk.TclError, ValueError):
+            row = None
+        if row is None or not (0 <= row < len(self._rows)):
+            return
+        bi = self._rows[row][2]
+        if self._blocks[bi]["kind"] != "same":
+            self.block = bi
+            self._mark_current()
+        self._show_detail(row)
+
+    def _show_detail(self, row=None):
+        row = self._row_at(self.left) if row is None else row
+        if row is None or not (0 <= row < len(self._rows)):
+            return
+        l, r = self._rows[row][0] or "", self._rows[row][1] or ""
+        lw, rw = l.split(" "), r.split(" ")
+        matcher = difflib.SequenceMatcher(None, lw, rw, autojunk=False)
+        for t, words, side in ((self.detail_left, lw, 0), (self.detail_right, rw, 1)):
+            t.configure(state="normal")
+            t.delete("1.0", "end")
+            for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+                a, b = (i1, i2) if side == 0 else (j1, j2)
+                if a == b:
+                    continue
+                t.insert("end", " ".join(words[a:b]) + " ", () if tag == "equal" else ("diff",))
+            t.configure(state="disabled")
+
+    # ------------------------------------------------------------------ actions
+    def _arrow(self, bi):
+        self.block = bi
+        self.take_current()
+        return "break"
+
+    def take_current(self):
+        if self.section == self.SETTINGS:
+            self.take_setting()
+            return
+        self._flush_edit()
+        if self.block is None or self.block >= len(self._blocks) or self._blocks[self.block]["kind"] == "same":
+            self.status.configure(text="Choisis d'abord un bloc (clic, ou ↑ / ↓).")
+            return
+        bi = self.block
+        self.current.take(self.section, self._blocks[bi])
+        self.status.configure(text="Bloc pris de la consigne d'Emaki.")
+        self.block = None
+        self._render()
+        self._refresh_files()
+        self._refresh_sections()
+        nxt = [d for d in self._diff_blocks() if d >= bi]
+        if nxt:
+            self.goto(nxt[0])
+
+    def take_all(self):
+        self._flush_edit()
+        n = self.current.take_all()
+        self.status.configure(text=f"{n} changement{'s' if n > 1 else ''} d'Emaki pris" if n else
+                              "Rien à prendre automatiquement : il reste des conflits ou des blocs « à voir ».")
+        self._after_change()
+
+    def reset_file(self):
+        self._flush_edit()
+        m = self.current
+        m.mine = copy.deepcopy(m.original)
+        if self.fusion.HELP_KEY in m.theirs:
+            m.mine[self.fusion.HELP_KEY] = copy.deepcopy(m.theirs[self.fusion.HELP_KEY])
+        self.status.configure(text=f"{m.name} : revenu à ta version enregistrée.")
+        self._after_change()
+
+    def _after_change(self):
+        self.block = None
+        self._refresh_files()
+        self._refresh_sections()
+        if self.section == self.SETTINGS:
+            self._render_settings()
+        else:
+            self._render()
+        self._update_summary()
+
+    def _update_summary(self):
+        if self.current is None:
+            return
+        origin = "" if self.current.base is not None else " · origine de ta copie inconnue : blocs « à voir »"
+        self.summary.configure(text=f"{self.current.name} : {self.current.summary()}{origin}")
+
+    # ------------------------------------------------------------------ édition de la colonne de gauche
+    def _on_modified(self, event=None):
+        if self._rendering or not self.left.edit_modified():
+            return
+        self.left.edit_modified(False)
+        if self._reparse_job:
+            self.after_cancel(self._reparse_job)
+        self._reparse_job = self.after(600, self._reparse)
+
+    def _flush_edit(self):
+        if self._reparse_job:
+            self.after_cancel(self._reparse_job)
+            self._reparse_job = None
+            self._reparse()
+
+    def _reparse(self):
+        """Relit ta version dans la colonne de gauche (lignes d'alignement retirées) et refait la comparaison."""
+        self._reparse_job = None
+        if self.current is None or self.section in (None, self.SETTINGS):
+            return
+        text = self.left.get("1.0", "end-1c")
+        try:
+            row, col = (int(x) for x in self.left.index("insert").split("."))
+        except (tk.TclError, ValueError):
+            row, col = 1, 0
+        lines, cursor_real = [], None
+        for n, line in enumerate(text.split("\n")):
+            if line == self.FILLER:
+                continue
+            if n == row - 1:
+                cursor_real = len(lines)
+            lines.append(line.replace(self.FILLER, ""))
+        if lines == self.current.lines(self.section):
+            return
+        self.current.set_lines(self.section, lines)
+        self._render(cursor_real=cursor_real, cursor_col=col)
+        self._refresh_files()
+        self._refresh_sections()
+
+    # ------------------------------------------------------------------ réglages
+    def _render_settings(self):
+        self.tree.delete(*self.tree.get_children())
+        self._settings = self.current.settings()
+        for n, s in enumerate(self._settings):
+            missing = self.fusion._MISSING
+            self.tree.insert("", "end", iid=str(n), values=(
+                self.fusion.path_label(s["path"]),
+                "(absent)" if s["mine"] is missing else json.dumps(s["mine"], ensure_ascii=False),
+                "(absent)" if s["theirs"] is missing else json.dumps(s["theirs"], ensure_ascii=False),
+                self.fusion.KIND_TEXT[s["kind"]]))
+        if self._settings:
+            self.tree.selection_set("0")
+
+    def _selected_setting(self):
+        sel = self.tree.selection()
+        if not sel:
+            self.status.configure(text="Choisis d'abord un réglage dans la liste.")
+            return None
+        return self._settings[int(sel[0])]
+
+    def take_setting(self):
+        s = self._selected_setting()
+        if s is None:
+            return
+        self.current.take_setting(s["path"])
+        self.status.configure(text=f"{self.fusion.path_label(s['path'])} : valeur d'Emaki prise.")
+        self._after_change()
+
+    def edit_setting(self):
+        s = self._selected_setting()
+        if s is None:
+            return
+        missing = self.fusion._MISSING
+        initial = json.dumps(s["mine"] if s["mine"] is not missing else s["theirs"], ensure_ascii=False)
+        text = simpledialog.askstring("Modifier le réglage", f"{self.fusion.path_label(s['path'])} :",
+                                      initialvalue=initial, parent=self)
+        if text is None:
+            return
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = text   # texte libre
+        self.current.set_setting(s["path"], value)
+        self._after_change()
+
+    # ------------------------------------------------------------------ enregistrement
+    def save(self):
+        self._flush_edit()
+        changed = [m for m in self.files if m.changed()]
+        if not changed:
+            self.status.configure(text="Rien à enregistrer.")
+            return
+        saved, errors = [], []
+        for m in changed:
+            try:
+                backup = self.fusion.save(self.folder, m)
+                if backup:
+                    self.backups[m.name] = backup
+                saved.append(m.name)
+            except OSError as e:
+                errors.append(f"{m.name} : {e}")
+        text = ("Enregistré : " + ", ".join(saved) + " (ancienne version copiée en .bak à côté)") if saved else ""
+        if errors:
+            messagebox.showerror("Mettre à jour mes consignes", "\n".join(errors), parent=self)
+        self.status.configure(text=text)
+        self._after_change()
+        self._update_restore()
+
+    def _update_restore(self):
+        if self.current is not None and self.current.name in self.backups:
+            if not self.restore_btn.winfo_manager():
+                self.restore_btn.pack(side="right", padx=(0, 8))
+        else:
+            self.restore_btn.pack_forget()
+
+    def restore(self):
+        m = self.current
+        backup = self.backups.get(m.name) if m else None
+        if not backup:
+            return
+        if not messagebox.askyesno("Revenir à ma version d'avant",
+                                   f"Remettre {m.name} tel qu'il était avant l'enregistrement ?", parent=self):
+            return
+        if not self.fusion.restore(self.folder, m.name, backup):
+            messagebox.showerror("Revenir à ma version d'avant", "Impossible de remettre la sauvegarde.", parent=self)
+            return
+        mine = json.loads((self.folder / m.name).read_text(encoding="utf-8-sig"))
+        index = self.files.index(m)
+        self.files[index] = self.fusion.FileMerge(m.name, mine, m.theirs,
+                                                  self.fusion.find_base(m.name, mine, self.folder))
+        del self.backups[m.name]
+        self.status.configure(text=f"{m.name} : ta version d'avant est remise.")
+        self.show_file(index)
+
+    def close(self):
+        self._flush_edit()
+        if any(m.changed() for m in self.files):
+            answer = messagebox.askyesnocancel("Mettre à jour mes consignes",
+                                               "Enregistrer les changements avant de fermer ?", parent=self)
+            if answer is None:
+                return
+            if answer:
+                self.save()
+        self.destroy()
+
+
 class PromptIATab(ttk.Frame):
     """Onglet Prompt IA : un modèle local d'Ollama (Gemma 4 débridé par défaut) écrit le prompt Chroma à partir
     d'une demande et, si on veut, d'une photo de référence ; styles de photographes du nu. Logique et consignes :
@@ -10991,7 +11586,13 @@ class App(CorrectionMixin, tk.Tk):
             dict(key="prompt_ia", title="✍  Prompt IA",
                  note="Modèle Ollama et mémoire vidéo : page Général (communs à Corriger et Améliorer).",
                  sections=[dict(title="Envoi vers ②", items=[
-                     check(ia.recommended_check.cget("text"), ia.recommended_var, ia.recommended_check)])]),
+                     check(ia.recommended_check.cget("text"), ia.recommended_var, ia.recommended_check)]),
+                     dict(title="Consignes d'Ollama personnalisées", items=[
+                         dict(kind="info", label="Mises à jour des consignes (fusion façon WinMerge, avec sauvegarde)",
+                              text=self._consignes_status,
+                              buttons=[("🔀 Mettre à jour mes consignes…", self.open_consignes_merge),
+                                       ("📁 Ouvrir le dossier des consignes",
+                                        lambda: open_folder(prompt_ia.DATA_DIR))])])]),
             dict(key="t2i", title="②  Texte → Image", sections=[
                 dict(title="Modèles", items=[
                     file("Transformer Chroma (.gguf ou .safetensors)", t2i.transformer, chroma),
@@ -11053,6 +11654,33 @@ class App(CorrectionMixin, tk.Tk):
                                      tip="Modèles chargés une fois au plan 1 et rangés dans la RAM entre deux plans "
                                          "(GPU libre pour Ollama) ; quelques Go de RAM pendant la génération.")])]),
         ]
+
+    def _consignes_status(self) -> str:
+        """Texte de la page ✍ des préférences : consignes personnalisées à mettre à jour ou non."""
+        try:
+            import fusion
+            merges = fusion.pending()
+        except Exception as e:   # jamais bloquant
+            return f"Vérification impossible : {e}"
+        personal = [n for n in prompt_ia.DATA_FILES if (prompt_ia.DATA_DIR / n).is_file()]
+        if not personal:
+            return "Aucune consigne personnalisée : Emaki utilise ses consignes livrées, toujours à jour."
+        n = fusion.needs_update(merges)
+        if not n:
+            return f"{len(personal)} consigne(s) personnalisée(s), à jour."
+        return (f"{n} fichier(s) personnalisé(s) avec des changements d'Emaki à voir : "
+                + ", ".join(m.name if not isinstance(m, dict) else m["name"] for m in merges) + ".")
+
+    def open_consignes_merge(self):
+        """Fenêtre « Mettre à jour mes consignes » (une seule à la fois)."""
+        window = getattr(self, "merge_window", None)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            window.focus_force()
+            return
+        parent = getattr(self, "prefs_window", None)
+        parent = parent if parent is not None and parent.winfo_exists() else self
+        self.merge_window = ConsignesMergeDialog(parent)
 
     def open_preferences(self, page=None):
         """Fenêtre des préférences, ouverte sur `page` (clé d'onglet ; défaut : l'onglet affiché)."""

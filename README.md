@@ -356,6 +356,16 @@ par une mise à jour. Les modèles sont aussi livrés dans `templates\prompt_ia\
 celles du code évoluent). Ils sont générés depuis le code par `python prompt_ia.py --templates` ; un test vérifie
 qu'ils restent identiques aux valeurs du code.
 
+**Mettre à jour mes consignes** (Préférences › ✍ Prompt IA) : quand une nouvelle version d'Emaki change une
+consigne que vous avez personnalisée, une fenêtre façon WinMerge compare votre fichier (à gauche, modifiable) à
+la nouvelle consigne (à droite). Chaque différence est classée en comparant aussi avec la consigne d'origine de
+votre copie (gardée dans `.base\` quand Emaki écrit le fichier, sinon retrouvée dans l'historique livré
+`templates\prompt_ia\historique.json.gz`) : changement d'Emaki (à prendre sans rien perdre), votre
+modification (gardée), conflit (les deux ont changé la même ligne), « à voir » (copie d'origine inconnue). « ← »
+prend un bloc, « Tout prendre sauf conflits » prend tous les changements d'Emaki ; les réglages (températures,
+cases…) sont dans une liste à part. Enregistrer copie d'abord votre version en `<nom>.<date>.bak` ; « ↶ Revenir
+à ma version d'avant » la remet. F7 / Maj+F7 : différence suivante / précédente, Alt+← : prendre, Ctrl+S.
+
 Plusieurs personnes : une section de la consigne (`several_people` dans `system.json`, ajoutée même quand la
 consigne principale est personnalisée ; `[]` pour la retirer) fait annoncer leur nombre, donner à chacune une
 étiquette stable (« l'homme à gauche ») et la décrire dans ses propres phrases (Chroma mélange sinon les traits),
@@ -613,6 +623,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, torsion (grille façon Photoshop) et gomme, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
 | `centering.py` | Centre les fenêtres qui s'ouvrent (préférences, dialogues, éditeurs de masque et de collage, Corriger, Améliorer…) sur l'écran de la fenêtre principale, réduites si elles sont plus grandes que l'écran |
 | `preferences_window.py` | Fenêtre ⚙ Préférences : pages décrites par les onglets (réglages liés à leurs variables Tk), copies de travail jusqu'à Appliquer / OK, valeurs par défaut, recherche sans accents |
+| `fusion.py` | « Mettre à jour mes consignes » : fusion à trois voies des consignes personnalisées avec les nouvelles consignes livrées (historique, base, sauvegarde .bak) ; l'interface est dans `gui_app.py` |
 | `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④ pour Chroma, de ⑤ et ⑥ pour Wan) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
 | `portion_fit.py` | calage automatique d'une portion source sur une portion de destination (moments, IoU, déformation souple), warp pleine résolution |

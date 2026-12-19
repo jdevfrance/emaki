@@ -1152,9 +1152,10 @@ def load_data(folder=None) -> dict:
     return data
 
 
-def export_defaults(folder=None, overwrite=False) -> list:
+def export_defaults(folder=None, overwrite=False, keep_base=True) -> list:
     """Écrit les fichiers modifiables avec les valeurs par défaut (sans écraser ceux qui existent, sauf
-    overwrite). Renvoie les noms écrits."""
+    overwrite). Renvoie les noms écrits. keep_base : copie aussi chaque fichier dans .base (consigne dont part
+    la copie personnelle, pour la fusion avec une future version : voir fusion.py)."""
     folder = Path(folder or DATA_DIR)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
@@ -1162,7 +1163,14 @@ def export_defaults(folder=None, overwrite=False) -> list:
         path = folder / name
         if path.exists() and not overwrite:
             continue
-        path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        text = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
+        path.write_text(text, encoding="utf-8")
+        if keep_base:
+            try:
+                (folder / ".base").mkdir(exist_ok=True)
+                (folder / ".base" / name).write_text(text, encoding="utf-8")
+            except OSError:
+                pass
         written.append(name)
     return written
 
@@ -1845,8 +1853,11 @@ if __name__ == "__main__":   # python prompt_ia.py [--exporter [--remplacer] | -
             sys.exit(f"\n{e}")
         print("\n\n---\n" + json.dumps(parse_correction(answer), ensure_ascii=False, indent=2))
     elif "--templates" in sys.argv:   # régénère les modèles livrés (templates/prompt_ia) depuis le code
-        names = export_defaults(TEMPLATES_DIR, overwrite=True)
+        names = export_defaults(TEMPLATES_DIR, overwrite=True, keep_base=False)
         print(f"{TEMPLATES_DIR} : {', '.join(names)}")
+        import fusion   # historique des consignes livrées (base des fusions avec les copies personnelles)
+        added = fusion.update_history()
+        print("historique.json.gz : " + (", ".join(added) + " ajouté(s)" if added else "à jour"))
     elif "--exporter" in sys.argv:
         names = export_defaults(overwrite="--remplacer" in sys.argv)
         print(f"{DATA_DIR} : " + (", ".join(names) + " écrit(s)" if names else "rien d'écrit (fichiers déjà là ; "
