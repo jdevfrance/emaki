@@ -565,7 +565,8 @@ def scheduler_combo(parent, var):
 
 
 class PromptLibraryBar(ttk.Frame):
-    """Prompts enregistrés : choisir dans la liste pour charger, enregistrer sous un nom, supprimer."""
+    """Prompts enregistrés : choisir dans la liste pour charger, enregistrer sous un nom, supprimer. Le bouton ⇅
+    trie la liste par nom ou par date (récents ou anciens d'abord, date affichée), choix gardé par onglet."""
 
     PLACEHOLDER = "Prompts enregistrés…"
     EMPTY = "(aucun prompt enregistré)"
@@ -574,19 +575,57 @@ class PromptLibraryBar(ttk.Frame):
         super().__init__(master, style="Inner.TFrame")
         self.library = PromptLibrary(kind)
         self.prompt = self.negative = None
+        self._display = {}   # texte affiché dans la liste -> nom du prompt
+        self.sort_var = tk.StringVar(value=self.library.get_sort())
         self.choice = tk.StringVar(value=self.PLACEHOLDER)
-        self.combo = ttk.Combobox(self, textvariable=self.choice, state="readonly", postcommand=self.refresh)
+        self.combo = ttk.Combobox(self, textvariable=self.choice, state="readonly", postcommand=self.refresh,
+                                  width=12)   # s'élargit avec la colonne ; la liste ouverte s'adapte aux noms
         self.combo.pack(side="left", fill="x", expand=True)
         self.combo.bind("<<ComboboxSelected>>", lambda e: self.load())
-        ttk.Button(self, text="Enregistrer", command=self.save).pack(side="left", padx=(6, 0))
-        ttk.Button(self, text="Supprimer", command=self.delete).pack(side="left", padx=(6, 0))
+        self.sort_btn = ttk.Menubutton(self, text="⇅", width=2)
+        menu = tk.Menu(self.sort_btn, tearoff=False)
+        for key, (label, _short) in PromptLibrary.SORTS.items():
+            menu.add_radiobutton(label=label, value=key, variable=self.sort_var, command=self.set_sort)
+        self.sort_btn.configure(menu=menu)
+        self.sort_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self.sort_btn, lambda: "Trier les prompts enregistrés — actuellement : "
+                + PromptLibrary.SORTS[self.sort_var.get()][0].lower())
+        self.save_btn = ttk.Button(self, text="💾", width=3, style="Icon.TButton", command=self.save)
+        self.save_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self.save_btn, "Enregistrer le prompt (et le négatif) sous un nom")
+        self.delete_btn = ttk.Button(self, text="🗑", width=3, style="Icon.TButton", command=self.delete)
+        self.delete_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self.delete_btn, "Supprimer le prompt choisi dans la liste")
         self.refresh()
 
     def attach(self, prompt, negative):
         self.prompt, self.negative = prompt, negative
 
+    def set_sort(self, sort=None):
+        if sort:
+            self.sort_var.set(sort)
+        self.library.set_sort(self.sort_var.get())
+        self.refresh()
+
+    @staticmethod
+    def _date(saved):
+        """« 2026-12-19 14:32 » -> « 19/12/2026 14:32 »."""
+        try:
+            day, hour = saved.split(" ", 1)
+            y, m, d = day.split("-")
+            return f"{d}/{m}/{y} {hour}"
+        except ValueError:
+            return saved or "sans date"
+
     def refresh(self):
-        self.combo.configure(values=self.library.names() or [self.EMPTY])
+        sort = self.sort_var.get()
+        self._display = {}
+        values = []
+        for name, saved in self.library.entries(sort):
+            shown = name if sort == "name" else f"{name}   · {self._date(saved)}"
+            self._display[shown] = name
+            values.append(shown)
+        self.combo.configure(values=values or [self.EMPTY])
 
     @staticmethod
     def _set_text(widget, text):
@@ -594,10 +633,12 @@ class PromptLibraryBar(ttk.Frame):
         widget.insert("1.0", text)
 
     def load(self):
-        data = self.library.get(self.choice.get())
+        name = self._display.get(self.choice.get(), self.choice.get())
+        data = self.library.get(name)
         if not data:
             self.choice.set(self.PLACEHOLDER)
             return
+        self.choice.set(name)   # le nom seul (la date affichée dans la liste n'en fait pas partie)
         self._set_text(self.prompt, data.get("prompt", ""))
         self._set_text(self.negative, data.get("negative", ""))
 

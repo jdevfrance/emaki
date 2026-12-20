@@ -26,8 +26,52 @@ class PromptLibrary:
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)  # écriture atomique : pas de fichier à moitié écrit en cas de coupure
 
-    def names(self):
-        return sorted(self._read(), key=str.lower)
+    # Tri de la liste : clé -> (libellé du menu, libellé court du bouton)
+    SORTS = {"name": ("Par nom (A → Z)", "A→Z"),
+             "recent": ("Par date, les plus récents d'abord", "Récents"),
+             "oldest": ("Par date, les plus anciens d'abord", "Anciens")}
+
+    def entries(self, sort="name"):
+        """[(nom, date d'enregistrement « AAAA-MM-JJ HH:MM » ou "")] dans l'ordre demandé. Sans date (ancien
+        enregistrement) : en dernier par date décroissante, en premier par date croissante ; à date égale, par nom."""
+        data = self._read()
+        items = [(name, str((v or {}).get("saved", "")) if isinstance(v, dict) else "") for name, v in data.items()]
+        items.sort(key=lambda x: x[0].lower())
+        if sort == "recent":
+            items.sort(key=lambda x: x[1], reverse=True)
+        elif sort == "oldest":
+            items.sort(key=lambda x: x[1])
+        return items
+
+    def names(self, sort="name"):
+        return [name for name, _ in self.entries(sort)]
+
+    @property
+    def _sort_file(self):
+        return self.path.parent / "tri.json"
+
+    def get_sort(self):
+        """Tri choisi pour cet onglet (prompts/tri.json, gardé d'une session à l'autre)."""
+        try:
+            value = json.loads(self._sort_file.read_text(encoding="utf-8")).get(self.path.stem)
+        except (OSError, ValueError, AttributeError):
+            value = None
+        return value if value in self.SORTS else "name"
+
+    def set_sort(self, sort):
+        if sort not in self.SORTS:
+            return
+        try:
+            data = json.loads(self._sort_file.read_text(encoding="utf-8"))
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data[self.path.stem] = sort
+        try:
+            self._sort_file.parent.mkdir(parents=True, exist_ok=True)
+            self._sort_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     def get(self, name):
         return self._read().get(name)

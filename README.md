@@ -558,7 +558,7 @@ recloné sans rien perdre.
 |---|---|
 | `gui_settings.json` | réglages de tous les onglets (rémanence entre deux sessions) |
 | `prompts\builder.json` | constructeur : profils, entrées ajoutées / modifiées / masquées |
-| `prompts\t2i.json`, `i2i.json`, `i2v.json`, `s2v.json`, `actions.json` | prompts enregistrés, actions vidéo |
+| `prompts\t2i.json`, `i2i.json`, `i2v.json`, `s2v.json`, `actions.json` | prompts enregistrés (liste de la carte « Prompt » : ⇅ trie par nom ou par date, récents ou anciens d'abord, avec la date affichée ; 💾 enregistre, 🗑 supprime), actions vidéo ; `tri.json` : tri choisi par onglet |
 | `prompt_builder_extra.json` | listes complémentaires du constructeur |
 
 Au démarrage, si de ces données se trouvent encore dans le dossier du programme (anciennes versions), une
