@@ -338,6 +338,142 @@ def preview_clear_button(area, command, what="l'image"):
     return button
 
 
+def preview_trash_button(area, command, what="l'image"):
+    """Petit « 🗑 » sous le « ✕ » de l'aperçu : supprime du disque le fichier généré affiché (après confirmation,
+    à la Corbeille de Windows), pour ne pas encombrer le dossier outputs avec des essais."""
+    button = ttk.Button(area, text="🗑", width=2, style="Icon.TButton", command=command)
+    button.place(relx=1.0, x=-6, y=44, anchor="ne")
+    Tooltip(button, lambda: f"Supprimer du disque {what} générée affichée (après confirmation) : pratique pour "
+                            "ne pas garder les essais.\nElle va dans la Corbeille de Windows : récupérable.")
+    return button
+
+
+def trash_available() -> bool:
+    """Corbeille utilisable : Windows (Shell), ou le module send2trash ailleurs."""
+    if os.name == "nt":
+        return True
+    try:
+        import send2trash  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def send_to_trash(paths, permanent=False) -> list:
+    """Met les fichiers à la Corbeille (Windows : SHFileOperationW, annulable ; sinon send2trash), ou les supprime
+    définitivement si permanent. Renvoie les erreurs (liste de textes), vide si tout s'est bien passé."""
+    paths = [str(Path(p).resolve()) for p in paths if Path(p).exists()]
+    if not paths:
+        return []
+    if not permanent and os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class SHFILEOPSTRUCTW(ctypes.Structure):
+                _fields_ = [("hwnd", wintypes.HWND), ("wFunc", ctypes.c_uint), ("pFrom", ctypes.c_void_p),
+                            ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort),
+                            ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p),
+                            ("lpszProgressTitle", ctypes.c_void_p)]
+
+            buffer = ctypes.create_unicode_buffer("\0".join(paths) + "\0\0")   # liste terminée par deux zéros
+            # FO_DELETE, avec FOF_ALLOWUNDO (Corbeille) | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+            op = SHFILEOPSTRUCTW(None, 3, ctypes.addressof(buffer), None, 0x40 | 0x10 | 0x4 | 0x400, False, None,
+                                 None)
+            code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+            if code == 0 and not op.fAnyOperationsAborted:
+                return [f"{Path(p).name} : toujours là" for p in paths if Path(p).exists()]
+            return [f"Corbeille de Windows : échec (code {code})"]
+        except Exception as e:
+            return [f"Corbeille de Windows : {e}"]
+    if not permanent:
+        try:
+            import send2trash
+            errors = []
+            for p in paths:
+                try:
+                    send2trash.send2trash(p)
+                except Exception as e:
+                    errors.append(f"{Path(p).name} : {e}")
+            return errors
+        except ImportError:
+            return ["Corbeille indisponible"]
+    errors = []
+    for p in paths:
+        try:
+            os.remove(p)
+        except OSError as e:
+            errors.append(f"{Path(p).name} : {e}")
+    return errors
+
+
+def _inside(path, folders) -> bool:
+    try:
+        path = Path(path).resolve()
+    except OSError:
+        return False
+    for folder in folders:
+        try:
+            if folder and path.is_relative_to(Path(folder).resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def delete_generated(tab, files, what, clear, output_dirs=(), uses=()):
+    """« 🗑 » sous l'aperçu : supprime du disque le fichier généré affiché (et ses fichiers liés), après
+    confirmation ; l'aperçu est vidé. files : chemins (le premier est celui affiché) ; what : « l'image » ou
+    « la vidéo » ; clear : fonction qui vide l'aperçu (renvoie False si l'onglet génère) ; output_dirs : dossiers
+    de sortie (un fichier ailleurs est peut-être une image à soi : avertissement) ; uses : [(chemin, où)] des autres
+    onglets qui s'en servent. Renvoie True si le fichier a été supprimé."""
+    parent = tab.winfo_toplevel()
+    files = [Path(f) for f in files if f and Path(f).is_file()]
+    title = f"Supprimer {what}"
+    if not files:
+        messagebox.showinfo(title, f"Pas de {what.split()[-1]} générée affichée : rien à supprimer.", parent=parent)
+        return False
+    if tab_busy(tab):
+        return False
+    trash = trash_available()
+    names = "\n".join(f"• {f.name}" for f in files)
+    lines = [f"Supprimer du disque {'ce fichier' if len(files) == 1 else 'ces fichiers'} ?\n\n{names}\n\n"
+             f"Dossier : {files[0].parent}"]
+    lines.append("Ils vont dans la Corbeille (récupérables)." if trash and len(files) > 1 else
+                 "Il va dans la Corbeille (récupérable)." if trash else
+                 "⚠ Pas de Corbeille ici : la suppression est définitive.")
+    roots = [ROOT / "outputs", *output_dirs]
+    if not _inside(files[0], roots):
+        lines.append(f"⚠ Ce fichier n'est pas dans un dossier de sortie d'Emaki : c'est peut-être une de vos "
+                     f"propres images (ouverte dans l'onglet), pas un essai.")
+    used = [where for path, where in uses if path and any(_same_file(path, f) for f in files)]
+    if used:
+        lines.append("⚠ Il sert aussi " + ", ".join(used) + " : il y restera affiché, mais le fichier n'existera "
+                                                             "plus.")
+    if not messagebox.askyesno(title, "\n\n".join(lines), icon="warning", default="no", parent=parent):
+        return False
+    if not clear(quiet=True):
+        return False
+    errors = send_to_trash(files, permanent=not trash)   # sans Corbeille : définitif, comme annoncé
+    if errors and trash and any(f.exists() for f in files):
+        if messagebox.askyesno(title, "Impossible de mettre à la Corbeille :\n" + "\n".join(errors)
+                               + "\n\nSupprimer définitivement ?", icon="warning", default="no", parent=parent):
+            errors = send_to_trash([f for f in files if f.exists()], permanent=True)
+        else:
+            return False
+    if errors:
+        messagebox.showerror(title, "Suppression incomplète :\n" + "\n".join(errors), parent=parent)
+        return False
+    return True
+
+
+def _same_file(a, b) -> bool:
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
+
+
 def reset_drop(label, text, ipady):
     """Zone « cliquez pour choisir » remise à vide."""
     label.configure(image="", text=text)
@@ -3587,6 +3723,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         self.viewer.full_image = self._full_resolution
         self.viewer.pack(fill="both", expand=True)
         preview_clear_button(self.viewer, self.clear_output)
+        preview_trash_button(self.viewer, self.delete_output)
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -3740,6 +3877,22 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             self.step_images = []  # les steps revus étaient ceux de la génération précédente
             self.steps_box.pack_forget()
             self._show_image(path)
+
+    def delete_output(self):
+        """« 🗑 » : supprime du disque l'image affichée (et sa version retouchée), après confirmation."""
+        if not self.last_image:
+            files = []
+        else:
+            shown = Path(self.last_image)
+            stem = shown.stem[:-len("_retouche")] if shown.stem.endswith("_retouche") else shown.stem
+            files = [shown] + [f for f in (shown.with_name(f"{stem}.png"), shown.with_name(f"{stem}_retouche.png"))
+                               if f != shown and f.is_file()]
+        app = self.app
+        uses = [(getattr(app, "image_path", None), "d'image de départ dans ⑤"),
+                (getattr(getattr(app, "i2i", None), "source_path", None), "d'image de départ dans ④"),
+                (getattr(getattr(app, "s2v", None), "image_path", None), "d'image dans ⑥")]
+        delete_generated(self, files, "l'image", self.clear_output, [self.output_dir.get().strip()],
+                         [(p, w) for p, w in uses if getattr(app, "i2i", None) is not self or "④" not in w])
 
     def clear_output(self, quiet=False):
         """Vide l'aperçu (image générée ou ouverte). Rien n'est supprimé du disque. Renvoie False si l'onglet génère."""
@@ -5696,6 +5849,7 @@ class FaceSwapTab(ttk.Frame):
                                         "(double-clic : plein écran)")
         self.viewer.pack(fill="both", expand=True)
         preview_clear_button(self.viewer, self.clear_output)
+        preview_trash_button(self.viewer, self.delete_output)
         self.viewer.screen.bind("<Button-1>", self._click_face)
         self.viewer.screen.bind("<Motion>", self._hover_face)
         self.status = ttk.Label(body, text="", style="Muted.TLabel")
@@ -5801,6 +5955,13 @@ class FaceSwapTab(ttk.Frame):
 
     def clear_inputs(self, quiet=False):
         return self.clear_source(quiet) and self.clear_target(quiet=True)
+
+    def delete_output(self):
+        """« 🗑 » : supprime du disque le résultat affiché, après confirmation."""
+        app = self.app
+        uses = [(getattr(app, "image_path", None), "d'image de départ dans ⑤"),
+                (getattr(getattr(app, "i2i", None), "source_path", None), "d'image de départ dans ④")]
+        delete_generated(self, [self.last_image], "l'image", self.clear_output, [], uses)
 
     def clear_output(self, quiet=False):
         """Vide le résultat affiché ; la cible revient à l'écran. Renvoie False si l'onglet génère."""
@@ -6734,6 +6895,7 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         self.player = VideoPlayer(body)
         self.player.pack(fill="both", expand=True)
         preview_clear_button(self.player.screen.master, self.clear_output, "la vidéo")
+        preview_trash_button(self.player.screen.master, self.delete_output, "la vidéo")
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -6790,6 +6952,14 @@ class S2VTab(CorrectionMixin, ttk.Frame):
 
     def clear_inputs(self, quiet=False):
         return self.clear_image(quiet) and self.clear_audio(quiet=True)
+
+    def delete_output(self):
+        """« 🗑 » : supprime du disque la vidéo affichée (et sa version sans son), après confirmation."""
+        files = []
+        if self.last_video:
+            video = Path(self.last_video)
+            files = [video] + [f for f in (video.with_name(video.stem + "_sans_son.mp4"),) if f.is_file()]
+        delete_generated(self, files, "la vidéo", self.clear_output, [self.output_dir.get().strip()])
 
     def clear_output(self, quiet=False):
         """Vide la vidéo affichée. Renvoie False si l'onglet génère."""
@@ -11961,6 +12131,7 @@ class App(CorrectionMixin, tk.Tk):
         self.player = VideoPlayer(body)
         self.player.pack(fill="both", expand=True)
         preview_clear_button(self.player.screen.master, self.clear_i2v_output, "la vidéo")
+        preview_trash_button(self.player.screen.master, self.delete_i2v_output, "la vidéo")
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -12527,6 +12698,10 @@ class App(CorrectionMixin, tk.Tk):
         reset_drop(self.image_label, "Cliquez pour choisir une image\n\nPNG, JPG, WEBP", 50)
         self.image_info.configure(text="")
         return True
+
+    def delete_i2v_output(self):
+        """⑤ « 🗑 » : supprime du disque la vidéo affichée, après confirmation."""
+        delete_generated(self, [self.last_video], "la vidéo", self.clear_i2v_output, [self.output_dir.get().strip()])
 
     def clear_i2v_output(self, quiet=False):
         """⑤ : vide la vidéo affichée. Renvoie False si une vidéo est en cours de génération."""

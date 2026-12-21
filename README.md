@@ -98,8 +98,13 @@ Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la mê
 - **✕** dans le coin de l'aperçu (② à ⑥) : vide l'image ou la vidéo affichée ; dans ③ et ④, la cible ou l'image de
   départ revient à l'écran.
 - **✕ Vider les onglets…** en haut à droite : entrées et/ou sorties de ② à ⑥ en une fois.
+- **🗑** sous le ✕ de l'aperçu (② à ⑥) : supprime du disque l'image ou la vidéo générée affichée, après
+  confirmation, pour ne pas garder les essais dans `outputs` : dans ② et ④ avec sa version retouchée, dans ⑥ avec
+  sa version sans son. Les fichiers vont dans la Corbeille de Windows (récupérables). La confirmation prévient si
+  le fichier n'est pas dans un dossier de sortie d'Emaki (une image à soi, ouverte dans l'onglet) ou s'il sert
+  d'image de départ dans un autre onglet.
 
-Aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
+Sauf avec 🗑, aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
 et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.
 
 ## Préférences (⚙)
