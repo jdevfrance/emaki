@@ -39,6 +39,8 @@ import unicodedata
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+import prompt_parts   # prompts par catégories : étiquetés ici, texte suivi pour Wan et Chroma
+
 ROOT = Path(__file__).resolve().parent
 SEQUENCES_DIR = ROOT / "sequences"
 FILE = "sequence.json"
@@ -127,8 +129,8 @@ class Sequence:
         """Mode prompt : depart.png absente, ou créée depuis un autre prompt (à recréer)."""
         if self.start_mode != "prompt":
             return False
-        return not self.start_image or " ".join(self.start_prompt.split()) != " ".join(
-            self.start_image_prompt.split())
+        return not self.start_image or not prompt_parts.same(
+            self.start_prompt, self.start_image_prompt, "chroma")
 
     def set_start_image(self, source, prompt: str = "") -> Path:
         """Copie l'image dans le dossier (en PNG) ; les plans déjà générés ne valent plus rien. prompt : celui
@@ -660,6 +662,7 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
             if is_cancelled():
                 raise Cancelled()
             on_plan(i, "prompt", prompt=prompt)
+        prompt = prompt_parts.plain(prompt, "wan")   # Wan lit les cases mises bout à bout, sans étiquette
         plan.used_prompt, plan.seed = prompt, seq.seed_for(i)
         settings = replace(base, image=str(image), prompt=prompt, negative_prompt="", num_frames=int(plan.frames),
                            seed=plan.seed, width=seq.width, height=seq.height, output=str(seq.plan_video(i)),

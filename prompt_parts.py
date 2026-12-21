@@ -1,0 +1,284 @@
+"""Prompts par catégories : une case par catégorie, dans l'ordre où le modèle lit les phrases.
+
+Chroma (texte → image) : genre et plan d'abord, puis la disposition et chaque personne (plusieurs personnes),
+le visage, la pose, l'action, le corps, les vêtements, les objets, le décor, la lumière, la caméra et le rendu
+(ordre de la consigne d'Ollama, vérifié par la calibration).
+Wan (image → vidéo) : l'image de départ donne déjà le sujet, la scène et le style ; le prompt dit surtout ce qui
+bouge et la caméra : sujet (qui bouge, court), chaque personne, action dans l'ordre, objets en mouvement,
+mouvements secondaires, caméra, fin du plan, ambiance.
+
+Le texte envoyé au modèle est la suite des cases remplies, dans cet ordre (join). Entre les parties d'Emaki et
+avec Ollama, un prompt circule sous forme étiquetée : une ligne par catégorie, « [LIGHTING] … » (labeled) ; parse
+relit cette forme (étiquettes inconnues ou d'un autre modèle : rangées au plus proche, sinon en texte libre),
+plain la remet en texte suivi. Un texte sans étiquette va entier dans « Texte libre ».
+
+Pas de Tk ici (testable seul) ; les cases sont dans gui_app.PromptPartsEditor.
+"""
+from __future__ import annotations
+
+import re
+
+FREE = "FREE"
+PERSON = "PERSON"
+
+# (étiquette, libellé, aide) dans l'ordre de lecture du modèle ; PERSON : une case par personne (＋ Personne)
+CHROMA = (
+    ("MEDIUM", "Genre, plan, sujet", "Le genre de photo, le type de plan et le sujet : « A black and white "
+                                       "full-body studio photograph of a man in his thirties ». Avec plusieurs "
+                                       "personnes : leur nombre."),
+    ("ARRANGEMENT", "Disposition", "Plusieurs personnes : qui est où (gauche, droite, devant, derrière), dans "
+                                   "quel sens chacun regarde, les tailles, les contacts."),
+    (PERSON, "Personne", "Tout sur cette personne, avec son étiquette (« The man on the left… ») : visage, "
+                         "cheveux, pose, ce qu'elle fait, corps, vêtements."),
+    ("FACE", "Visage, cheveux", "Visage, cheveux, expression, regard."),
+    ("POSE", "Pose, orientation", "Position du corps, de face ou de profil (vers quel bord), poids, bras, "
+                                  "mains, jambes, tête."),
+    ("ACTION", "Action, interaction", "Ce que fait le sujet, ce qu'il tient, avec qui ou avec quoi il est en "
+                                      "contact."),
+    ("BODY", "Corps", "Carrure, proportions, muscles, peau, pilosité, nudité : ce qui est visible et ce qui est "
+                      "couvert."),
+    ("CLOTHING", "Vêtements, accessoires", "Ce qui est porté, matière, coupe, façon de tomber."),
+    ("OBJECTS", "Objets", "Les objets de la scène et leur état (un verre renversé, une moto, des papiers au sol)."),
+    ("SETTING", "Décor", "Le lieu, le fond, les surfaces."),
+    ("LIGHTING", "Lumière", "Direction, dureté, contraste, couleur, ombres."),
+    ("CAMERA", "Caméra, cadrage", "Hauteur et angle, focale, profondeur de champ, recadrage exact, place du "
+                                  "sujet dans l'image."),
+    ("RENDERING", "Rendu", "Noir et blanc ou couleur, grain, tirage, réalisme."),
+    (FREE, "Texte libre", "Ce qui n'entre dans aucune case (texte collé ou ancien prompt : ✂ Répartir le range)."),
+)
+
+WAN = (
+    ("SUBJECT", "Sujet, disposition", "Qui bouge, en une phrase courte (l'image de départ montre déjà le "
+                                      "sujet) ; avec plusieurs personnes, leur place."),
+    (PERSON, "Personne", "Ce que fait cette personne, avec son étiquette (« The man on the left… »)."),
+    ("ACTION", "Action, dans l'ordre", "Les gestes du personnage, l'un après l'autre (« he walks…, then "
+                                       "stops… »)."),
+    ("OBJECTS", "Objets en mouvement", "Ce que font les objets, véhicules, animaux (la porte claque, la voiture "
+                                       "démarre)."),
+    ("SECONDARY", "Mouvements secondaires", "Cheveux, vêtements, poussière, eau, feuillage."),
+    ("CAMERA", "Caméra", "Le mouvement de caméra (ou caméra fixe) et sa vitesse."),
+    ("ENDING", "Fin du plan", "Où est le sujet à la fin, dans le cadre (garde le personnage dans l'image)."),
+    ("MOOD", "Ambiance", "Courte : l'ambiance, le rythme (le style vient de l'image)."),
+    (FREE, "Texte libre", "Ce qui n'entre dans aucune case (texte collé ou ancien prompt : ✂ Répartir le range)."),
+)
+
+SCHEMES = {"chroma": CHROMA, "wan": WAN}
+
+# autres noms d'étiquettes (Ollama ne suit pas toujours la liste) ; puis passage d'un modèle à l'autre
+SYNONYMS = {
+    "GENRE": "MEDIUM", "SHOT": "MEDIUM", "MEDIUM AND GENRE": "MEDIUM", "STYLE AND SUBJECT": "MEDIUM",
+    "PEOPLE": "ARRANGEMENT", "COMPOSITION": "ARRANGEMENT", "LAYOUT": "ARRANGEMENT", "PLACEMENT": "ARRANGEMENT",
+    "PERSONNE": PERSON, "PERSON": PERSON, "CHARACTER": PERSON,
+    "HAIR": "FACE", "FACE AND HAIR": "FACE", "HEAD": "FACE", "EXPRESSION": "FACE",
+    "BODY POSE": "POSE", "POSTURE": "POSE", "ORIENTATION": "POSE",
+    "ACTIONS": "ACTION", "INTERACTION": "ACTION", "INTERACTIONS": "ACTION", "MOTION": "ACTION",
+    "MOVEMENT": "ACTION", "MOVEMENTS": "ACTION", "MAIN MOTION": "ACTION", "PRIMARY MOTION": "ACTION",
+    "BODY AND NUDITY": "BODY", "NUDITY": "BODY", "ANATOMY": "BODY", "SKIN": "BODY",
+    "CLOTHES": "CLOTHING", "OUTFIT": "CLOTHING", "ACCESSORIES": "CLOTHING", "WARDROBE": "CLOTHING",
+    "OBJECT": "OBJECTS", "PROPS": "OBJECTS", "PROP": "OBJECTS", "OBJECT MOTION": "OBJECTS",
+    "BACKGROUND": "SETTING", "LOCATION": "SETTING", "SCENE": "SETTING", "ENVIRONMENT": "SETTING",
+    "LIGHT": "LIGHTING", "LIGHTS": "LIGHTING",
+    "CAMERA AND CROP": "CAMERA", "FRAMING": "CAMERA", "CROP": "CAMERA", "CAMERA MOVEMENT": "CAMERA",
+    "STYLE": "RENDERING", "RENDER": "RENDERING", "LOOK": "RENDERING", "FINISH": "RENDERING",
+    "SECONDARY MOTION": "SECONDARY", "SECONDARY MOVEMENT": "SECONDARY", "ENVIRONMENTAL EFFECTS": "SECONDARY",
+    "END": "ENDING", "FINAL": "ENDING", "END POSITION": "ENDING", "FINAL POSITION": "ENDING",
+    "ATMOSPHERE": "MOOD", "PACE": "MOOD",
+    "OTHER": FREE, "EXTRA": FREE, "NOTES": FREE, "TEXTE LIBRE": FREE,
+}
+CROSS = {   # étiquette d'un modèle lue dans l'autre
+    "wan": {"MEDIUM": "SUBJECT", "ARRANGEMENT": "SUBJECT", "FACE": "SUBJECT", "POSE": "SUBJECT",
+            "BODY": "SUBJECT", "CLOTHING": "SUBJECT", "SETTING": FREE, "LIGHTING": "MOOD", "RENDERING": "MOOD"},
+    "chroma": {"SUBJECT": "MEDIUM", "SECONDARY": FREE, "ENDING": "POSE", "MOOD": "RENDERING"},
+}
+
+LABEL_RE = re.compile(r"\*{0,2}\[\s*\*{0,2}\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ ,/&'’-]*?)\s*(\d*)\s*\*{0,2}\s*\]\*{0,2}\s*:?")
+END_PUNCT = ".!?;:…\"'»)"
+
+
+# libellés français des cases (affichage « [Lumière] … » dans les fenêtres ✨ et 🔁) relus comme étiquettes
+for _scheme in (CHROMA, WAN):
+    for _tag, _label, _ in _scheme:
+        SYNONYMS.setdefault(" ".join(_label.upper().replace("’", "'").split()), _tag)
+
+
+def tags(scheme="chroma"):
+    return [t for t, _, _ in SCHEMES[scheme]]
+
+
+def label_of(tag, scheme="chroma", index=None):
+    for t, label, _ in SCHEMES[scheme]:
+        if t == tag:
+            return f"{label} {index}" if tag == PERSON and index else label
+    return tag
+
+
+def help_of(tag, scheme="chroma"):
+    return next((h for t, _, h in SCHEMES[scheme] if t == tag), "")
+
+
+class PromptParts:
+    """Les cases d'un prompt : values (étiquette -> texte) et persons (texte de chaque personne)."""
+
+    def __init__(self, scheme="chroma", values=None, persons=None):
+        self.scheme = scheme if scheme in SCHEMES else "chroma"
+        self.values = {t: "" for t in tags(self.scheme) if t != PERSON}
+        self.values.update({k: v for k, v in (values or {}).items() if k in self.values})
+        self.persons = list(persons or [])
+
+    def copy(self):
+        return PromptParts(self.scheme, dict(self.values), list(self.persons))
+
+    def is_empty(self):
+        return not any(v.strip() for v in self.values.values()) and not any(p.strip() for p in self.persons)
+
+    def ordered(self):
+        """[(étiquette, numéro de personne ou None, texte)] dans l'ordre de lecture du modèle (cases vides
+        comprises)."""
+        out = []
+        for t in tags(self.scheme):
+            if t == PERSON:
+                out += [(PERSON, i + 1, p) for i, p in enumerate(self.persons)]
+            else:
+                out.append((t, None, self.values.get(t, "")))
+        return out
+
+    def join(self) -> str:
+        """Texte envoyé au modèle : les cases remplies bout à bout ; une case suivie d'une autre finit par une
+        ponctuation (un point ajouté au besoin) ; la dernière garde sa fin telle quelle."""
+        pieces = [" ".join(text.split()) for _, _, text in self.ordered()]
+        pieces = [p for p in pieces if p]
+        return " ".join(p if k == len(pieces) - 1 or p[-1] in END_PUNCT else p + "."
+                        for k, p in enumerate(pieces))
+
+    def only_free(self) -> bool:
+        """Tout le prompt est dans « Texte libre » (ancien prompt, réponse sans catégories) : il circule tel quel."""
+        return not self.persons and all(not v.strip() for t, v in self.values.items() if t != FREE)
+
+    def display(self) -> str:
+        """Comme labeled, avec les libellés français (« [Lumière] … ») : lisible et relu par parse."""
+        if self.only_free():
+            return self.values[FREE].strip()
+        lines = []
+        for tag, n, text in self.ordered():
+            text = " ".join(text.split())
+            if text:
+                lines.append(f"[{label_of(tag, self.scheme, n)}] {text}")
+        return "\n".join(lines)
+
+    def labeled(self) -> str:
+        """Forme étiquetée (une ligne par case remplie) : entre les onglets, avec Ollama, dans les fichiers. Tout en
+        texte libre : le texte seul, sans étiquette."""
+        if self.only_free():
+            return self.values[FREE].strip()
+        lines = []
+        for tag, n, text in self.ordered():
+            text = " ".join(text.split())
+            if text:
+                lines.append(f"[{tag}{' ' + str(n) if n else ''}] {text}")
+        return "\n".join(lines)
+
+
+def _norm(name: str, scheme: str) -> str:
+    name = " ".join(name.upper().replace("_", " ").replace("’", "'").split())
+    tag = SYNONYMS.get(name, name)
+    if tag not in tags(scheme):
+        tag = CROSS.get(scheme, {}).get(tag, tag)
+    return tag if tag in tags(scheme) else FREE
+
+
+def _known(name: str) -> bool:
+    """Étiquette connue (d'un des deux modèles, ou un de ses autres noms) : sinon, c'est du texte."""
+    return (_norm(name, "chroma") != FREE or _norm(name, "wan") != FREE
+            or " ".join(name.upper().split()) in ("FREE", "TEXTE LIBRE", "OTHER", "EXTRA", "NOTES"))
+
+
+def has_labels(text: str) -> bool:
+    return any(_known(m.group(1)) for m in LABEL_RE.finditer(text or ""))
+
+
+def guess_scheme(text: str, default="chroma") -> str:
+    found = {m.group(1).strip().upper() for m in LABEL_RE.finditer(text or "")}
+    wan_only = {"SUBJECT", "SECONDARY", "ENDING", "MOOD"} & found
+    chroma_only = {"MEDIUM", "FACE", "POSE", "BODY", "CLOTHING", "SETTING", "LIGHTING", "RENDERING",
+                   "ARRANGEMENT"} & found
+    if wan_only and not chroma_only:
+        return "wan"
+    if chroma_only and not wan_only:
+        return "chroma"
+    return default
+
+
+def parse(text: str, scheme="chroma") -> PromptParts:
+    """Relit un prompt étiqueté ; sans étiquette, tout va dans « Texte libre »."""
+    parts = PromptParts(scheme)
+    text = (text or "").strip()
+    if not text:
+        return parts
+    matches = [m for m in LABEL_RE.finditer(text) if _known(m.group(1))]
+    if not matches:
+        parts.values[FREE] = text
+        return parts
+
+    def add(tag, n, chunk):
+        chunk = " ".join(chunk.split()).strip(" -–—•*")
+        if not chunk:
+            return
+        if tag == PERSON:
+            i = max(int(n) - 1, 0) if n else len(parts.persons)
+            while len(parts.persons) <= i:
+                parts.persons.append("")
+            parts.persons[i] = (parts.persons[i] + " " + chunk).strip()
+        else:
+            parts.values[tag] = (parts.values[tag] + " " + chunk).strip()
+
+    add(FREE, None, text[:matches[0].start()])
+    for k, m in enumerate(matches):
+        end = matches[k + 1].start() if k + 1 < len(matches) else len(text)
+        add(_norm(m.group(1), scheme), m.group(2), text[m.end():end])
+    parts.persons = [p for p in parts.persons if p.strip()] if any(p.strip() for p in parts.persons) else []
+    return parts
+
+
+def plain(text: str, scheme=None) -> str:
+    """Le prompt tel que le modèle doit le lire : sans étiquette (un texte sans étiquette est rendu tel quel)."""
+    text = text or ""
+    if not has_labels(text):
+        return text.strip()
+    return parse(text, scheme or guess_scheme(text)).join()
+
+
+def canonical(text: str, scheme=None) -> str:
+    """Forme de comparaison : deux prompts qui donnent le même texte au modèle (rangés ou non dans les cases)
+    ont la même forme."""
+    text = text or ""
+    return parse(text, scheme or guess_scheme(text)).join()
+
+
+def same(a: str, b: str, scheme=None) -> bool:
+    return canonical(a, scheme) == canonical(b, scheme)
+
+
+def labeled(text: str, scheme="chroma") -> str:
+    """Forme étiquetée d'un texte (étiqueté ou non) pour ce modèle."""
+    return parse(text, scheme).labeled()
+
+
+def display(text: str, scheme="chroma") -> str:
+    """Forme lisible d'un prompt (étiqueté ou non) : une ligne par case, libellé français entre crochets."""
+    return parse(text, scheme).display()
+
+
+def format_help(scheme="chroma", several=False) -> str:
+    """Consigne de format pour Ollama : une ligne par catégorie, avec son étiquette, dans l'ordre."""
+    rows = []
+    for tag, _, _ in SCHEMES[scheme]:
+        if tag == FREE:
+            continue
+        if tag == PERSON:
+            rows.append("[PERSON 1], [PERSON 2]… (only with several people: everything about that person, "
+                        "starting with his or her label)")
+        else:
+            rows.append(f"[{tag}]")
+    return ("Write the prompt as labeled lines, one line per category, in this order: " + ", ".join(rows)
+            + ". Each line starts with its label in square brackets, then full English sentences. Leave out a "
+              "category with nothing to say. Write nothing else in the prompt.")

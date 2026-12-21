@@ -66,6 +66,7 @@ import prompt_analysis
 import portion_fit
 import reference
 import prompt_ia
+import prompt_parts
 import prompt_builder as pb
 import downloads
 import samplers
@@ -643,12 +644,12 @@ class PromptLibraryBar(ttk.Frame):
         self._set_text(self.negative, data.get("negative", ""))
 
     def save(self):
-        prompt = self.prompt.get("1.0", "end").strip()
+        prompt = prompt_for_transfer(self.prompt)   # étiquetée : les catégories sont gardées
         if not prompt:
             messagebox.showinfo("Enregistrer le prompt", "Le prompt est vide.")
             return
         current = self.choice.get()
-        default = current if self.library.exists(current) else suggest_name(prompt)
+        default = current if self.library.exists(current) else suggest_name(prompt_parts.plain(prompt))
         name = simpledialog.askstring("Enregistrer le prompt", "Nom du prompt :", initialvalue=default, parent=self)
         name = (name or "").strip()
         if not name:
@@ -804,6 +805,401 @@ def text_area(parent, height):
                    selectforeground=TEXT)
     text.bind("<Control-MouseWheel>", lambda e: (change_prompt_font(1 if e.delta > 0 else -1), "break")[1])
     return text
+
+
+class PartsPreview(tk.Text):
+    """Aperçu du prompt envoyé au modèle (cases mises bout à bout), sous les cases d'un PromptPartsEditor. On ne
+    tape pas dedans (on modifie les cases) ; tout texte écrit par le programme (prompt chargé, reçu d'un autre
+    onglet ou d'Ollama, restauré au démarrage) est aussitôt rangé dans les cases : étiqueté « [LIGHTING] … », il
+    va dans ses cases ; sans étiquette, dans « Texte libre ». get() renvoie donc toujours le texte du modèle."""
+
+    NAV_KEYS = {"Up", "Down", "Left", "Right", "Prior", "Next", "Home", "End", "Shift_L", "Shift_R",
+                "Control_L", "Control_R", "Tab", "ISO_Left_Tab"}
+
+    def __init__(self, master, editor, **kw):
+        super().__init__(master, **kw)
+        self.editor = editor
+        self.bind("<Key>", self._key)
+        self.bind("<<Paste>>", self._paste)
+        self.bind("<<Cut>>", lambda e: "break")
+        self.bind("<<Clear>>", lambda e: "break")
+
+    def _key(self, event):
+        if event.keysym in self.NAV_KEYS or (event.state & 0x4 and event.keysym.lower() in ("c", "a", "insert")):
+            return None
+        if event.state & 0x4 and event.keysym.lower() == "v":
+            return self._paste()
+        self.editor.flash_hint()
+        return "break"
+
+    def _paste(self, event=None):
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            return "break"
+        self.editor.paste(text)
+        return "break"
+
+    def configure(self, cnf=None, **kw):
+        if "state" in kw and getattr(self, "editor", None) is not None:
+            self.editor.set_state(kw["state"])
+        return super().configure(cnf, **kw)
+
+    config = configure
+
+    def edit_undo(self):
+        """Ctrl+Z sur la zone (code d'Emaki, boutons) : revient au prompt d'avant le dernier remplacement."""
+        if not self.editor.undo():
+            raise tk.TclError("nothing to undo")
+
+    def get(self, index1, index2=None):
+        if self.editor._job:   # une case vient de changer : l'aperçu est d'abord mis à jour
+            self.editor.flush()
+        return super().get(index1, index2)
+
+    def insert(self, index, chars, *args):
+        super().insert(index, chars, *args)
+        if not self.editor.writing:
+            self.editor.external_change()
+
+    def delete(self, index1, index2=None):
+        super().delete(index1, index2)
+        if not self.editor.writing:
+            self.editor.external_change()
+
+    def replace(self, index1, index2, chars, *args):
+        super().replace(index1, index2, chars, *args)
+        if not self.editor.writing:
+            self.editor.external_change()
+
+
+class PromptPartsEditor(ttk.Frame):
+    """Prompt par catégories (prompt_parts.py) : une case par catégorie, dans l'ordre où le modèle lit les
+    phrases (scheme « chroma » ou « wan ») ; toutes les cases restent affichées ; ＋ Personne ajoute une case par
+    personne (plusieurs personnes). Sous les cases, l'aperçu (self.text, PartsPreview) montre ce qui part au
+    modèle : les cases remplies mises bout à bout. Le reste d'Emaki lit et écrit self.text comme avant ;
+    labeled() donne la forme étiquetée (entre onglets, avec Ollama, dans les prompts enregistrés)."""
+
+    MAX_LINES = 8
+
+    def __init__(self, master, scheme="chroma", preview_height=3, split=None):
+        super().__init__(master, style="Inner.TFrame")
+        self.scheme = scheme
+        self.writing = False
+        self.boxes = {}            # étiquette -> Text
+        self.person_rows = []      # [(label, Text, bouton ✕)]
+        self._job = None
+        self._last = ""            # dernier texte écrit dans l'aperçu (pour reconnaître un ajout extérieur)
+        self._history = []         # prompts (étiquetés) d'avant chaque remplacement : Ctrl+Z y revient
+        self.split_command = split  # ✂ Répartir (Ollama), fourni par l'onglet
+        self.grid_frame = ttk.Frame(self, style="Inner.TFrame")
+        self.grid_frame.pack(fill="x")
+        self.grid_frame.columnconfigure(1, weight=1)
+        self._build_rows()
+        tools = ttk.Frame(self, style="Inner.TFrame")
+        tools.pack(fill="x", pady=(4, 0))
+        self.add_person_btn = ttk.Button(tools, text="＋ Personne", style="Icon.TButton", command=self.add_person)
+        self.add_person_btn.pack(side="left")
+        Tooltip(self.add_person_btn, "Plusieurs personnes : une case par personne, avec tout ce qui la concerne "
+                                     "(Chroma ne mélange pas leurs traits quand chacune a ses propres phrases).")
+        self.split_btn = ttk.Button(tools, text="✂ Répartir", style="Icon.TButton", command=self._split)
+        self.split_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self.split_btn, "Range le texte libre (texte collé, ancien prompt) dans les bonnes cases, avec "
+                                "Ollama, sans changer les mots.")
+        self.clear_btn = ttk.Button(tools, text="✕ Vider les cases", style="Icon.TButton", command=self.clear)
+        self.clear_btn.pack(side="right")
+        self.hint = ttk.Label(self, text="Envoyé au modèle (les cases mises bout à bout) :", style="Muted.TLabel")
+        self.hint.pack(anchor="w", pady=(8, 2))
+        self.text = PartsPreview(self, self, height=preview_height, wrap="word", font=prompt_font(), undo=False,
+                                 relief="flat", bg=SOFT_BG, fg=MUTED, insertbackground=TEXT, padx=10, pady=6,
+                                 highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+                                 selectbackground=ACCENT_SOFT, selectforeground=TEXT)
+        self.text.bind("<Control-MouseWheel>", lambda e: (change_prompt_font(1 if e.delta > 0 else -1), "break")[1])
+        self.text.pack(fill="x")
+
+    # ------------------------------------------------------------------ cases
+    def _make_box(self):
+        box = tk.Text(self.grid_frame, height=1, wrap="word", font=prompt_font(), undo=True, relief="flat", bg=CARD,
+                      fg=TEXT, insertbackground=TEXT, padx=6, pady=3, highlightthickness=1,
+                      highlightbackground=BORDER, highlightcolor=ACCENT, selectbackground=ACCENT_SOFT,
+                      selectforeground=TEXT, width=10)
+        box.bind("<<Modified>>", lambda e, b=box: self._box_modified(b))
+        box.bind("<Configure>", lambda e, b=box: self._fit(b), add="+")
+        box.bind("<Tab>", lambda e, b=box: self._focus_next(b, 1))
+        box.bind("<Shift-Tab>", lambda e, b=box: self._focus_next(b, -1))
+        box.bind("<ISO_Left_Tab>", lambda e, b=box: self._focus_next(b, -1))
+        box.bind("<Control-MouseWheel>", lambda e: (change_prompt_font(1 if e.delta > 0 else -1), "break")[1])
+        for key in ("<Control-z>", "<Control-Z>"):
+            box.bind(key, lambda e, b=box: self._undo_key(b))
+        return box
+
+    def _undo_key(self, box):
+        """Ctrl+Z dans une case : la frappe dans la case d'abord, puis le prompt d'avant le dernier remplacement."""
+        try:
+            box.edit_undo()
+        except tk.TclError:
+            self.undo()
+        return "break"
+
+    def undo(self) -> bool:
+        if not self._history:
+            return False
+        labeled = self._history.pop()
+        self.set_parts(prompt_parts.parse(labeled, self.scheme), record=False)
+        return True
+
+    def _label(self, text, tip):
+        label = ttk.Label(self.grid_frame, text=text, style="Muted.TLabel", wraplength=118, justify="left")
+        Tooltip(label, lambda: tip)
+        return label
+
+    def _build_rows(self):
+        for w in self.grid_frame.winfo_children():
+            w.destroy()
+        self.boxes, self.person_rows = {}, []
+        for tag, label, tip in prompt_parts.SCHEMES[self.scheme]:
+            if tag == prompt_parts.PERSON:
+                self._person_anchor = len(self.boxes)
+                continue
+            box = self._make_box()
+            self.boxes[tag] = box
+            box.label = self._label(label, tip)
+        self._regrid()
+
+    def _ordered_widgets(self):
+        """[(libellé, case, bouton ✕ ou None)] dans l'ordre de lecture."""
+        out = []
+        for tag, _, _ in prompt_parts.SCHEMES[self.scheme]:
+            if tag == prompt_parts.PERSON:
+                out += [(label, box, btn) for label, box, btn in self.person_rows]
+            else:
+                out.append((self.boxes[tag].label, self.boxes[tag], None))
+        return out
+
+    def _regrid(self):
+        for row, (label, box, btn) in enumerate(self._ordered_widgets()):
+            label.grid(row=row, column=0, sticky="nw", padx=(0, 6), pady=(2, 2))
+            box.grid(row=row, column=1, sticky="ew", pady=(2, 2))
+            if btn is not None:
+                btn.grid(row=row, column=2, sticky="n", padx=(4, 0), pady=(2, 0))
+
+    def add_person(self, text=""):
+        n = len(self.person_rows) + 1
+        label = self._label(prompt_parts.label_of(prompt_parts.PERSON, self.scheme, n),
+                            prompt_parts.help_of(prompt_parts.PERSON, self.scheme))
+        box = self._make_box()
+        btn = ttk.Button(self.grid_frame, text="✕", width=2, style="Icon.TButton")
+        self.person_rows.append((label, box, btn))
+        btn.configure(command=lambda b=box: self.remove_person(b))
+        Tooltip(btn, "Retirer cette personne")
+        if text:
+            self._set_box(box, text)
+        self._regrid()
+        if not text:
+            box.focus_set()
+        self._schedule()
+        return box
+
+    def remove_person(self, box):
+        rows = [r for r in self.person_rows if r[1] is not box]
+        for label, b, btn in self.person_rows:
+            if b is box:
+                label.destroy(), b.destroy(), btn.destroy()
+        self.person_rows = rows
+        for n, (label, _, _) in enumerate(self.person_rows, start=1):
+            label.configure(text=prompt_parts.label_of(prompt_parts.PERSON, self.scheme, n))
+        self._regrid()
+        self._schedule()
+
+    def _set_box(self, box, text):
+        state = box.cget("state")
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.insert("1.0", text)
+        box.configure(state=state)
+        box.edit_modified(False)
+        box.edit_reset()
+        self._fit(box)
+
+    def _fit(self, box):
+        try:
+            lines = int(box.tk.call(box._w, "count", "-displaylines", "1.0", "end-1c") or 0) + 1
+        except (tk.TclError, ValueError):
+            lines = 1
+        box.configure(height=max(1, min(lines, self.MAX_LINES)))
+
+    def _focus_next(self, box, step):
+        boxes = [b for _, b, _ in self._ordered_widgets()]
+        if box in boxes:
+            boxes[(boxes.index(box) + step) % len(boxes)].focus_set()
+        return "break"
+
+    def _box_modified(self, box):
+        if not box.edit_modified():
+            return
+        box.edit_modified(False)
+        self._fit(box)
+        self._schedule()
+
+    def _schedule(self):
+        if self._job:
+            self.after_cancel(self._job)
+        self._job = self.after(150, self._write)
+
+    # ------------------------------------------------------------------ lecture / écriture
+    def get_parts(self) -> "prompt_parts.PromptParts":
+        values = {tag: box.get("1.0", "end-1c").strip() for tag, box in self.boxes.items()}
+        persons = [box.get("1.0", "end-1c").strip() for _, box, _ in self.person_rows]
+        return prompt_parts.PromptParts(self.scheme, values, persons)
+
+    def set_parts(self, parts, write=True, record=True):
+        if record:   # remplacement (prompt chargé, corrigé, reçu…) : l'ancien reste accessible par Ctrl+Z
+            before = self.labeled()
+            if before and before != parts.labeled():
+                self._history = (self._history + [before])[-30:]
+        for label, box, btn in self.person_rows:
+            label.destroy(), box.destroy(), btn.destroy()
+        self.person_rows = []
+        for tag, box in self.boxes.items():
+            self._set_box(box, parts.values.get(tag, ""))
+        for text in parts.persons:
+            self.add_person(text)
+        self._regrid()
+        if write:
+            self._write()
+
+    def labeled(self) -> str:
+        return self.get_parts().labeled()
+
+    def set_text(self, text):
+        """Texte étiqueté (rangé dans les cases) ou non (dans « Texte libre »)."""
+        self.set_parts(prompt_parts.parse(text, self.scheme))
+
+    def clear(self):
+        self.set_parts(prompt_parts.PromptParts(self.scheme))
+
+    def set_state(self, state):
+        """Grisé pendant une génération (comme l'ancienne zone de texte) : les cases aussi."""
+        for _, box, btn in self._ordered_widgets():
+            box.configure(state=state)
+            if btn is not None:
+                btn.configure(state=state)
+        for btn in (self.add_person_btn, self.split_btn, self.clear_btn):
+            btn.configure(state=state)
+
+    def _write(self):
+        """Aperçu = les cases mises bout à bout (texte envoyé au modèle)."""
+        self._job = None
+        text = self.get_parts().join()
+        if text == self.text.get("1.0", "end-1c"):
+            self._last = text
+            return
+        self.writing = True
+        state = tk.Text.cget(self.text, "state")
+        try:
+            tk.Text.configure(self.text, state="normal")
+            self.text.delete("1.0", "end")
+            self.text.insert("1.0", text)
+        finally:
+            tk.Text.configure(self.text, state=state)
+            self.writing = False
+        self._last = text
+        self.text.edit_modified(True)   # compteur de tokens et autres suiveurs
+
+    def flush(self):
+        """Écrit tout de suite l'aperçu (avant une lecture par le reste d'Emaki)."""
+        job, self._job = self._job, None
+        if job:
+            self.after_cancel(job)
+            self._write()
+
+    def external_change(self):
+        """Le programme a écrit dans l'aperçu : on range ce texte dans les cases."""
+        text = self.text.get("1.0", "end-1c")
+        if text == self._last:
+            return
+        if not text.strip():
+            parts = prompt_parts.PromptParts(self.scheme)
+        elif prompt_parts.has_labels(text):
+            parts = prompt_parts.parse(text, self.scheme)
+        else:
+            parts = self.get_parts()
+            added = self._inserted(self._last, text)
+            if added is not None and self._last:
+                parts.values[prompt_parts.FREE] = (parts.values[prompt_parts.FREE] + " " + added).strip()
+            else:   # tout le texte a changé : ancien prompt, texte collé…
+                parts = prompt_parts.parse(text, self.scheme)
+        self.set_parts(parts)
+
+    @staticmethod
+    def _inserted(before, after):
+        """Texte ajouté à before pour faire after (seulement des ajouts), sinon None."""
+        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+        added = []
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag in ("replace", "delete"):
+                return None
+            if tag == "insert":
+                added.append(after[j1:j2])
+        return " ".join(" ".join(a.split()) for a in added if a.strip())
+
+    def add_to(self, tag, text, front=False):
+        """Ajoute une phrase à une case (une seule fois). Renvoie True si elle a été ajoutée."""
+        parts = self.get_parts()
+        if text in parts.join():
+            return False
+        old = parts.values.get(tag, "")
+        parts.values[tag] = (f"{text} {old}" if front else f"{old} {text}").strip()
+        self.set_parts(parts)
+        return True
+
+    def replace_words(self, mapping):
+        """Remplace des passages dans les cases (sans toucher au rangement)."""
+        text = self.labeled()
+        for old, new in mapping.items():
+            text = text.replace(old + " ", new + " " if new else "").replace(old, new)
+        self.set_text(text)
+
+    def paste(self, text):
+        """Coller dans l'aperçu : étiqueté, remplace les cases ; sinon, s'ajoute au texte libre."""
+        if prompt_parts.has_labels(text):
+            self.set_text(text)
+            return
+        parts = self.get_parts()
+        parts.values[prompt_parts.FREE] = (parts.values[prompt_parts.FREE] + " " + text.strip()).strip()
+        self.set_parts(parts)
+
+    def flash_hint(self):
+        self.hint.configure(text="Modifie le texte dans les cases ci-dessus (l'aperçu montre ce qui part au "
+                                 "modèle) :")
+        self.after(2500, lambda: self.hint.winfo_exists() and self.hint.configure(
+            text="Envoyé au modèle (les cases mises bout à bout) :"))
+
+    def _split(self):
+        if self.split_command is None:
+            messagebox.showinfo("Répartir", "Ollama n'est pas disponible ici.", parent=self)
+            return
+        if self.get_parts().is_empty():
+            return
+        self.split_command(self)
+
+
+def prompt_for_transfer(widget) -> str:
+    """Le prompt d'une zone, sous la forme qui garde les catégories (étiquetée) si c'est un aperçu de cases."""
+    editor = getattr(widget, "editor", None)
+    if editor is not None:
+        editor.flush()
+        return editor.labeled()
+    return widget.get("1.0", "end").strip()
+
+
+def prompt_for_model(widget) -> str:
+    """Le texte envoyé au modèle (cases mises bout à bout, sans étiquette)."""
+    editor = getattr(widget, "editor", None)
+    if editor is not None:
+        editor.flush()
+        return editor.get_parts().join()
+    return prompt_parts.plain(widget.get("1.0", "end"))
 
 
 class VideoPlayer(ttk.Frame):
@@ -2941,8 +3337,9 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         library.pack(fill="x", pady=(0, 10))
         ttk.Label(body, text=self.PROMPT_HINT, style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                   justify="left").pack(anchor="w", pady=(0, 6))
-        self.prompt = text_area(body, 8)
-        self.prompt.pack(fill="x")
+        self.prompt_parts = PromptPartsEditor(body, "chroma", split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts.pack(fill="x")
+        self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Chroma (cases mises bout à bout)
         self.token_counter = TokenCounter(self.prompt, body,
                                           lambda: Path(self.base_dir.get().strip() or CHROMA_BASE) / "tokenizer")
         read = ttk.Button(body, text="🔍  Comment le modèle lit ce prompt…", command=self._analyze_prompt)
@@ -3483,7 +3880,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             return
         path = self._save_retouch(quiet=True)  # la version retouchée si des curseurs ont bougé
         if self.send_prompt_var.get():
-            self.app.receive_prompt(self.prompt.get("1.0", "end").strip())
+            self.app.receive_prompt(prompt_for_transfer(self.prompt))
         self.app.use_as_start_image(path)
 
     def _send_to_i2i(self):
@@ -3492,11 +3889,11 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         i2i = self.app.i2i
         if i2i.load_source(self._save_retouch(quiet=True)):
             if self.send_prompt_var.get() and i2i is not self:  # dans ④ (« Reprendre comme départ ») : déjà là
-                i2i.receive_t2i_prompt(self.prompt.get("1.0", "end").strip())
+                i2i.receive_t2i_prompt(prompt_for_transfer(self.prompt))
             self.app.notebook.select(i2i)
 
     def _send_prompt_only(self):
-        prompt = self.prompt.get("1.0", "end").strip()
+        prompt = prompt_for_transfer(self.prompt)
         if not prompt:
             messagebox.showinfo("Envoyer le prompt", "Le prompt est vide.")
             return
@@ -3509,7 +3906,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         if not prompt:
             return False
         current = self.prompt.get("1.0", "end").strip()
-        if current and current != prompt and not messagebox.askyesno(
+        if current and not prompt_parts.same(current, prompt, "chroma") and not messagebox.askyesno(
                 "Prompt de l'image", "Remplacer le prompt de l'onglet « ② Texte → Image » par celui du "
                                      "constructeur ?\n(Ctrl+Z dans la zone de texte pour annuler)",
                 parent=self.winfo_toplevel()):  # au-dessus d'Emaki, pas derrière
@@ -3537,7 +3934,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         missing = self._missing_models()
         if missing:
             raise ValueError("Modèle indisponible :\n" + "\n".join(missing))
-        prompt = (self.prompt.get("1.0", "end") if prompt is None else prompt).strip()
+        prompt = prompt_parts.plain(self.prompt.get("1.0", "end") if prompt is None else prompt)
         if not prompt:
             raise ValueError("Écrivez un prompt.")
         seed = None
@@ -3765,7 +4162,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
                 state[key] = var.get()
             except tk.TclError:
                 pass
-        state.update(prompt=self.prompt.get("1.0", "end-1c"), negative_prompt=self.negative.get("1.0", "end-1c"),
+        state.update(prompt=prompt_for_transfer(self.prompt), negative_prompt=self.negative.get("1.0", "end-1c"),
                      negative_generic=self.negative_generic.get("1.0", "end-1c"),
                      use_generic_negative=bool(self.generic_var.get()),
                      negative_generic_default=self.generic_default_var.get(), last_image=self.last_image)
@@ -4788,7 +5185,7 @@ class I2ITab(T2ITab):
         """Prompt envoyé avec l'image par « Vers ④ » de l'onglet ② ; confirmation s'il remplace un prompt écrit
         ici (pas pour le prompt « dessin → photo » de départ)."""
         current = self.prompt.get("1.0", "end").strip()
-        if not prompt or current == prompt:
+        if not prompt or prompt_parts.same(current, prompt, "chroma"):
             return
         if current and current != DRAWING_TO_PHOTO_PROMPT and not messagebox.askyesno(
                 "Prompt de l'image", "Remplacer le prompt de l'onglet « ④ Image → Image » par celui de l'image "
@@ -4801,7 +5198,7 @@ class I2ITab(T2ITab):
         self.prompt.edit_separator()
 
     def _copy_t2i_prompt(self):
-        source = self.app.t2i.prompt.get("1.0", "end").strip()
+        source = prompt_for_transfer(self.app.t2i.prompt)
         if not source:
             messagebox.showinfo("Prompt", "Le prompt de l'onglet « ② Texte → Image » est vide.")
             return
@@ -6221,8 +6618,9 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         ttk.Label(body, text="Décrivez l'action et la scène (chante, danse, gestes, décor, caméra). Le mouvement des "
                              "lèvres vient du son, pas du texte.", style="Muted.TLabel",
                   wraplength=SIDEBAR_WIDTH - 60, justify="left").pack(anchor="w", pady=(0, 6))
-        self.prompt = text_area(body, 6)
-        self.prompt.pack(fill="x")
+        self.prompt_parts = PromptPartsEditor(body, "wan", split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts.pack(fill="x")
+        self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Wan (cases mises bout à bout)
         self.token_counter = TokenCounter(self.prompt, body,
                                           lambda: Path(self.base_dir.get().strip() or BASE_DIR) / "tokenizer")
         self._build_correct_button(body)
@@ -6728,7 +7126,7 @@ class S2VTab(CorrectionMixin, ttk.Frame):
                 state[key] = var.get()
             except tk.TclError:
                 pass
-        state.update(prompt=self.prompt.get("1.0", "end-1c"), negative_prompt=self.negative.get("1.0", "end-1c"),
+        state.update(prompt=prompt_for_transfer(self.prompt), negative_prompt=self.negative.get("1.0", "end-1c"),
                      image=self.image_path, last_video=self.last_video)
         return state
 
@@ -7217,12 +7615,13 @@ class SequenceOllamaDialog(tk.Toplevel):
             version["plans"] = [(p, n or 81) for p, n in content["plans"] if p]
             return
         if getattr(self, "row_start", None) is not None:
-            version["start"] = " ".join(self.row_start.get("1.0", "end").split())
+            version["start"] = " ".join(prompt_parts.labeled(self.row_start.get("1.0", "end"), "chroma").split())
         if getattr(self, "row_thread", None) is not None:
             version["thread"] = " ".join(self.row_thread.get("1.0", "end").split())
         plans = []
         for row, (_, frames) in zip(self.rows, version["plans"]):
-            plans.append((" ".join(row["text"].get("1.0", "end").split()), row.get("frames", frames)))
+            plans.append((" ".join(prompt_parts.labeled(row["text"].get("1.0", "end"), "wan").split()),
+                          row.get("frames", frames)))
         version["plans"] = plans
 
     def _show_version(self, index):
@@ -7237,10 +7636,13 @@ class SequenceOllamaDialog(tk.Toplevel):
             if version["start"]:
                 ttk.Label(self.inner, text="Départ (image de départ créée par Chroma)", style="Muted.TLabel").pack(
                     anchor="w")
-                self.row_start = text_area(self.inner, 3)
-                self.row_start.insert("1.0", version["start"])
+                start = prompt_parts.display(version["start"], "chroma")   # une ligne par catégorie
+                self.row_start = text_area(self.inner, max(3, start.count("\n") + 1))
+                self.row_start.insert("1.0", start)
+                style_prompt_labels(self.row_start)
                 self.row_start.pack(fill="x", pady=(2, 10))
-                self.row_start.bind("<KeyRelease>", lambda e: self._summary(), add="+")
+                self.row_start.bind("<KeyRelease>", lambda e: (self._summary(), style_prompt_labels(self.row_start)),
+                                    add="+")
             ttk.Label(self.inner, text="Fil conducteur (avec la règle « Caméra : »)", style="Muted.TLabel").pack(
                 anchor="w")
             self.row_thread = text_area(self.inner, 2)
@@ -7283,10 +7685,12 @@ class SequenceOllamaDialog(tk.Toplevel):
         redo.pack(side="right", anchor="n", padx=(8, 0))
         Tooltip(redo, lambda k=k: f"Ollama réécrit seulement le plan {k + 1} (même action, même durée), en raccord "
                                   "avec le plan d'avant et celui d'après ; les autres plans ne bougent pas.")
-        text = text_area(row, 3)
-        text.insert("1.0", prompt)
+        shown = prompt_parts.display(prompt, "wan")   # une ligne par catégorie, libellés en couleur
+        text = text_area(row, max(3, shown.count("\n") + 1))
+        text.insert("1.0", shown)
+        style_prompt_labels(text)
         text.pack(side="left", fill="x", expand=True)
-        text.bind("<KeyRelease>", lambda e: self._summary(), add="+")
+        text.bind("<KeyRelease>", lambda e, t=text: (self._summary(), style_prompt_labels(t)), add="+")
         entry = dict(frame=row, combo=combo, var=var, text=text, btn=redo, frames=frames)
         combo.bind("<<ComboboxSelected>>", lambda e, entry=entry: self._on_duration(entry))
         self.rows.append(entry)
@@ -7889,8 +8293,10 @@ class SequenceTab(ttk.Frame):
         ttk.Label(self.start_prompt_box, text="Prompt de l'image de départ (Chroma : décrivez la scène, la personne, "
                                               "la lumière)", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                   justify="left").pack(anchor="w", pady=(8, 4))
-        self.start_prompt = text_area(self.start_prompt_box, 4)
-        self.start_prompt.pack(fill="x")
+        self.start_prompt_parts = PromptPartsEditor(self.start_prompt_box, "chroma", preview_height=2,
+                                                    split=lambda ed: self.app.split_prompt(ed))
+        self.start_prompt_parts.pack(fill="x")
+        self.start_prompt = self.start_prompt_parts.text   # aperçu : texte envoyé à Chroma
         self.start_prompt.bind("<<Modified>>", self._on_start_prompt_modified, add="+")
         self.lockable.append(self.start_prompt)
         row = ttk.Frame(self.start_prompt_box, style="Inner.TFrame")
@@ -7978,8 +8384,9 @@ class SequenceTab(ttk.Frame):
         outer, body = card(left, "Plan")
         outer.pack(**gap)
         self.plan_title = outer.winfo_children()[0].winfo_children()[0]
-        self.prompt = text_area(body, 6)
-        self.prompt.pack(fill="x")
+        self.prompt_parts = PromptPartsEditor(body, "wan", split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts.pack(fill="x")
+        self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Wan pour ce plan
         self.prompt.bind("<<Modified>>", self._on_prompt_modified, add="+")
         self.negative = tk.Text(hidden_holder(self), height=1)   # Wan AIO, CFG 1 : sans négatif (fenêtre ✨)
         self.lockable.append(self.prompt)
@@ -8131,7 +8538,7 @@ class SequenceTab(ttk.Frame):
             self.seed_mode_var.set(sequence.SEED_MODES.get(self.seq.seed_mode, sequence.SEED_MODES["incremented"]))
             self.seed_var.set("" if self.seq.seed is None else str(self.seq.seed))
             self.start_mode_var.set(self.seq.start_mode)
-            if self.start_prompt.get("1.0", "end-1c") != self.seq.start_prompt:
+            if not prompt_parts.same(self.start_prompt.get("1.0", "end-1c"), self.seq.start_prompt, "chroma"):
                 state = self.start_prompt.cget("state")
                 self.start_prompt.configure(state="normal")
                 self.start_prompt.delete("1.0", "end")
@@ -8189,7 +8596,7 @@ class SequenceTab(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         for i, plan in enumerate(self.seq.plans):
             state = "running" if i == self.running_plan else plan.status
-            text = " ".join(plan.prompt.split()) or "(prompt vide)"
+            text = prompt_parts.plain(plan.prompt, "wan") or "(prompt vide)"
             mark = " ✨" if plan.auto_improve else ""
             self.tree.insert("", "end", iid=str(i), values=(i + 1, f"{plan.frames / self._fps():.1f} s".replace(
                 ".", ","), self.STATUS_TEXT.get(state, state), text[:90] + mark))
@@ -8214,7 +8621,7 @@ class SequenceTab(ttk.Frame):
         self._loading = True
         try:
             self.plan_title.configure(text=f"Plan {self.current + 1} / {len(self.seq.plans)}")
-            if self.prompt.get("1.0", "end-1c") != plan.prompt:
+            if not prompt_parts.same(self.prompt.get("1.0", "end-1c"), plan.prompt, "wan"):
                 state = self.prompt.cget("state")
                 self.prompt.configure(state="normal")   # grisé pendant la génération : rempli quand même
                 self.prompt.delete("1.0", "end")
@@ -8416,8 +8823,12 @@ class SequenceTab(ttk.Frame):
 
     def _prompt_changed(self):
         plan = self.seq.plans[self.current]
-        text = self.prompt.get("1.0", "end-1c")
+        text = " ".join(prompt_for_transfer(self.prompt).splitlines())   # étiqueté, sur une ligne (plans.txt)
         if text == plan.prompt:
+            return
+        if prompt_parts.same(text, plan.prompt, "wan"):   # seulement le rangement dans les cases
+            plan.prompt = text
+            self._schedule_save()
             return
         plan.prompt = text
         if plan.status != "todo":
@@ -8634,8 +9045,8 @@ class SequenceTab(ttk.Frame):
         self._prompt_changed()
         old = self.seq.plans
         kept = 0   # plans du début inchangés : restent faits
-        while kept < min(len(old), len(prompts)) and " ".join(old[kept].prompt.split()) == " ".join(
-                prompts[kept].split()) and parsed[kept][1] in (None, old[kept].frames):
+        while kept < min(len(old), len(prompts)) and prompt_parts.same(old[kept].prompt,
+                                                                                     prompts[kept], "wan") and parsed[kept][1] in (None, old[kept].frames):
             kept += 1
         redo = [i for i in range(kept, len(old)) if old[i].status != "todo"]
         has_text = any(p.prompt.strip() for p in old)
@@ -8730,7 +9141,7 @@ class SequenceTab(ttk.Frame):
         self.start_prompt.edit_modified(False)
         if self._loading:
             return
-        self.seq.start_prompt = self.start_prompt.get("1.0", "end-1c")
+        self.seq.start_prompt = prompt_for_transfer(self.start_prompt)   # étiqueté : les cases sont gardées
         self._refresh_start_state()
         self._schedule_save()
 
@@ -8791,7 +9202,7 @@ class SequenceTab(ttk.Frame):
         """« 🎨 Créer l'image de départ » : Chroma seul, sans générer de plan."""
         if self.worker and self.worker.is_alive():
             return
-        prompt = self.start_prompt.get("1.0", "end").strip()
+        prompt = prompt_for_transfer(self.start_prompt)
         if not prompt:
             messagebox.showinfo("Image de départ", "Écrivez d'abord le prompt de l'image de départ.",
                                 parent=self.winfo_toplevel())
@@ -9022,7 +9433,7 @@ class SequenceTab(ttk.Frame):
             return
         prompt_start = self.seq.start_mode == "prompt"
         if prompt_start:
-            self.seq.start_prompt = self.start_prompt.get("1.0", "end-1c")
+            self.seq.start_prompt = prompt_for_transfer(self.start_prompt)
             if not self.seq.start_prompt.strip() and not self.seq.start_image:
                 messagebox.showwarning("Séquence", "Écrivez le prompt de l'image de départ (ou choisissez « Une "
                                                    "image »).", parent=self.winfo_toplevel())
@@ -10003,8 +10414,10 @@ class PromptIATab(ttk.Frame):
         self.history_combo.bind("<<ComboboxSelected>>", lambda e: self._load_history())
 
         ttk.Label(body, text="Prompt (modifiable)", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
-        self.prompt = text_area(body, 10)
-        self.prompt.pack(fill="both", expand=True)
+        self.prompt_parts = PromptPartsEditor(body, "chroma", preview_height=4,
+                                              split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts.pack(fill="both", expand=True)
+        self.prompt = self.prompt_parts.text   # prompt proposé, rangé par catégories
         self.token_counter = TokenCounter(self.prompt, body, lambda: Path(
             self.app.t2i.base_dir.get().strip() or CHROMA_BASE) / "tokenizer")
         ttk.Label(body, text="Prompt négatif", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
@@ -10303,7 +10716,7 @@ class PromptIATab(ttk.Frame):
 
     # ------------------------------------------------------------------ envoi
     def _send(self, generate):
-        prompt = self.prompt.get("1.0", "end").strip()
+        prompt = prompt_for_transfer(self.prompt)   # étiquetée : ② garde les catégories
         if not prompt:
             messagebox.showinfo("Prompt IA", "Pas encore de prompt : « ✍ Écrire le prompt » d'abord.")
             return
@@ -10380,7 +10793,7 @@ class PromptIATab(ttk.Frame):
                     raw=self.raw_var.get(),
                     keep_loaded=self.keep_loaded_var.get(), recommended=self.recommended_var.get(),
                     request=self.request.get("1.0", "end-1c"), image=self.image_path,
-                    prompt=self.prompt.get("1.0", "end-1c"), negative=self.negative.get("1.0", "end-1c"),
+                    prompt=prompt_for_transfer(self.prompt), negative=self.negative.get("1.0", "end-1c"),
                     format=self.format_var.get(), history=self.history[:self.HISTORY_MAX])
 
     def set_state(self, state):
@@ -10429,6 +10842,36 @@ def replace_text_undoable(widget, text):
         widget.configure(autoseparators=True)
     widget.edit_separator()
     widget.see("1.0")
+
+
+def style_prompt_labels(widget):
+    """Colore les libellés de catégorie (« [Lumière] ») d'une zone de prompt affichée ligne par ligne."""
+    try:
+        widget.tag_configure("plabel", foreground=ACCENT)
+        widget.tag_remove("plabel", "1.0", "end")
+        text = widget.get("1.0", "end-1c")
+    except tk.TclError:
+        return
+    for m in prompt_parts.LABEL_RE.finditer(text):
+        if prompt_parts._known(m.group(1)):
+            widget.tag_add("plabel", f"1.0 + {m.start()} chars", f"1.0 + {m.end()} chars")
+    widget.tag_raise("plabel")
+
+
+def without_label_ranges(text, ranges):
+    """Plages de différences hors des libellés de catégorie (un libellé ajouté n'est pas un changement)."""
+    labels = [(m.start(), m.end()) for m in prompt_parts.LABEL_RE.finditer(text or "")
+              if prompt_parts._known(m.group(1))]
+    return [(a, b) for a, b in ranges if not any(la <= a and b <= lb for la, lb in labels)]
+
+
+def set_prompt_widget(widget, text):
+    """Place un prompt (étiqueté ou lisible « [Lumière] … ») dans une zone : rangé dans les cases si c'est un
+    aperçu de cases, sinon en texte suivi. Un seul pas d'annulation."""
+    if getattr(widget, "editor", None) is not None:
+        widget.editor.set_text(text)
+    else:
+        replace_text_undoable(widget, prompt_parts.plain(text))
 
 
 def read_png_fields(path):
@@ -10752,7 +11195,7 @@ class ImproveDialog(tk.Toplevel):
             for button in (self.replace_btn, self.generate_btn):
                 button.configure(state="normal")
             return
-        PromptCorrectionDialog._set_text(self.after_text, result["prompt"])
+        PromptCorrectionDialog._set_text(self.after_text, prompt_parts.display(result["prompt"], "chroma"))
         self._refresh_diff()
         if result["negative"] and self.job.want_negative:
             current = self.meta.get("negative_prompt", "").strip()
@@ -10782,21 +11225,22 @@ class ImproveDialog(tk.Toplevel):
         self._diff_job = None
         if self.worker and self.worker.is_alive():
             return
-        removed, added = prompt_ia.word_diff(self.source_prompt, self.after_text.get("1.0", "end-1c"))
-        self._set_diff(removed, added)
+        after = self.after_text.get("1.0", "end-1c")
+        removed, added = prompt_ia.word_diff(self.source_prompt, after)
+        self._set_diff(removed, without_label_ranges(after, added))
 
     def _set_diff(self, removed, added):
         PromptCorrectionDialog._set_diff(self, removed, added)
 
     # ------------------------------------------------------------------ remplacer
     def _replace(self, generate=False):
-        prompt = " ".join(self.after_text.get("1.0", "end").split())
+        prompt = prompt_parts.labeled(self.after_text.get("1.0", "end"), "chroma")
         if not prompt:
             return
         tab = self.tab
         if generate and self.app.is_busy():
             return
-        replace_text_undoable(tab.prompt, prompt)
+        set_prompt_widget(tab.prompt, prompt)   # rangé dans les cases de l'onglet
         negative = " ".join(self.negative.get("1.0", "end").split())
         if hasattr(tab, "specific_negative"):   # termes du négatif générique : déjà ajoutés à la génération
             negative = tab.specific_negative(negative)
@@ -10864,8 +11308,9 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.job = None
         self.answer = ""
         self.result = None
-        self.original = tab.prompt.get("1.0", "end").strip()   # prompt corrigé (texte de gauche, modifiable)
-        self.opened = self.original   # prompt de l'onglet à l'ouverture (modifié entre-temps : confirmation)
+        self.scheme = "chroma" if self.target == "chroma" else "wan"
+        self.original = prompt_for_transfer(tab.prompt)   # prompt corrigé (texte de gauche, modifiable), étiqueté
+        self.opened = prompt_parts.canonical(self.original, self.scheme)   # prompt à l'ouverture (confirmation)
         self.original_negative = tab.negative.get("1.0", "end").strip()
         self.title(self.TITLES[self.target])
         self.configure(bg=CARD)
@@ -10959,7 +11404,8 @@ class PromptCorrectionDialog(tk.Toplevel):
                               insertbackground=TEXT, padx=10, pady=8, highlightthickness=1,
                               highlightbackground=BORDER, highlightcolor=ACCENT, undo=True)
         self.before.grid(row=1, column=0, sticky="nsew")
-        self.before.insert("1.0", self.original)
+        self.before.insert("1.0", prompt_parts.display(self.original, self.scheme))   # une ligne par catégorie
+        style_prompt_labels(self.before)
         self.before.edit_reset()
         self.before.tag_configure("removed", overstrike=True, foreground=DANGER)
         self.before.bind("<KeyRelease>", lambda e: self._schedule_diff(), add="+")
@@ -10978,7 +11424,7 @@ class PromptCorrectionDialog(tk.Toplevel):
         if not source:
             self._status("Le prompt à corriger (à gauche) est vide.", warning=True)
             return
-        self.original = source   # texte de gauche, éventuellement modifié dans la fenêtre
+        self.original = prompt_parts.labeled(source, self.scheme)   # texte de gauche (étiquettes pour Ollama)
         if self.app.is_busy():   # une génération a commencé entre-temps
             return
         ia = self.app.prompt_ia
@@ -11117,7 +11563,7 @@ class PromptCorrectionDialog(tk.Toplevel):
             self.replace_btn.configure(state="normal")
             return
         self.result = result
-        self._set_text(self.after_text, result["prompt"])
+        self._set_text(self.after_text, prompt_parts.display(result["prompt"], self.scheme))
         self._refresh_diff()
         if result["negative"] and self.job.want_negative:
             negative = result["negative"]
@@ -11136,7 +11582,7 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.notes.configure(text=("Changements : " + " · ".join(notes)) if notes else "",
                              foreground=WARNING if warnings else TEXT)
         self.replace_btn.configure(state="normal")
-        same = " ".join(result["prompt"].split()) == " ".join(self.original.split())
+        same = prompt_parts.same(result["prompt"], self.original, self.scheme)
         speed = stats.get("speed")
         model = "Chroma" if self.target == "chroma" else "Wan"
         note = ((f"Rien à corriger : le prompt est déjà bon pour {model}" if same else "Prompt corrigé")
@@ -11155,8 +11601,9 @@ class PromptCorrectionDialog(tk.Toplevel):
         self._diff_job = None
         if self.worker and self.worker.is_alive():
             return
-        removed, added = prompt_ia.word_diff(self.before.get("1.0", "end-1c"), self.after_text.get("1.0", "end-1c"))
-        self._set_diff(removed, added)
+        before, after = self.before.get("1.0", "end-1c"), self.after_text.get("1.0", "end-1c")
+        removed, added = prompt_ia.word_diff(before, after)
+        self._set_diff(without_label_ranges(before, removed), without_label_ranges(after, added))
 
     def _set_diff(self, removed, added):
         self.before.tag_remove("removed", "1.0", "end")
@@ -11165,19 +11612,22 @@ class PromptCorrectionDialog(tk.Toplevel):
         self.after_text.tag_remove("added", "1.0", "end")
         for start, end in added:
             self.after_text.tag_add("added", f"1.0 + {start} chars", f"1.0 + {end} chars")
+        style_prompt_labels(self.before)
+        style_prompt_labels(self.after_text)
 
     # ------------------------------------------------------------------ fin
     def _replace(self):
-        prompt = " ".join(self.after_text.get("1.0", "end").split())
+        prompt = prompt_parts.labeled(self.after_text.get("1.0", "end"), self.scheme)
         if not prompt:
             return
         tab = self.tab
-        current = tab.prompt.get("1.0", "end").strip()
+        current = prompt_parts.canonical(tab.prompt.get("1.0", "end"), self.scheme)
         if current != self.opened and not messagebox.askyesno(
                 self.TITLES[self.target], "Le prompt a été modifié dans l'onglet depuis l'ouverture de cette "
                                         "fenêtre.\n\nLe remplacer quand même par la correction ?", parent=self):
             return
-        targets = [(tab.prompt, prompt)]
+        set_prompt_widget(tab.prompt, prompt)   # rangé dans les cases de l'onglet
+        targets = []
         negative = " ".join(self.negative.get("1.0", "end").split())
         if hasattr(tab, "specific_negative"):   # termes du négatif générique : déjà ajoutés à la génération
             negative = tab.specific_negative(negative)
@@ -11357,8 +11807,9 @@ class App(CorrectionMixin, tk.Tk):
         library.pack(fill="x", pady=(0, 10))
         ttk.Label(body, text="Décrivez le mouvement, l'action, la caméra…", style="Muted.TLabel").pack(anchor="w",
                                                                                                      pady=(0, 6))
-        self.prompt = text_area(body, 7)
-        self.prompt.pack(fill="x")
+        self.prompt_parts = PromptPartsEditor(body, "wan", split=self.split_prompt)
+        self.prompt_parts.pack(fill="x")
+        self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Wan (cases mises bout à bout)
         self.token_counter = TokenCounter(self.prompt, body,
                                           lambda: Path(self.base_dir.get().strip() or BASE_DIR) / "tokenizer")
         self._build_correct_button(body)
@@ -11696,6 +12147,36 @@ class App(CorrectionMixin, tk.Tk):
                                          "(GPU libre pour Ollama) ; quelques Go de RAM pendant la génération.")])]),
         ]
 
+    def split_prompt(self, editor):
+        """✂ Répartir : Ollama range le prompt d'une zone à cases dans ses catégories (fil secondaire)."""
+        if getattr(editor, "_splitting", False):
+            return
+        text = editor.labeled()
+        model = self.prompt_ia.model_var.get().strip() if hasattr(self, "prompt_ia") else prompt_ia.DEFAULT_MODEL
+        editor._splitting = True
+        editor.split_btn.configure(text="✂ Rangement…")
+
+        def done(result=None, error=None):
+            editor._splitting = False
+            if not editor.winfo_exists():
+                return
+            editor.split_btn.configure(text="✂ Répartir")
+            if error:
+                messagebox.showerror("Répartir le prompt", error, parent=editor.winfo_toplevel())
+            elif result:
+                editor.set_text(result)
+
+        def run():
+            try:
+                prompt_ia.ensure_running()
+                result = prompt_ia.split_into_parts(text, editor.scheme, model)
+                self.after(0, lambda: done(result=result))
+            except Exception as e:   # Ollama absent, modèle manquant… : jamais bloquant
+                message = str(e) or e.__class__.__name__
+                self.after(0, lambda: done(error=message))
+
+        threading.Thread(target=run, daemon=True).start()
+
     def _consignes_status(self) -> str:
         """Texte de la page ✍ des préférences : consignes personnalisées à mettre à jour ou non."""
         try:
@@ -11769,7 +12250,7 @@ class App(CorrectionMixin, tk.Tk):
 
     def _copy_t2i_prompt(self):
         """Recopie le prompt de l'onglet ② (on peut ensuite l'adapter au mouvement)."""
-        source = self.t2i.prompt.get("1.0", "end").strip()
+        source = prompt_for_transfer(self.t2i.prompt)
         if not source:
             messagebox.showinfo("Reprendre le prompt", "Le prompt de l'onglet « ② Texte → Image » est vide.")
             return
@@ -11781,7 +12262,7 @@ class App(CorrectionMixin, tk.Tk):
         if not source:
             return False
         current = self.prompt.get("1.0", "end").strip()
-        if current and current != source and not messagebox.askyesno(
+        if current and not prompt_parts.same(current, source, "wan") and not messagebox.askyesno(
                 "Prompt vidéo", "Remplacer le prompt vidéo actuel par le prompt de l'image ?\n"
                                 "(Ctrl+Z dans la zone de texte pour annuler)", parent=self):
             return False
@@ -11789,18 +12270,10 @@ class App(CorrectionMixin, tk.Tk):
         self.prompt.insert("1.0", source)
         return True
 
-    def _append_to_prompt(self, text):
-        """Ajoute une consigne de mouvement (action, caméra) EN TÊTE du prompt vidéo, une seule fois : l'encodeur
-        ne lit que 512 tokens, une consigne placée après une longue description de photo serait coupée.
+    def _append_to_prompt(self, text, tag="ACTION"):
+        """Ajoute une consigne de mouvement dans sa case (Action, ou Caméra), en tête de la case, une seule fois.
         Renvoie True si elle a été ajoutée."""
-        current = self.prompt.get("1.0", "end").strip()
-        if text in current:
-            return False
-        self.prompt.edit_separator()
-        self.prompt.delete("1.0", "end")
-        self.prompt.insert("1.0", text + ("\n" + current if current else ""))
-        self.prompt.see("1.0")
-        return True
+        return self.prompt_parts.add_to(tag, text, front=True)
 
     def _add_action(self):
         """Ajoute le scénario d'action choisi ; propose d'allonger la vidéo si l'action en a besoin."""
@@ -11956,16 +12429,11 @@ class App(CorrectionMixin, tk.Tk):
                 "modèle essaie de respecter ces phrases quand le corps est de dos : membres et anatomie se "
                 "déforment ou disparaissent. Les adapter ?\n(Ctrl+Z dans la zone de texte pour annuler)"):
             return
-        for old, new in found.items():
-            prompt = prompt.replace(old + " ", new + " " if new else "").replace(old, new)
-        self.prompt.edit_separator()
-        self.prompt.delete("1.0", "end")
-        self.prompt.insert("1.0", prompt.strip())
-        self.prompt.edit_separator()
+        self.prompt_parts.replace_words(found)
 
     def _add_camera_move(self):
         """Ajoute la phrase du mouvement de caméra choisi à la fin du prompt (une seule fois)."""
-        self._append_to_prompt(camera_phrase(self.camera_var.get(), self.camera_speed_var.get()))
+        self._append_to_prompt(camera_phrase(self.camera_var.get(), self.camera_speed_var.get()), tag="CAMERA")
 
     def _use_last_t2i_image(self):
         path = self.t2i.last_image
@@ -12184,7 +12652,7 @@ class App(CorrectionMixin, tk.Tk):
             except tk.TclError:  # champ numérique vide ou invalide : on ne le sauvegarde pas
                 pass
         state.update(
-            prompt=self.prompt.get("1.0", "end-1c"),
+            prompt=prompt_for_transfer(self.prompt),
             negative_prompt=self.negative.get("1.0", "end-1c"),
             image=self.image_path,
             last_video=self.last_video,

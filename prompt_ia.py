@@ -382,8 +382,10 @@ PROMPT ORDER
 1. First sentence: medium and genre + shot type + subject (adult man or woman, apparent age range).
 2. Face and head: face, hair, expression, gaze.
 3. Pose: body orientation, weight distribution, arms, hands, legs, head tilt.
+3b. Action and interaction: what the subject is doing, what he or she holds, who or what he or she touches.
 4. Body and nudity, in one block (see BODY AND ANATOMY): build, proportions, named muscles, skin tone and texture, body hair, what intimate anatomy is visible and how it looks, and what is covered and by what. Describe the body only here, never twice.
 5. Clothing and accessories (if any): what is worn, material, fit, how it drapes on the body.
+5b. Objects: the objects of the scene and their state (a spilled glass, a motorcycle, papers on the floor).
 6. Setting: location, background, props, surfaces.
 7. Lighting: direction, hardness, contrast, color temperature, shadows on the body.
 8. Camera: camera height and angle, focal length, depth of field, the exact crop (where the frame cuts the body) and the place of the subject in the frame.
@@ -456,12 +458,14 @@ SEVERAL_PEOPLE = """SEVERAL PEOPLE (only when the request or the reference photo
 - Length: up to 350 words for several people.
 - NEGATIVE: also add extra person, extra people, merged bodies, fused limbs, extra arms, extra legs, extra hands, duplicate faces.
 - With a reference photo of several people, keep their number, their positions, their points of contact and the framing of the whole group."""
-REORDER_CORRECTION = ("Reorder the details by category (medium, genre and shot type, subject, face and hair, pose, body and "
-                      "nudity, clothing, setting, lighting, camera and crop, rendering) even if the prompt is already in sentences: a sentence "
+REORDER_CORRECTION = ("Reorder the details by category (medium, genre and shot type, subject; arrangement and each "
+                      "person when there are several; face and hair, pose, action and interaction, body and nudity, "
+                      "clothing, objects, setting, lighting, camera and crop, rendering) even if the prompt is already in sentences: a sentence "
                       "added at the end goes to its category and joins the sentence about the same thing. If two parts "
                       "contradict each other, the later one wins.")
-REORDER_WAN = ("Reorder even if the prompt is already in sentences: subject, actions in time order, secondary motion, "
-               "camera movement, mood; a sentence added at the end goes to its place. If two parts contradict each "
+REORDER_WAN = ("Reorder even if the prompt is already in sentences: subject, each person, actions in time order, "
+               "moving objects, secondary motion, camera movement, end of the shot, mood; a sentence added at the end "
+               "goes to its place. If two parts contradict each "
                "other, the later one wins.")
 SEVERAL_PEOPLE_CORRECTION = ("If the prompt has several people: keep their number; give each person a distinct, stable label "
                              "(position or clear trait) and keep each person's traits in his or her own sentences, never "
@@ -1402,6 +1406,29 @@ def build_improve_message(prompt: str, negative: str = "", remark: str = "", no_
 
 
 # --- écriture du prompt (en flux) -----------------------------------------------------------------------
+def parts_rule(target: str) -> str:
+    """Mise en page de la réponse par catégories (cases d'Emaki, prompt_parts.py), ajoutée au message envoyé à
+    Ollama : vaut aussi avec des consignes personnalisées. Vide pour le mode brut."""
+    import prompt_parts
+    if target in ("decoupage", "adaptation"):
+        order = " ".join(f"[{t}] …" for t in prompt_parts.tags("wan") if t not in (prompt_parts.FREE,
+                                                                                     prompt_parts.PERSON))
+        return ("PLAN LAYOUT: in each plan line, after the colon, write the plan's prompt as labeled parts on the "
+                f"same line, in this order: {order} (with several people, [PERSON 1] …, [PERSON 2] … right after "
+                "[SUBJECT]). Leave out an empty part. The labels are part of the line.")
+    scheme = "chroma" if target in ("chroma", "improve", "generate") else "wan"
+    extra = ("With several people: [ARRANGEMENT] (who is where, which way each one faces, heights, contacts), then "
+             "one [PERSON n] line per person with everything about that person (face, hair, pose, action, body, "
+             "clothing), starting with his or her label; [FACE], [POSE], [ACTION], [BODY] and [CLOTHING] then only "
+             "hold what they share." if scheme == "chroma" else
+             "With several people: one [PERSON n] line per person with what that person does, starting with his or "
+             "her label.")
+    return ("PROMPT LAYOUT: inside the PROMPT block, " + prompt_parts.format_help(scheme)[0].lower()
+            + prompt_parts.format_help(scheme)[1:] + " " + extra + " These labeled lines together replace the "
+            "single paragraph: same content and length rules; their order is the order in which the model reads "
+            "the prompt.")
+
+
 class Job:
     """Une demande au modèle. run() bloque (à lancer dans un fil) ; cancel() peut être appelé depuis l'interface."""
 
@@ -1559,6 +1586,7 @@ class Job:
                     self.request, self.want_negative, self.target, self.seconds, bool(images), self.no_negative)}
                 if images:
                     message["images"] = images
+            message["content"] += "\n\n" + parts_rule(self.target)
             payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
                        "messages": [{"role": "system", "content": system}, message]}
             if with_think:
@@ -1577,7 +1605,8 @@ class Job:
             return payload
         message = {"role": "user", "content": build_message(self.request, self.style, bool(self.image_path),
                                                             self.studio, tuple(size) if size else None,
-                                                            self.framing, self.data["studio_hint"])}
+                                                            self.framing, self.data["studio_hint"])
+                   + "\n\n" + parts_rule("generate")}
         if images:
             message["images"] = images
         payload = {"model": self.model, "stream": True, "keep_alive": self.keep_alive, "options": self.options,
@@ -1740,6 +1769,44 @@ class Job:
 # --- lecture de la réponse -------------------------------------------------------------------------------
 _HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES|ISSUES|ADVICE)[ \t*_`]*:[ \t*_`]*",
                      re.IGNORECASE | re.MULTILINE)
+
+
+SPLIT_SYSTEM = ("You sort the sentences of an image or video prompt into categories. Keep the author's words "
+                "exactly: never add, remove, translate or reword anything, only cut between sentences (or between "
+                "parts of a sentence joined by a comma when they clearly belong to different categories) and "
+                "move each piece under its label. If the prompt is in another language, keep that language.")
+
+
+def split_into_parts(text: str, scheme="chroma", model=None, keep_loaded=False, timeout=300) -> str:
+    """✂ Répartir : range un prompt (texte libre) dans les catégories de prompt_parts, sans changer les mots.
+    Renvoie la forme étiquetée. Lève PromptIAError (Ollama absent, modèle manquant…)."""
+    import prompt_parts
+    lines = [prompt_parts.format_help(scheme),
+             "With several people, put everything about one person in his or her [PERSON n] line.",
+             "PROMPT TO SORT:", text.strip()]
+    payload = {"model": (model or DEFAULT_MODEL).strip(), "stream": False, "think": False,
+               "keep_alive": "10m" if keep_loaded else 0,
+               "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 2000},
+               "messages": [{"role": "system", "content": SPLIT_SYSTEM},
+                            {"role": "user", "content": "\n".join(lines)}]}
+    try:
+        try:
+            response = _request("/api/chat", payload, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if "think" not in _error_text(e).lower():
+                raise
+            payload.pop("think")
+            response = _request("/api/chat", payload, timeout=timeout)
+        with response:
+            data = json.loads(response.read().decode("utf-8"))
+    except PromptIAError:
+        raise
+    except Exception as e:
+        raise _friendly(e, payload["model"]) from None
+    answer = _clean((data.get("message") or {}).get("content") or "")
+    if not prompt_parts.has_labels(answer):
+        raise PromptIAError("Le modèle n'a pas rangé le prompt par catégories ; rien n'a été changé.")
+    return prompt_parts.labeled(answer, scheme)
 
 
 def _clean(text: str) -> str:

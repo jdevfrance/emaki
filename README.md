@@ -282,6 +282,30 @@ entre deux plans (Ollama peut améliorer le plan suivant). Coût : quelques Go d
 la fin, en cas d'erreur ou d'annulation. Décochez si la RAM manque : chaque plan recharge alors tout, comme dans ⑤.
 Pour un seul plan (« ▶ Générer ce plan »), rien n'est gardé.
 
+## Prompt par catégories (②, ④, ⑤, ⑥, ⑦, ✍)
+
+Partout où l'on écrit un prompt, une case par catégorie, dans l'ordre où le modèle lit les phrases ; toutes les
+cases restent affichées. Le modèle reçoit les cases remplies mises bout à bout (aperçu « Envoyé au modèle » sous
+les cases, avec le nombre de tokens) ; l'aperçu ne se modifie pas au clavier : on écrit dans les cases (Tab passe
+à la suivante, Ctrl+Z annule la frappe puis revient au prompt d'avant le dernier remplacement).
+
+- **Chroma** (②, ④, image de départ de ⑦, résultat de ✍) : Genre, plan, sujet · Disposition · Personne 1, 2…
+  (＋ Personne : tout ce qui concerne une personne, Chroma ne mélange pas leurs traits) · Visage, cheveux · Pose,
+  orientation · Action, interaction · Corps · Vêtements, accessoires · Objets · Décor · Lumière · Caméra, cadrage ·
+  Rendu · Texte libre.
+- **Wan** (⑤, ⑥, plans de ⑦) : l'image de départ donne déjà le sujet, la scène et le style ; le prompt dit ce qui
+  bouge : Sujet, disposition (court) · Personne 1, 2… · Action, dans l'ordre · Objets en mouvement · Mouvements
+  secondaires · Caméra · Fin du plan · Ambiance · Texte libre.
+
+Un ancien prompt, un texte collé ou une réponse sans catégories va dans « Texte libre » ; **✂ Répartir** le range
+dans les cases avec Ollama, sans changer les mots. Les réponses d'Ollama (✍ Prompt IA, ✨ Corriger, 🔁 Améliorer,
+plans de ⑦, Créer avec Ollama) arrivent rangées : la consigne de mise en page est ajoutée au message (elle vaut
+aussi avec des consignes personnalisées). Dans les fenêtres ✨ et 🔁 et dans « Créer avec Ollama », une ligne par
+catégorie, libellé en couleur (« [Lumière] … »), différences surlignées.
+
+Entre les onglets, dans les prompts enregistrés, l'état mémorisé, `sequence.json` et `plans.txt`, le prompt garde
+ses cases sous forme étiquetée (« [LIGHTING] … ») ; Chroma et Wan reçoivent toujours le texte sans étiquette.
+
 ## Prompt négatif en deux champs (② et ④)
 
 - **Prompt négatif de cette image** : ce qu'on veut éviter sur l'image en cours (barbe, HDR, objet en trop…). C'est
@@ -623,6 +647,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `paste_editor.py` | collage d'une partie d'une photo source : placement, torsion (grille façon Photoshop) et gomme, rapprochement des couleurs, reprise de la lumière de la destination, montage et masque de jonction |
 | `centering.py` | Centre les fenêtres qui s'ouvrent (préférences, dialogues, éditeurs de masque et de collage, Corriger, Améliorer…) sur l'écran de la fenêtre principale, réduites si elles sont plus grandes que l'écran |
 | `preferences_window.py` | Fenêtre ⚙ Préférences : pages décrites par les onglets (réglages liés à leurs variables Tk), copies de travail jusqu'à Appliquer / OK, valeurs par défaut, recherche sans accents |
+| `prompt_parts.py` | prompts par catégories : ordre des cases pour Chroma et Wan, forme étiquetée, texte du modèle ; les cases sont dans `gui_app.PromptPartsEditor` |
 | `fusion.py` | « Mettre à jour mes consignes » : fusion à trois voies des consignes personnalisées avec les nouvelles consignes livrées (historique, base, sauvegarde .bak) ; l'interface est dans `gui_app.py` |
 | `prompt_ia.py` | « Prompt IA » : consignes et styles, appel d'Ollama en flux (sans réflexion, modèle déchargé après), lecture de la réponse (prompt, négatif, format), correction d'un prompt tapé (✨ de ② et ④ pour Chroma, de ⑤ et ⑥ pour Wan) ; erreurs expliquées, jamais d'arrêt d'Emaki |
 | `reference.py` | « Partir d'une référence » : découpage en zones (SegFormer), préparation de l'image de départ, description par Ollama, fenêtre de choix |
