@@ -841,8 +841,9 @@ class PartsPreview(tk.Text):
         return "break"
 
     def configure(self, cnf=None, **kw):
-        if "state" in kw and getattr(self, "editor", None) is not None:
-            self.editor.set_state(kw["state"])
+        state = kw.get("state", cnf.get("state") if isinstance(cnf, dict) else None)
+        if state is not None and getattr(self, "editor", None) is not None:   # aussi zone["state"] = …
+            self.editor.set_state(state)
         return super().configure(cnf, **kw)
 
     config = configure
@@ -927,7 +928,10 @@ class PromptPartsEditor(ttk.Frame):
         box.bind("<Configure>", lambda e, b=box: self._fit(b), add="+")
         box.bind("<Tab>", lambda e, b=box: self._focus_next(b, 1))
         box.bind("<Shift-Tab>", lambda e, b=box: self._focus_next(b, -1))
-        box.bind("<ISO_Left_Tab>", lambda e, b=box: self._focus_next(b, -1))
+        try:   # Maj+Tab sous Linux ; cette touche n'existe pas sous Windows (Maj+Tab y est <Shift-Tab>)
+            box.bind("<ISO_Left_Tab>", lambda e, b=box: self._focus_next(b, -1))
+        except tk.TclError:
+            pass
         box.bind("<Control-MouseWheel>", lambda e: (change_prompt_font(1 if e.delta > 0 else -1), "break")[1])
         for key in ("<Control-z>", "<Control-Z>"):
             box.bind(key, lambda e, b=box: self._undo_key(b))
