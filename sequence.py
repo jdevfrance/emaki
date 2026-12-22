@@ -462,6 +462,10 @@ def read_plans_text(text: str, fps: int = 16) -> dict:
     thread, start, prompts, current, numbered, durations = [], [], [], None, False, []
     for raw in (text or "").splitlines():
         line = raw.strip()
+        if current is not thread:   # étiquettes « SUBJECT: », « ### SUBJECT »… des plans (pas la règle de caméra)
+            labeled = prompt_parts.normalize_labels(line)
+            if labeled != line:
+                line = labeled.strip()
         if not line or line.startswith("#"):
             # ligne vide : fin du fil conducteur, et fin du plan si le texte n'a pas de numéros
             if not line and (current is thread or current is start or not numbered):
@@ -480,7 +484,7 @@ def read_plans_text(text: str, fps: int = 16) -> dict:
         m = _NUMBERED.match(line)
         if m:
             numbered = True
-            prompts.append([m.group(4).strip()])
+            prompts.append([prompt_parts.normalize_labels(m.group(4).strip()).strip()])
             durations.append(frames_for(float(m.group(2).replace(",", ".")), m.group(3), fps) if m.group(2) else None)
             current = prompts[-1]
         elif current is not None:

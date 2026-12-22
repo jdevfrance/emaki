@@ -210,6 +210,7 @@ def guess_scheme(text: str, default="chroma") -> str:
 
 
 _LINE_LABELS = None
+_INLINE_LABELS = None
 
 
 def _line_labels():
@@ -230,16 +231,31 @@ def _line_labels():
     return _LINE_LABELS
 
 
+def _inline_labels():
+    """Étiquettes au milieu d'une ligne (« … SUBJECT: The man. ACTION: He walks. ») : seulement en MAJUSCULES,
+    suivies de deux-points (une phrase ordinaire n'est pas prise pour une étiquette)."""
+    global _INLINE_LABELS
+    if _INLINE_LABELS is None:
+        names = {n for n in set(SYNONYMS) | {t for sc in SCHEMES.values() for t, _, _ in sc} if n == n.upper()}
+        names |= {n.replace(" ", "_") for n in names}
+        alt = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
+        _INLINE_LABELS = re.compile(r"(?<![\w\[])\*{0,2}(" + alt + r")(?:[ \t]+(\d+))?\*{0,2}[ \t]*[:：](?!\d)\*{0,2}[ \t]*")
+    return _INLINE_LABELS
+
+
 def normalize_labels(text: str) -> str:
-    """Met les étiquettes écrites autrement (« MEDIUM: », « ### MEDIUM »…) sous la forme « [MEDIUM] »."""
-    if not text or "\n" not in text and ":" not in text and "#" not in text:
+    """Met les étiquettes écrites autrement (« MEDIUM: », « **MEDIUM:** », « ### MEDIUM », « … ACTION: … » au milieu
+    d'une ligne) sous la forme « [MEDIUM] »."""
+    if not text or "\n" not in text and ":" not in text and "#" not in text and "：" not in text:
         return text or ""
 
     def to_bracket(m):
         groups = [g for g in m.groups() if g is not None]
         label, number = groups[0], (groups[1] if len(groups) > 1 and groups[1] and groups[1].isdigit() else "")
         return f"[{label.replace('_', ' ')}{' ' + number if number else ''}] "
-    return _line_labels().sub(to_bracket, text)
+    text = _line_labels().sub(to_bracket, text)
+    return _inline_labels().sub(lambda m: " " + to_bracket(m), text).replace("  [", " [").lstrip(" ") \
+        if _inline_labels().search(text) else text
 
 
 def parse(text: str, scheme="chroma") -> PromptParts:
