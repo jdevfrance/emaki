@@ -1777,33 +1777,49 @@ SPLIT_SYSTEM = ("You sort the sentences of an image or video prompt into categor
                 "move each piece under its label. If the prompt is in another language, keep that language.")
 
 
-def split_into_parts(text: str, scheme="chroma", model=None, keep_loaded=False, timeout=300) -> str:
+def split_into_parts(text: str, scheme="chroma", model=None, keep_loaded=False, timeout=300, think=False,
+                     on_thinking=None, on_text=None) -> str:
     """✂ Répartir : range un prompt (texte libre) dans les catégories de prompt_parts, sans changer les mots.
+    think : le modèle réfléchit d'abord (réflexion envoyée à on_thinking, réponse à on_text, au fil de l'eau).
     Renvoie la forme étiquetée. Lève PromptIAError (Ollama absent, modèle manquant…)."""
     import prompt_parts
     lines = [prompt_parts.format_help(scheme),
              "With several people, put everything about one person in his or her [PERSON n] line.",
              "PROMPT TO SORT:", text.strip()]
-    payload = {"model": (model or DEFAULT_MODEL).strip(), "stream": False, "think": False,
-               "keep_alive": "10m" if keep_loaded else 0,
-               "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 2000},
+    options = {"temperature": 0, "num_ctx": 12288 if think else 8192, "num_predict": 8000 if think else 2000}
+    payload = {"model": (model or DEFAULT_MODEL).strip(), "stream": True, "think": bool(think),
+               "keep_alive": "10m" if keep_loaded else 0, "options": options,
                "messages": [{"role": "system", "content": SPLIT_SYSTEM},
                             {"role": "user", "content": "\n".join(lines)}]}
+    answer = []
     try:
         try:
             response = _request("/api/chat", payload, timeout=timeout)
         except urllib.error.HTTPError as e:
             if "think" not in _error_text(e).lower():
                 raise
-            payload.pop("think")
+            payload.pop("think")   # modèle sans réflexion : sans elle
             response = _request("/api/chat", payload, timeout=timeout)
         with response:
-            data = json.loads(response.read().decode("utf-8"))
+            for raw in response:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                data = json.loads(raw.decode("utf-8"))
+                message = data.get("message") or {}
+                if message.get("thinking") and on_thinking:
+                    on_thinking(message["thinking"])
+                if message.get("content"):
+                    answer.append(message["content"])
+                    if on_text:
+                        on_text(message["content"])
+                if data.get("done"):
+                    break
     except PromptIAError:
         raise
     except Exception as e:
         raise _friendly(e, payload["model"]) from None
-    answer = _clean((data.get("message") or {}).get("content") or "")
+    answer = _clean("".join(answer))
     if not prompt_parts.has_labels(answer):
         raise PromptIAError("Le modèle n'a pas rangé le prompt par catégories ; rien n'a été changé.")
     return prompt_parts.labeled(answer, scheme)
@@ -1828,6 +1844,8 @@ def parse(text: str) -> dict:
     prompt = blocks.get("PROMPT")
     if not prompt:  # pas d'en-tête : tout ce qui précède le premier autre bloc
         prompt = _clean(text[:matches[0].start()] if matches else (text or ""))
+    import prompt_parts   # étiquettes « MEDIUM: … », « ### MEDIUM » mises en « [MEDIUM] » avant de tout mettre sur une ligne
+    prompt = prompt_parts.normalize_labels(prompt)
     negative = " ".join((blocks.get("NEGATIVE") or "").split())
     fmt_text = (blocks.get("FORMAT") or blocks.get("SETTINGS") or "").lower()
     fmt = next((k for k in FORMAT_KEYS if re.search(rf"\b{k}\b", fmt_text)), None)

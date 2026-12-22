@@ -302,7 +302,7 @@ les cases, avec le nombre de tokens) ; l'aperçu ne se modifie pas au clavier : 
   bouge : Sujet, disposition (court) · Personne 1, 2… · Action, dans l'ordre · Objets en mouvement · Mouvements
   secondaires · Caméra · Fin du plan · Ambiance · Texte libre.
 
-Un ancien prompt, un texte collé ou une réponse sans catégories va dans « Texte libre » ; **✂ Répartir** le range
+Un ancien prompt, un texte collé ou une réponse sans catégories va dans « Texte libre » (dans ✍, une réponse sans catégories est rangée automatiquement, avec la réflexion affichée si elle est cochée) ; **✂ Répartir** le range
 dans les cases avec Ollama, sans changer les mots. Les réponses d'Ollama (✍ Prompt IA, ✨ Corriger, 🔁 Améliorer,
 plans de ⑦, Créer avec Ollama) arrivent rangées : la consigne de mise en page est ajoutée au message (elle vaut
 aussi avec des consignes personnalisées). Dans les fenêtres ✨ et 🔁 et dans « Créer avec Ollama », une ligne par

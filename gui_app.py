@@ -10641,7 +10641,7 @@ class PromptIATab(ttk.Frame):
         live.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
         ttk.Label(body, text="Prompt (modifiable)", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         self.prompt_parts = PromptPartsEditor(body, "chroma", preview_height=3, rows_height=240,
-                                              split=lambda ed: self.app.split_prompt(ed))
+                                              split=lambda ed: self._split())
         self.prompt_parts.pack(fill="both", expand=True)
         self.prompt = self.prompt_parts.text   # prompt proposé, rangé par catégories
         self.token_counter = TokenCounter(self.prompt, body, lambda: Path(
@@ -10896,6 +10896,39 @@ class PromptIATab(ttk.Frame):
             traceback.print_exc()
         self._poll_job = self.after(100, self._poll)
 
+    def _auto_split(self):
+        """Réponse sans catégories (le modèle n'a pas suivi la mise en page) : rangée dans les cases par Ollama."""
+        self._split(auto=True)
+
+    def _split(self, auto=False):
+        """✂ Répartir depuis ✍ : réflexion (si cochée) et réponse affichées dans « Réponse du modèle »."""
+        if self.prompt_parts.get_parts().is_empty() or self.is_busy_quiet():
+            return
+        note = self.status.cget("text") if auto else ""
+        think = bool(self.think_var.get())
+        self._append_raw("\n\n── Rangement dans les cases (✂ Répartir"
+                         + (", automatique" if auto else "") + ") ──\n\n", "thinking_head")
+        state = {"phase": None}
+
+        def thinking(chunk):
+            if state["phase"] != "think":
+                state["phase"] = "think"
+                self._append_raw("Réflexion du modèle :\n", "thinking_head")
+            self._append_raw(chunk, "thinking")
+
+        def answer(chunk):
+            if state["phase"] == "think":
+                self._append_raw("\n\n── Réponse ──\n\n", "thinking_head")
+            state["phase"] = "answer"
+            self._append_raw(chunk)
+
+        self._status((note + " · " if note else "") + "Rangement dans les cases (✂ Répartir)…", sticky=True)
+        self.app.split_prompt(self.prompt_parts, think=think, on_thinking=thinking, on_text=answer,
+                              notify=lambda text, error: self._status((note + " · " if note else "") + text, error))
+
+    def is_busy_quiet(self):
+        return bool(self.worker is not None and self.worker.is_alive())
+
     def _finish(self, text, stats, meta):
         result = prompt_ia.parse(text)
         if not result["prompt"]:
@@ -10904,6 +10937,8 @@ class PromptIATab(ttk.Frame):
         if meta.get("photo_format"):   # avec une photo, le format suit ses proportions (pas l'avis du modèle)
             result["format"] = meta["photo_format"]
         self._show_result(result["prompt"], result["negative"], result["format"])
+        if not meta.get("style") == "Brut" and not prompt_parts.has_labels(result["prompt"]):
+            self.after(200, self._auto_split)   # le modèle n'a pas rangé sa réponse : ✂ Répartir tout seul
         speed = stats.get("speed")
         note = f"Prompt écrit en {stats.get('seconds', 0):.0f} s" + (f" · {speed:.1f} tokens/s" if speed else "")
         if stats.get("reason") == "length":
@@ -12374,35 +12409,64 @@ class App(CorrectionMixin, tk.Tk):
                                          "(GPU libre pour Ollama) ; quelques Go de RAM pendant la génération.")])]),
         ]
 
-    def split_prompt(self, editor):
-        """✂ Répartir : Ollama range le prompt d'une zone à cases dans ses catégories (fil secondaire)."""
+    def split_prompt(self, editor, notify=None, think=False, on_thinking=None, on_text=None):
+        """✂ Répartir : Ollama range le prompt d'une zone à cases dans ses catégories (fil secondaire ; le
+        résultat revient à l'interface par une file d'attente). notify(texte, erreur) : message dans l'onglet au
+        lieu d'une fenêtre d'erreur ; think : avec réflexion, envoyée à on_thinking (réponse à on_text)."""
         if getattr(editor, "_splitting", False):
             return
         text = editor.labeled()
+        if not text.strip():
+            return
         model = self.prompt_ia.model_var.get().strip() if hasattr(self, "prompt_ia") else prompt_ia.DEFAULT_MODEL
         editor._splitting = True
         editor.split_btn.configure(text="✂ Rangement…")
+        events = queue.Queue()
 
         def done(result=None, error=None):
             editor._splitting = False
             if not editor.winfo_exists():
                 return
             editor.split_btn.configure(text="✂ Répartir")
-            if error:
-                messagebox.showerror("Répartir le prompt", error, parent=editor.winfo_toplevel())
-            elif result:
+            if result:
                 editor.set_text(result)
+            if notify is not None:
+                notify("Prompt rangé dans les cases (✂ Répartir)." if result and not error else
+                       f"Rangement impossible : {error} Le prompt reste dans « Texte libre » (✂ Répartir pour "
+                       "réessayer).", bool(error))
+            elif error:
+                messagebox.showerror("Répartir le prompt", error, parent=editor.winfo_toplevel())
+
+        def poll():
+            try:
+                while True:
+                    kind, payload = events.get_nowait()
+                    if kind == "think" and on_thinking:
+                        on_thinking(payload)
+                    elif kind == "text" and on_text:
+                        on_text(payload)
+                    elif kind == "done":
+                        done(*payload)
+                        return
+            except queue.Empty:
+                pass
+            except Exception:   # jamais fatal pour l'interface
+                traceback.print_exc()
+            self.after(100, poll)
 
         def run():
             try:
                 prompt_ia.ensure_running()
-                result = prompt_ia.split_into_parts(text, editor.scheme, model)
-                self.after(0, lambda: done(result=result))
+                result = prompt_ia.split_into_parts(
+                    text, editor.scheme, model, think=think,
+                    on_thinking=(lambda c: events.put(("think", c))) if on_thinking else None,
+                    on_text=(lambda c: events.put(("text", c))) if on_text else None)
+                events.put(("done", (result, None)))
             except Exception as e:   # Ollama absent, modèle manquant… : jamais bloquant
-                message = str(e) or e.__class__.__name__
-                self.after(0, lambda: done(error=message))
+                events.put(("done", (None, str(e) or e.__class__.__name__)))
 
         threading.Thread(target=run, daemon=True).start()
+        self.after(100, poll)
 
     def _consignes_status(self) -> str:
         """Texte de la page ✍ des préférences : consignes personnalisées à mettre à jour ou non."""

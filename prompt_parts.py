@@ -193,7 +193,8 @@ def _known(name: str) -> bool:
 
 
 def has_labels(text: str) -> bool:
-    return any(_known(m.group(1)) for m in LABEL_RE.finditer(text or ""))
+    text = normalize_labels(text or "")
+    return any(_known(m.group(1)) for m in LABEL_RE.finditer(text))
 
 
 def guess_scheme(text: str, default="chroma") -> str:
@@ -208,10 +209,43 @@ def guess_scheme(text: str, default="chroma") -> str:
     return default
 
 
+_LINE_LABELS = None
+
+
+def _line_labels():
+    """Formes d'étiquette en début de ligne qu'écrivent souvent les modèles locaux au lieu des crochets :
+    « MEDIUM: … », « **MEDIUM:** … », « - Lighting: … », « ### MEDIUM », « **MEDIUM** » seul sur sa ligne.
+    Seulement pour les vrais noms de catégories (et leurs autres noms), suivis de deux-points ou en titre."""
+    global _LINE_LABELS
+    if _LINE_LABELS is None:
+        names = set(SYNONYMS) | {t for scheme in SCHEMES.values() for t, _, _ in scheme}
+        names |= {n.replace(" ", "_") for n in names}
+        alt = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
+        name = r"(" + alt + r")(?:[ \t]+(\d+))?"
+        _LINE_LABELS = re.compile(
+            r"^[ \t]*(?:[-*•][ \t]+)?\*{0,2}[ \t]*" + name + r"[ \t]*\*{0,2}[ \t]*[:：][ \t]*\*{0,2}[ \t]*"   # NOM: …
+            r"|^[ \t]*#{1,6}[ \t]*\*{0,2}[ \t]*" + name.replace("(", "(?P<h>", 1) + r"[ \t]*\*{0,2}[ \t]*[:：]?[ \t]*$"
+            r"|^[ \t]*\*\*[ \t]*" + name.replace("(", "(?P<b>", 1) + r"[ \t]*\*\*[ \t]*$",
+            re.IGNORECASE | re.MULTILINE)
+    return _LINE_LABELS
+
+
+def normalize_labels(text: str) -> str:
+    """Met les étiquettes écrites autrement (« MEDIUM: », « ### MEDIUM »…) sous la forme « [MEDIUM] »."""
+    if not text or "\n" not in text and ":" not in text and "#" not in text:
+        return text or ""
+
+    def to_bracket(m):
+        groups = [g for g in m.groups() if g is not None]
+        label, number = groups[0], (groups[1] if len(groups) > 1 and groups[1] and groups[1].isdigit() else "")
+        return f"[{label.replace('_', ' ')}{' ' + number if number else ''}] "
+    return _line_labels().sub(to_bracket, text)
+
+
 def parse(text: str, scheme="chroma") -> PromptParts:
     """Relit un prompt étiqueté ; sans étiquette, tout va dans « Texte libre »."""
     parts = PromptParts(scheme)
-    text = (text or "").strip()
+    text = normalize_labels((text or "").strip())
     if not text:
         return parts
     matches = [m for m in LABEL_RE.finditer(text) if _known(m.group(1))]
