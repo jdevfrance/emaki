@@ -1019,7 +1019,7 @@ class PromptPartsEditor(ttk.Frame):
 
     MAX_LINES = 8
 
-    def __init__(self, master, scheme="chroma", preview_height=3, split=None):
+    def __init__(self, master, scheme="chroma", preview_height=3, split=None, rows_height=None):
         super().__init__(master, style="Inner.TFrame")
         self.scheme = scheme
         self.writing = False
@@ -1029,8 +1029,26 @@ class PromptPartsEditor(ttk.Frame):
         self._last = ""            # dernier texte écrit dans l'aperçu (pour reconnaître un ajout extérieur)
         self._history = []         # prompts (étiquetés) d'avant chaque remplacement : Ctrl+Z y revient
         self.split_command = split  # ✂ Répartir (Ollama), fourni par l'onglet
-        self.grid_frame = ttk.Frame(self, style="Inner.TFrame")
-        self.grid_frame.pack(fill="x")
+        self.canvas = None
+        if rows_height:   # zone des cases à hauteur limitée, avec son défilement (panneau sans défilement)
+            holder = ttk.Frame(self, style="Inner.TFrame")
+            holder.pack(fill="both", expand=True)
+            self.canvas = tk.Canvas(holder, height=rows_height, highlightthickness=0, bd=0, bg=CARD)
+            bar = ttk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
+            self.canvas.configure(yscrollcommand=bar.set)
+            bar.pack(side="right", fill="y")
+            self.canvas.pack(side="left", fill="both", expand=True)
+            self.grid_frame = ttk.Frame(self.canvas, style="Inner.TFrame")
+            window = self.canvas.create_window(0, 0, window=self.grid_frame, anchor="nw")
+            self.grid_frame.bind("<Configure>", lambda e: self.canvas.configure(
+                scrollregion=self.canvas.bbox("all")))
+            self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width))
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.canvas.bind(seq, self._wheel)
+                self.grid_frame.bind(seq, self._wheel)
+        else:
+            self.grid_frame = ttk.Frame(self, style="Inner.TFrame")
+            self.grid_frame.pack(fill="x")
         self.grid_frame.columnconfigure(1, weight=1)
         self._build_rows()
         tools = ttk.Frame(self, style="Inner.TFrame")
@@ -1061,7 +1079,10 @@ class PromptPartsEditor(ttk.Frame):
                       highlightbackground=BORDER, highlightcolor=ACCENT, selectbackground=ACCENT_SOFT,
                       selectforeground=TEXT, width=10)
         box.bind("<<Modified>>", lambda e, b=box: self._box_modified(b))
-        box.bind("<Configure>", lambda e, b=box: self._fit(b), add="+")
+        box.bind("<Configure>", lambda e, b=box: self._width_changed(b, e.width), add="+")
+        if self.canvas is not None:   # molette sur une case : fait défiler la zone des cases
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                box.bind(seq, self._wheel)
         box.bind("<Tab>", lambda e, b=box: self._focus_next(b, 1))
         box.bind("<Shift-Tab>", lambda e, b=box: self._focus_next(b, -1))
         try:   # Maj+Tab sous Linux ; cette touche n'existe pas sous Windows (Maj+Tab y est <Shift-Tab>)
@@ -1091,7 +1112,26 @@ class PromptPartsEditor(ttk.Frame):
     def _label(self, text, tip):
         label = ttk.Label(self.grid_frame, text=text, style="Muted.TLabel", wraplength=118, justify="left")
         Tooltip(label, lambda: tip)
+        if self.canvas is not None:
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                label.bind(seq, self._wheel)
         return label
+
+    def _wheel(self, event):
+        if self.canvas is None:
+            return None
+        if getattr(event, "num", None) in (4, 5):
+            step = -1 if event.num == 4 else 1
+        else:
+            step = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(step * 2, "units")
+        return "break"
+
+    def _width_changed(self, box, width):
+        """Ne réajuste la hauteur d'une case que si sa largeur change (pas à chaque nouvelle disposition)."""
+        if getattr(box, "_fit_width", None) != width:
+            box._fit_width = width
+            self._fit(box)
 
     def _build_rows(self):
         for w in self.grid_frame.winfo_children():
@@ -1166,7 +1206,9 @@ class PromptPartsEditor(ttk.Frame):
             lines = int(box.tk.call(box._w, "count", "-displaylines", "1.0", "end-1c") or 0) + 1
         except (tk.TclError, ValueError):
             lines = 1
-        box.configure(height=max(1, min(lines, self.MAX_LINES)))
+        height = max(1, min(lines, self.MAX_LINES))
+        if int(box.cget("height")) != height:   # inchangée : ne rien redemander (sinon nouvelle disposition)
+            box.configure(height=height)
 
     def _focus_next(self, box, step):
         boxes = [b for _, b, _ in self._ordered_widgets()]
@@ -10587,8 +10629,18 @@ class PromptIATab(ttk.Frame):
         self.history_combo.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.history_combo.bind("<<ComboboxSelected>>", lambda e: self._load_history())
 
+        # deux colonnes : le prompt (cases) à gauche, la réponse du modèle en direct (réflexion) à droite
+        columns = ttk.Frame(body, style="Inner.TFrame")
+        columns.pack(fill="both", expand=True)
+        columns.columnconfigure(0, weight=3, uniform="ia")
+        columns.columnconfigure(1, weight=2, uniform="ia")
+        columns.rowconfigure(0, weight=1)
+        body = ttk.Frame(columns, style="Inner.TFrame")
+        body.grid(row=0, column=0, sticky="nsew")
+        live = ttk.Frame(columns, style="Inner.TFrame")
+        live.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
         ttk.Label(body, text="Prompt (modifiable)", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
-        self.prompt_parts = PromptPartsEditor(body, "chroma", preview_height=4,
+        self.prompt_parts = PromptPartsEditor(body, "chroma", preview_height=3, rows_height=240,
                                               split=lambda ed: self.app.split_prompt(ed))
         self.prompt_parts.pack(fill="both", expand=True)
         self.prompt = self.prompt_parts.text   # prompt proposé, rangé par catégories
@@ -10610,10 +10662,10 @@ class PromptIATab(ttk.Frame):
         Tooltip(rec, lambda: "À l'envoi, ② Texte → Image prend les réglages recommandés pour son modèle Chroma "
                              "(HD : 26 steps, CFG 3,8 ; Flash : 12 steps, CFG 1).")
 
-        self.status = ttk.Label(body, text="", style="Muted.TLabel")
+        self.status = ttk.Label(body, text="", style="Muted.TLabel", wraplength=520, justify="left")
         self.status.pack(anchor="w", pady=(10, 0))
-        ttk.Label(body, text="Réponse du modèle (en direct)", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
-        self.raw = text_area(body, 6)
+        ttk.Label(live, text="Réponse du modèle (en direct)", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+        self.raw = text_area(live, 6)
         self.raw.pack(fill="both", expand=True)
         self.raw.configure(state="disabled")
 
