@@ -302,6 +302,10 @@ les cases, avec le nombre de tokens) ; l'aperçu ne se modifie pas au clavier : 
   bouge : Sujet, disposition (court) · Personne 1, 2… · Action, dans l'ordre · Objets en mouvement · Mouvements
   secondaires · Caméra · Fin du plan · Ambiance · Texte libre.
 
+**Switch ▦ Catégories / ¶ Texte** en haut de chaque zone : en mode Texte, une seule zone de texte modifiable comme
+avant, envoyée telle quelle au modèle. Rien ne se perd en passant de l'un à l'autre (texte inchangé : les cases
+reviennent ; modifié : il va dans « Texte libre »). Le mode est gardé pour chaque zone (`prompts\mode_saisie.json`).
+
 Un ancien prompt, un texte collé ou une réponse sans catégories va dans « Texte libre » (dans ✍, une réponse sans catégories est rangée automatiquement, avec la réflexion affichée si elle est cochée) ; **✂ Répartir** le range
 dans les cases avec Ollama, sans changer les mots. Les réponses d'Ollama (✍ Prompt IA, ✨ Corriger, 🔁 Améliorer,
 plans de ⑦, Créer avec Ollama) arrivent rangées : la consigne de mise en page est ajoutée au message (elle vaut

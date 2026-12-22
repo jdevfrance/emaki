@@ -957,10 +957,12 @@ class PartsPreview(tk.Text):
         self.editor = editor
         self.bind("<Key>", self._key)
         self.bind("<<Paste>>", self._paste)
-        self.bind("<<Cut>>", lambda e: "break")
-        self.bind("<<Clear>>", lambda e: "break")
+        self.bind("<<Cut>>", lambda e: None if self.editor.text_mode else "break")
+        self.bind("<<Clear>>", lambda e: None if self.editor.text_mode else "break")
 
     def _key(self, event):
+        if self.editor.text_mode:   # mode Texte : on écrit directement, comme avant
+            return None
         if event.keysym in self.NAV_KEYS or (event.state & 0x4 and event.keysym.lower() in ("c", "a", "insert")):
             return None
         if event.state & 0x4 and event.keysym.lower() == "v":
@@ -969,6 +971,8 @@ class PartsPreview(tk.Text):
         return "break"
 
     def _paste(self, event=None):
+        if self.editor.text_mode:
+            return None
         try:
             text = self.clipboard_get()
         except tk.TclError:
@@ -985,7 +989,10 @@ class PartsPreview(tk.Text):
     config = configure
 
     def edit_undo(self):
-        """Ctrl+Z sur la zone (code d'Emaki, boutons) : revient au prompt d'avant le dernier remplacement."""
+        """Ctrl+Z sur la zone (code d'Emaki, boutons) : revient au prompt d'avant le dernier remplacement (en mode
+        Texte : l'annulation normale de la zone)."""
+        if self.editor.text_mode:
+            return super().edit_undo()
         if not self.editor.undo():
             raise tk.TclError("nothing to undo")
 
@@ -1018,10 +1025,16 @@ class PromptPartsEditor(ttk.Frame):
     labeled() donne la forme étiquetée (entre onglets, avec Ollama, dans les prompts enregistrés)."""
 
     MAX_LINES = 8
+    MODES_FILE = user_data.PROMPTS_DIR / "mode_saisie.json"   # zone -> « texte » ou « categories »
 
-    def __init__(self, master, scheme="chroma", preview_height=3, split=None, rows_height=None):
+    def __init__(self, master, scheme="chroma", preview_height=3, split=None, rows_height=None, name=None,
+                 text_height=8):
         super().__init__(master, style="Inner.TFrame")
         self.scheme = scheme
+        self.name = name                    # nom de la zone (mode Catégories / Texte gardé d'une session à l'autre)
+        self.preview_height, self.text_height = preview_height, text_height
+        self.text_mode = False
+        self._switch_text = None            # texte au moment du passage en mode Texte (inchangé : cases gardées)
         self.writing = False
         self.boxes = {}            # étiquette -> Text
         self.person_rows = []      # [(label, Text, bouton ✕)]
@@ -1030,9 +1043,21 @@ class PromptPartsEditor(ttk.Frame):
         self._history = []         # prompts (étiquetés) d'avant chaque remplacement : Ctrl+Z y revient
         self.split_command = split  # ✂ Répartir (Ollama), fourni par l'onglet
         self.canvas = None
+        top = ttk.Frame(self, style="Inner.TFrame")
+        top.pack(fill="x", pady=(0, 4))
+        self.mode_var = tk.StringVar(value="categories")
+        for value, label in (("texte", "¶ Texte"), ("categories", "▦ Catégories")):
+            ttk.Radiobutton(top, text=label, value=value, variable=self.mode_var, style="Toolbutton",
+                            command=self._mode_changed).pack(side="right")
+        self.mode_tip = ttk.Label(top, text="", style="Muted.TLabel")
+        self.mode_tip.pack(side="left")
+        Tooltip(top, "▦ Catégories : une case par catégorie, dans l'ordre où le modèle lit les phrases.\n"
+                     "¶ Texte : une seule zone de texte, comme avant ; le modèle reçoit exactement ce texte.\n"
+                     "Rien ne se perd en passant de l'un à l'autre ; le choix est gardé pour cette zone.")
         if rows_height:   # zone des cases à hauteur limitée, avec son défilement (panneau sans défilement)
             holder = ttk.Frame(self, style="Inner.TFrame")
             holder.pack(fill="both", expand=True)
+            self.rows_container = holder
             self.canvas = tk.Canvas(holder, height=rows_height, highlightthickness=0, bd=0, bg=CARD)
             bar = ttk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
             self.canvas.configure(yscrollcommand=bar.set)
@@ -1049,9 +1074,10 @@ class PromptPartsEditor(ttk.Frame):
         else:
             self.grid_frame = ttk.Frame(self, style="Inner.TFrame")
             self.grid_frame.pack(fill="x")
+            self.rows_container = self.grid_frame
         self.grid_frame.columnconfigure(1, weight=1)
         self._build_rows()
-        tools = ttk.Frame(self, style="Inner.TFrame")
+        tools = self.tools = ttk.Frame(self, style="Inner.TFrame")
         tools.pack(fill="x", pady=(4, 0))
         self.add_person_btn = ttk.Button(tools, text="＋ Personne", style="Icon.TButton", command=self.add_person)
         self.add_person_btn.pack(side="left")
@@ -1061,8 +1087,9 @@ class PromptPartsEditor(ttk.Frame):
         self.split_btn.pack(side="left", padx=(6, 0))
         Tooltip(self.split_btn, "Range le texte libre (texte collé, ancien prompt) dans les bonnes cases, avec "
                                 "Ollama, sans changer les mots.")
-        self.clear_btn = ttk.Button(tools, text="✕ Vider les cases", style="Icon.TButton", command=self.clear)
+        self.clear_btn = ttk.Button(tools, text="✕ Vider", style="Icon.TButton", command=self.clear)
         self.clear_btn.pack(side="right")
+        Tooltip(self.clear_btn, "Vide toutes les cases (Ctrl+Z dans une case pour revenir).")
         self.hint = ttk.Label(self, text="Envoyé au modèle (les cases mises bout à bout) :", style="Muted.TLabel")
         self.hint.pack(anchor="w", pady=(8, 2))
         self.text = PartsPreview(self, self, height=preview_height, wrap="word", font=prompt_font(), undo=False,
@@ -1071,6 +1098,71 @@ class PromptPartsEditor(ttk.Frame):
                                  selectbackground=ACCENT_SOFT, selectforeground=TEXT)
         self.text.bind("<Control-MouseWheel>", lambda e: (change_prompt_font(1 if e.delta > 0 else -1), "break")[1])
         self.text.pack(fill="x")
+        if self._load_mode() == "texte":
+            self.mode_var.set("texte")
+            self._apply_mode()
+
+    # ------------------------------------------------------------------ mode Catégories / Texte
+    def _load_mode(self):
+        if not self.name:
+            return "categories"
+        try:
+            return json.loads(self.MODES_FILE.read_text(encoding="utf-8")).get(self.name, "categories")
+        except (OSError, ValueError, AttributeError):
+            return "categories"
+
+    def _save_mode(self):
+        if not self.name:
+            return
+        try:
+            data = json.loads(self.MODES_FILE.read_text(encoding="utf-8"))
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data[self.name] = self.mode_var.get()
+        try:
+            self.MODES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            self.MODES_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def set_mode(self, mode):
+        """« texte » (une zone de texte, comme avant) ou « categories » (une case par catégorie)."""
+        self.mode_var.set(mode)
+        self._mode_changed()
+
+    def _mode_changed(self):
+        want_text = self.mode_var.get() == "texte"
+        if want_text == self.text_mode:
+            return
+        if want_text:
+            self.flush()
+            self._switch_text = tk.Text.get(self.text, "1.0", "end-1c")
+        else:
+            text = tk.Text.get(self.text, "1.0", "end-1c")
+            self.text_mode = False
+            if text != self._switch_text:   # modifié en mode Texte : rangé (étiquettes) ou en texte libre
+                self.set_parts(prompt_parts.parse(text, self.scheme))
+            self._switch_text = None
+        self._apply_mode()
+        self._save_mode()
+
+    def _apply_mode(self):
+        self.text_mode = self.mode_var.get() == "texte"
+        if self.text_mode:
+            self.rows_container.pack_forget()
+            self.tools.pack_forget()
+            self.hint.configure(text="Prompt (texte, comme avant) :")
+            self.text.configure(height=self.text_height, fg=TEXT, bg=CARD, undo=True)
+            self.text.edit_reset()
+            self.mode_tip.configure(text="")
+        else:
+            self.tools.pack(fill="x", pady=(4, 0), before=self.hint)
+            self.rows_container.pack(fill="both" if self.canvas is not None else "x",
+                                     expand=self.canvas is not None, before=self.tools)
+            self.hint.configure(text="Envoyé au modèle (les cases mises bout à bout) :")
+            self.text.configure(height=self.preview_height, fg=MUTED, bg=SOFT_BG, undo=False)
+            self.mode_tip.configure(text="")
 
     # ------------------------------------------------------------------ cases
     def _make_box(self):
@@ -1230,6 +1322,8 @@ class PromptPartsEditor(ttk.Frame):
 
     # ------------------------------------------------------------------ lecture / écriture
     def get_parts(self) -> "prompt_parts.PromptParts":
+        if self.text_mode:   # mode Texte : le texte écrit (étiqueté ou non)
+            return prompt_parts.parse(tk.Text.get(self.text, "1.0", "end-1c"), self.scheme)
         values = {tag: box.get("1.0", "end-1c").strip() for tag, box in self.boxes.items()}
         persons = [box.get("1.0", "end-1c").strip() for _, box, _ in self.person_rows]
         return prompt_parts.PromptParts(self.scheme, values, persons)
@@ -1286,6 +1380,8 @@ class PromptPartsEditor(ttk.Frame):
             tk.Text.configure(self.text, state=state)
             self.writing = False
         self._last = text
+        if self.text_mode:   # prompt reçu en mode Texte : ses cases sont gardées pour le retour en Catégories
+            self._switch_text = text
         self.text.edit_modified(True)   # compteur de tokens et autres suiveurs
 
     def flush(self):
@@ -1296,8 +1392,13 @@ class PromptPartsEditor(ttk.Frame):
             self._write()
 
     def external_change(self):
-        """Le programme a écrit dans l'aperçu : on range ce texte dans les cases."""
+        """Le programme a écrit dans l'aperçu : on range ce texte dans les cases (mode Texte : un texte étiqueté
+        reçu est affiché en clair ; un texte suivi reste tel quel)."""
         text = self.text.get("1.0", "end-1c")
+        if self.text_mode:
+            if prompt_parts.has_labels(text):
+                self.set_parts(prompt_parts.parse(text, self.scheme))
+            return
         if text == self._last:
             return
         if not text.strip():
@@ -1352,6 +1453,8 @@ class PromptPartsEditor(ttk.Frame):
         self.set_parts(parts)
 
     def flash_hint(self):
+        if self.text_mode:
+            return
         self.hint.configure(text="Modifie le texte dans les cases ci-dessus (l'aperçu montre ce qui part au "
                                  "modèle) :")
         self.after(2500, lambda: self.hint.winfo_exists() and self.hint.configure(
@@ -3519,7 +3622,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         library.pack(fill="x", pady=(0, 10))
         ttk.Label(body, text=self.PROMPT_HINT, style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                   justify="left").pack(anchor="w", pady=(0, 6))
-        self.prompt_parts = PromptPartsEditor(body, "chroma", split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts = PromptPartsEditor(body, "chroma", split=lambda ed: self.app.split_prompt(ed),
+                                              name=self.LIBRARY_KIND, text_height=8)
         self.prompt_parts.pack(fill="x")
         self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Chroma (cases mises bout à bout)
         self.token_counter = TokenCounter(self.prompt, body,
@@ -6825,7 +6929,8 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         ttk.Label(body, text="Décrivez l'action et la scène (chante, danse, gestes, décor, caméra). Le mouvement des "
                              "lèvres vient du son, pas du texte.", style="Muted.TLabel",
                   wraplength=SIDEBAR_WIDTH - 60, justify="left").pack(anchor="w", pady=(0, 6))
-        self.prompt_parts = PromptPartsEditor(body, "wan", split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts = PromptPartsEditor(body, "wan", split=lambda ed: self.app.split_prompt(ed),
+                                              name="s2v", text_height=6)
         self.prompt_parts.pack(fill="x")
         self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Wan (cases mises bout à bout)
         self.token_counter = TokenCounter(self.prompt, body,
@@ -8510,7 +8615,8 @@ class SequenceTab(ttk.Frame):
                                               "la lumière)", style="Muted.TLabel", wraplength=SIDEBAR_WIDTH - 60,
                   justify="left").pack(anchor="w", pady=(8, 4))
         self.start_prompt_parts = PromptPartsEditor(self.start_prompt_box, "chroma", preview_height=2,
-                                                    split=lambda ed: self.app.split_prompt(ed))
+                                                    split=lambda ed: self.app.split_prompt(ed),
+                                                    name="seq_start", text_height=4)
         self.start_prompt_parts.pack(fill="x")
         self.start_prompt = self.start_prompt_parts.text   # aperçu : texte envoyé à Chroma
         self.start_prompt.bind("<<Modified>>", self._on_start_prompt_modified, add="+")
@@ -8600,7 +8706,8 @@ class SequenceTab(ttk.Frame):
         outer, body = card(left, "Plan")
         outer.pack(**gap)
         self.plan_title = outer.winfo_children()[0].winfo_children()[0]
-        self.prompt_parts = PromptPartsEditor(body, "wan", split=lambda ed: self.app.split_prompt(ed))
+        self.prompt_parts = PromptPartsEditor(body, "wan", split=lambda ed: self.app.split_prompt(ed),
+                                              name="seq_plan", text_height=6)
         self.prompt_parts.pack(fill="x")
         self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Wan pour ce plan
         self.prompt.bind("<<Modified>>", self._on_prompt_modified, add="+")
@@ -10641,7 +10748,7 @@ class PromptIATab(ttk.Frame):
         live.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
         ttk.Label(body, text="Prompt (modifiable)", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         self.prompt_parts = PromptPartsEditor(body, "chroma", preview_height=3, rows_height=240,
-                                              split=lambda ed: self._split())
+                                              split=lambda ed: self._split(), name="prompt_ia", text_height=10)
         self.prompt_parts.pack(fill="both", expand=True)
         self.prompt = self.prompt_parts.text   # prompt proposé, rangé par catégories
         self.token_counter = TokenCounter(self.prompt, body, lambda: Path(
@@ -10902,8 +11009,8 @@ class PromptIATab(ttk.Frame):
 
     def _split(self, auto=False):
         """✂ Répartir depuis ✍ : réflexion (si cochée) et réponse affichées dans « Réponse du modèle »."""
-        if self.prompt_parts.get_parts().is_empty() or self.is_busy_quiet():
-            return
+        if self.prompt_parts.get_parts().is_empty() or self.is_busy_quiet() or (auto and self.prompt_parts.text_mode):
+            return   # mode Texte : la réponse reste en texte, comme avant
         note = self.status.cget("text") if auto else ""
         think = bool(self.think_var.get())
         self._append_raw("\n\n── Rangement dans les cases (✂ Répartir"
@@ -12068,7 +12175,7 @@ class App(CorrectionMixin, tk.Tk):
         library.pack(fill="x", pady=(0, 10))
         ttk.Label(body, text="Décrivez le mouvement, l'action, la caméra…", style="Muted.TLabel").pack(anchor="w",
                                                                                                      pady=(0, 6))
-        self.prompt_parts = PromptPartsEditor(body, "wan", split=self.split_prompt)
+        self.prompt_parts = PromptPartsEditor(body, "wan", split=self.split_prompt, name="i2v", text_height=7)
         self.prompt_parts.pack(fill="x")
         self.prompt = self.prompt_parts.text   # aperçu : texte envoyé à Wan (cases mises bout à bout)
         self.token_counter = TokenCounter(self.prompt, body,

@@ -6,7 +6,7 @@ même jour). Dans un dossier cloné avec git, le commit est ajouté automatiquem
 
 from pathlib import Path
 
-VERSION = "2026.12.22-3"
+VERSION = "2026.12.22-4"
 
 
 def _git_commit():
