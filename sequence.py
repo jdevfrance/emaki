@@ -21,6 +21,11 @@ de départ au plan suivant ; à décocher si la lumière doit changer au cours d
 Raccord net : le plan suivant commence sur la dernière image du précédent ; à l'assemblage, la 1re image des plans
 2 et suivants (identique à la dernière du plan d'avant) est retirée, pour ne pas marquer d'arrêt.
 
+Coupe (Plan.cut) : un plan peut repartir de sa propre image (plan_NN_coupe.png, dans le dossier) au lieu de la fin
+du plan précédent : changement de plan franc, comme au montage. Il ne dépend alors plus des plans d'avant (refaire
+un plan ne touche que les plans jusqu'à la coupe suivante) ; ses raccords sont recalés sur les couleurs de son
+image, et sa 1re image est gardée à l'assemblage. Utilisé par le storyboard (storyboard.py).
+
 Départ : une image choisie, ou un prompt (start_mode « prompt ») dont l'image est créée par Chroma (réglages de
 l'onglet ②) avant le plan 1 ; le prompt qui a produit depart.png est gardé (start_image_prompt).
 
@@ -85,6 +90,7 @@ class Plan:
     error: str = ""
     link_frame: str = ""           # dernière image aux couleurs recalées (départ du plan suivant), vide sinon
     reseed: int = 0                # +1 à chaque « ↻ Refaire » : un autre seed, donc un autre résultat
+    cut: str = ""                  # coupe : image de départ propre au plan (fichier du dossier), vide = suite
 
     @property
     def done(self) -> bool:
@@ -147,10 +153,13 @@ class Sequence:
         return self.path / START
 
     def start_for(self, index: int) -> Path | None:
-        """Image de départ du plan `index` : depart.png pour le 1er, sinon la dernière image du plan précédent
-        (sa version aux couleurs recalées s'il y en a une)."""
+        """Image de départ du plan `index` : depart.png pour le 1er, l'image de la coupe pour un plan coupé, sinon
+        la dernière image du plan précédent (sa version aux couleurs recalées s'il y en a une)."""
         if index == 0:
             return self.start_image
+        if index < len(self.plans) and self.plans[index].cut:   # index = nombre de plans : fin du dernier
+            path = self.file(self.plans[index].cut)
+            return path if path.is_file() else None
         previous = self.plans[index - 1]
         if not previous.done:
             return None
@@ -159,6 +168,53 @@ class Sequence:
             return link
         path = self.file(previous.last_frame)
         return path if path is not None and path.is_file() else None
+
+    def is_cut(self, index: int) -> bool:
+        return 0 < index < len(self.plans) and bool(self.plans[index].cut)
+
+    def block_start(self, index: int) -> int:
+        """Premier plan du bloc continu qui contient `index` (le plan 1 ou la dernière coupe avant lui)."""
+        while index > 0 and not self.is_cut(index):
+            index -= 1
+        return max(index, 0)
+
+    def block_end(self, index: int) -> int:
+        """Dernier plan du bloc continu qui contient `index` (juste avant la coupe suivante)."""
+        index += 1
+        while index < len(self.plans) and not self.is_cut(index):
+            index += 1
+        return index - 1
+
+    def reference_for(self, index: int) -> Path | None:
+        """Image dont les raccords du plan `index` reprennent les couleurs : celle de la coupe du bloc, sinon
+        depart.png."""
+        first = self.block_start(index)
+        return self.start_for(first) if first else self.start_image
+
+    def cut_image_path(self, index: int) -> Path:
+        return self.path / f"plan_{index + 1:02d}_coupe.png"
+
+    def set_cut(self, index: int, source=None) -> list[int]:
+        """Fait du plan `index` (pas le 1er) une coupe qui part de l'image `source` (copiée en PNG dans le
+        dossier) ; source None : plus de coupe, le plan reprend la fin du précédent. Les plans qui en dépendaient
+        sont à refaire ; renvoie ceux qui étaient faits."""
+        if not 0 < index < len(self.plans):
+            raise ValueError("Le premier plan part de l'image de départ de la séquence : pas de coupe possible.")
+        plan = self.plans[index]
+        if source is None:
+            if not plan.cut:
+                return []
+            plan.cut = ""
+            return self.invalidate_from(index)
+        from PIL import Image, ImageOps
+
+        self.path.mkdir(parents=True, exist_ok=True)
+        target = self.cut_image_path(index)
+        with Image.open(source) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.save(target)
+        plan.cut = target.name
+        return self.invalidate_from(index)
 
     def plan_link_frame(self, index: int) -> Path:
         return self.path / f"plan_{index + 1:02d}_raccord.png"
@@ -171,12 +227,13 @@ class Sequence:
         last = self.file(plan.last_frame)
         if not plan.done or last is None or not last.is_file():
             return None
-        if self.color_fix <= 0 or not self.start_image:
+        reference_path = self.reference_for(index)
+        if self.color_fix <= 0 or not reference_path:
             plan.link_frame = ""
             return None
         from PIL import Image
 
-        with Image.open(last) as image, Image.open(self.start_image) as reference:
+        with Image.open(last) as image, Image.open(reference_path) as reference:
             fixed, info = match_colors(image, reference, self.color_fix)
         target = self.plan_link_frame(index)
         fixed.save(target)
@@ -236,9 +293,12 @@ class Sequence:
 
     def invalidate_from(self, index: int) -> list[int]:
         """Le plan `index` change (prompt, durée, image de départ) : lui et les suivants sont à refaire, puisque
-        chacun part de la dernière image du précédent. Renvoie les plans qui étaient faits."""
+        chacun part de la dernière image du précédent, jusqu'à la coupe suivante (qui part de sa propre image).
+        Renvoie les plans qui étaient faits."""
         changed = []
-        for i in range(max(index, 0), len(self.plans)):
+        index = max(index, 0)
+        end = self.block_end(index) + 1 if index < len(self.plans) else index
+        for i in range(index, end):
             plan = self.plans[i]
             if plan.status != "todo":
                 changed.append(i)
@@ -248,7 +308,8 @@ class Sequence:
         return changed
 
     def total_seconds(self) -> float:
-        frames = sum(p.frames for p in self.plans) - max(len(self.plans) - 1, 0)
+        joins = sum(1 for i in range(1, len(self.plans)) if not self.is_cut(i))   # 1re image retirée (suite)
+        frames = sum(p.frames for p in self.plans) - joins
         return max(frames, 0) / max(self.fps, 1)
 
     def seed_for(self, index: int, rng=None) -> int:
@@ -264,15 +325,17 @@ class Sequence:
         return (base + index) % (2 ** 32)
 
     def redo_from(self, index: int) -> list[int]:
-        """« ↻ Refaire » sous un raccord : le plan `index` (qui finit sur ce raccord) et les suivants sont à refaire,
-        avec d'autres seeds ; les plans d'avant sont gardés. Renvoie les plans à refaire."""
+        """« ↻ Refaire » sous un raccord : le plan `index` (qui finit sur ce raccord) et les suivants du même bloc
+        (jusqu'à la coupe suivante) sont à refaire, avec d'autres seeds ; les autres sont gardés. Renvoie les plans
+        à refaire."""
         if not 0 <= index < len(self.plans):
             return []
-        for plan in self.plans[index:]:
+        end = self.block_end(index) + 1
+        for plan in self.plans[index:end]:
             plan.reseed += 1
         self.invalidate_from(index)
         self.output = ""
-        return list(range(index, len(self.plans)))
+        return list(range(index, end))
 
     # ------------------------------------------------------------------ sauvegarde
     def to_dict(self) -> dict:
@@ -309,13 +372,16 @@ class Sequence:
                 plan.status = "todo"
             if plan.link_frame and not (seq.path / plan.link_frame).is_file():
                 plan.link_frame = ""
+        for i, plan in enumerate(seq.plans):   # coupe dont l'image a disparu : le plan reprend la fin du précédent
+            if plan.cut and (i == 0 or not (seq.path / plan.cut).is_file()):
+                plan.cut = ""
         try:
             seq.color_fix = min(1.0, max(0.0, float(seq.color_fix)))
         except (TypeError, ValueError):
             seq.color_fix = 1.0
-        first = seq.first_todo()
-        if first is not None:
-            seq.invalidate_from(first)
+        for i, plan in enumerate(seq.plans):   # plan à refaire : les suivants du même bloc aussi
+            if not plan.done and i + 1 < len(seq.plans) and not seq.is_cut(i + 1):
+                seq.invalidate_from(i + 1)
         if seq.output and not (seq.path / seq.output).is_file():
             seq.output = ""
         return seq
@@ -625,7 +691,8 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
         start = seq.first_todo()
     if not seq.start_image:
         raise ValueError("Choisissez d'abord l'image de départ de la séquence.")
-    indexes = [only] if only is not None else list(range(start, len(seq.plans)))
+    # plans à faire (après une coupe, un bloc déjà fait reste tel quel)
+    indexes = [only] if only is not None else [i for i in range(start, len(seq.plans)) if not seq.plans[i].done]
     if only is not None and seq.start_for(only) is None and seq.start_image:
         raise ValueError(f"Le plan {only + 1} part de la fin du plan {only} : générez d'abord les plans précédents.")
     for i in indexes:
@@ -701,7 +768,8 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
         except Exception as e:   # jamais bloquant : le plan suivant part de l'image brute
             plan.link_frame = ""
             log(f"Plan {i + 1} : recalage des couleurs impossible ({e}) ; raccord sans correction.")
-        if only is not None:   # plan refait seul : les suivants partaient de l'ancienne fin
+        # plan refait seul : les suivants du bloc partaient de l'ancienne fin (pas ceux d'après une coupe)
+        if only is not None and i + 1 < len(seq.plans) and not seq.is_cut(i + 1):
             seq.invalidate_from(i + 1)
         seq.output = ""
         seq.save()
@@ -712,14 +780,15 @@ def run(seq: Sequence, base, generate, improve=None, log=print, progress=lambda 
 
 
 # ---------------------------------------------------------------------- assemblage
-def assemble_command(ffmpeg, videos, output, codec):
-    """Commande ffmpeg : concatène les clips en retirant la 1re image des clips 2 et suivants (raccord net)."""
+def assemble_command(ffmpeg, videos, output, codec, cuts=None):
+    """Commande ffmpeg : concatène les clips en retirant la 1re image des clips 2 et suivants (raccord net), sauf
+    après une coupe (cuts[i] vrai : le clip part de sa propre image, rien n'est en double)."""
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
     for video in videos:
         cmd += ["-i", str(video)]
     parts = []
     for i in range(len(videos)):
-        trim = "trim=start_frame=1," if i else ""
+        trim = "trim=start_frame=1," if i and not (cuts and cuts[i]) else ""
         parts.append(f"[{i}:v]{trim}setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
     graph = ";".join(parts) + ";" + "".join(f"[v{i}]" for i in range(len(videos))) + \
         f"concat=n={len(videos)}:v=1:a=0[out]"
@@ -765,7 +834,8 @@ def assemble(seq: Sequence, quality="balanced", log=print, ffmpeg=None):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         errors = []
         for name, codec in encoders:
-            proc = subprocess.run(assemble_command(exe, videos, output, codec), capture_output=True,
+            cuts = [seq.is_cut(i) for i in range(len(seq.plans))]
+            proc = subprocess.run(assemble_command(exe, videos, output, codec, cuts), capture_output=True,
                                   creationflags=flags)
             if proc.returncode == 0:
                 log(f"Assemblage {name} : {len(videos)} plans")

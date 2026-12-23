@@ -8794,6 +8794,12 @@ class SequenceTab(ttk.Frame):
                                                 "relisez, modifiez, puis « Remplacer les plans ». Consigne : "
                                                 "decoupage.json.")
         self.lockable.append(self.create_ollama_btn)
+        self.storyboard_btn = ttk.Button(body, text="🎞  Storyboard → film…", command=self.open_storyboard)
+        self.storyboard_btn.pack(fill="x", pady=(8, 0))
+        Tooltip(self.storyboard_btn, lambda: "Une planche de storyboard (ou une image par plan) devient un film : "
+                                             "chaque case est un plan, avec ses coupes. Ollama propose les prompts, "
+                                             "Chroma redessine les cases, Wan anime. Fenêtre à part (aussi : "
+                                             "Storyboard.bat).")
         self.folder_label = self._note(body, "")
 
         # Départ : une image, ou un prompt dont Chroma crée l'image
@@ -9731,6 +9737,12 @@ class SequenceTab(ttk.Frame):
             return output
 
         return make
+
+    def open_storyboard(self):
+        """« 🎞 Storyboard → film… » : la fenêtre du storyboard (storyboard_app.py)."""
+        import storyboard_app
+
+        return storyboard_app.open_window(self.app)
 
     def create_start_image(self):
         """« 🎨 Créer l'image de départ » : Chroma seul, sans générer de plan."""
@@ -12562,7 +12574,8 @@ class App(CorrectionMixin, tk.Tk):
     def gpu_busy(self):
         """Vrai si une génération (ou un appel à Ollama) occupe le GPU ; sans message."""
         tabs = [getattr(self, name, None) for name in ("t2i", "i2i", "faceswap", "s2v", "prompt_ia", "sequence_tab")]
-        dialogs = [getattr(self, name, None) for name in ("correction_dialog", "improve_dialog", "sequence_dialog")]
+        dialogs = [getattr(self, name, None) for name in ("correction_dialog", "improve_dialog", "sequence_dialog",
+                                                           "storyboard_window")]
         workers = [getattr(self, "worker", None)] + [getattr(t, "worker", None) for t in tabs if t is not None]
         workers += [getattr(d, "worker", None) for d in dialogs if d is not None]
         return any(w is not None and w.is_alive() for w in workers)

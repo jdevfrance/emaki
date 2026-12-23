@@ -294,6 +294,34 @@ entre deux plans (Ollama peut améliorer le plan suivant). Coût : quelques Go d
 la fin, en cas d'erreur ou d'annulation. Décochez si la RAM manque : chaque plan recharge alors tout, comme dans ⑤.
 Pour un seul plan (« ▶ Générer ce plan »), rien n'est gardé.
 
+## Storyboard → film (Emaki Storyboard)
+
+Une planche de storyboard (ou une image par plan) devient un film Wan 2.2, plan par plan, avec ses coupes. Fenêtre à
+part : bouton « 🎞 Storyboard → film… » de ⑦, ou `Storyboard.bat` (Emaki est chargé sans sa fenêtre, pour ses
+modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrits).
+
+1. **Charger** : « 🖼 Charger une planche… » (cases sur fond uni, légende sous chaque case : découpée en plans dans
+   l'ordre de lecture, cases carrées 512×512) ou « ＋ Images… » (une image par plan, dans l'ordre des noms ; le titre
+   vient du nom : `05_contrechamp.png` → Contrechamp). « 📷 Photo à la place… » remplace une case par une vraie
+   photo (ex. le plan 1 : la photo de la porte), qui sert de départ telle quelle.
+2. **Analyser** : « ✨ Analyser tous les plans » (ou un seul) : Ollama (modèle avec vision de ✍) regarde chaque case
+   avec la précédente et la suivante, lit la légende, et propose le titre, **coupe** ou **suite**, la durée, le
+   prompt Chroma qui redessine la case et le prompt Wan du mouvement (par catégories). Tout reste modifiable ; la
+   remarque d'Ollama s'affiche en haut du plan.
+3. **Générer le film** : les cases de coupe sont redessinées par Chroma (image → image, réglages de ②, « Force du
+   redessin » : faible = case nettoyée, fort = plus de détails), puis chaque plan est animé par Wan (réglages de ⑤,
+   taille du film au choix, 512×512 par défaut), puis tout est assemblé dans `<nom>.mp4`.
+   - **Coupe** : le plan repart de sa propre image (case redessinée ou photo). **Suite** : il repart de la fin du
+     plan précédent (même lieu, même caméra), comme dans ⑦.
+   - **Avancement** : barre globale du film (redessins et plans, pondérés par leur nombre d'images), plan en cours,
+     step de Wan, temps écoulé et temps restant estimé ; détail de Wan à côté, clip de chaque plan dans l'aperçu.
+   - **Reprise** : un plan modifié (prompt, durée, coupe, image) n'est refait qu'avec la suite de son bloc ; les
+     autres blocs restent faits. « ▶ Générer ce plan » refait un plan seul.
+   - « Style commun » s'ajoute aux prompts qui ne parlent pas d'ambiance (Wan) ou de rendu (Chroma).
+
+Un storyboard vit dans `storyboards/<nom>_<date>/` : `storyboard.json`, `planche.png`, `cases/`, `photos/`,
+`departs/` (cases redessinées), `film/` (la séquence d'Emaki : clips, raccords, `sequence.mp4`) et le film.
+
 ## Prompt par catégories (②, ④, ⑤, ⑥, ⑦, ✍)
 
 Partout où l'on écrit un prompt, une case par catégorie, dans l'ordre où le modèle lit les phrases ; toutes les
@@ -517,6 +545,8 @@ Double-cliquer sur `Emaki.bat`, qui ouvre un splash screen pendant le chargement
 .venv\Scripts\pythonw.exe gui.py
 ```
 
+`Storyboard.bat` ouvre seulement la fenêtre « Storyboard → film » (`gui.py --storyboard`).
+
 L'image → vidéo est aussi utilisable en ligne de commande :
 
 ```bat
@@ -635,6 +665,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 |---|---|---|
 | `models/` | modèles et configs | non |
 | `sequences/` | séquences de ⑦ : un dossier par séquence (voir « Séquence (⑦) ») | non |
+| `storyboards/` | storyboards : un dossier par storyboard (voir « Storyboard → film ») | non |
 | `outputs/` | images, vidéos et face swaps produits (dont `images/masques/` et `images/montages/`) | non |
 | `inputs/` | images de départ | non |
 | `prompts/` | prompts enregistrés, profils du constructeur (`builder.json`) | non |
@@ -654,7 +685,9 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `sdxl_i2i.py` | image → image SDXL |
 | `i2v.py`, `wan_aio.py`, `wan_fast.py` | image → vidéo Wan : génération, chargement du checkpoint AIO, noyaux fusionnés |
 | `s2v.py`, `wan_s2v.py` | son → vidéo Wan 2.2 S2V : segments, son, export ; réseau S2V, LoRA, encodeur audio wav2vec2 |
-| `sequence.py` | séquences de ⑦ : plans enchaînés sur la dernière image, sauvegarde `sequence.json`, reprise, assemblage ffmpeg sans image en double (sans torch ni Tk) |
+| `sequence.py` | séquences de ⑦ : plans enchaînés sur la dernière image, coupes (plan à image de départ propre), sauvegarde `sequence.json`, reprise, assemblage ffmpeg sans image en double (sans torch ni Tk) |
+| `storyboard.py` | storyboard → film : découpe d'une planche, analyse des cases par Ollama, redessin des coupes, film par le moteur des séquences, avancement global (sans torch ni Tk) |
+| `storyboard_app.py` | fenêtre « Emaki Storyboard » (depuis ⑦ ou `Storyboard.bat`) |
 | `samplers.py` | samplers et schedulers |
 | `downloads.py` | téléchargement des modèles manquants (catalogue, espace disque, reprise) |
 | `face_swap_engine.py`, `gfpgan_arch.py` | face swap et réseau GFPGAN |

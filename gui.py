@@ -2,6 +2,7 @@
 puis ouvre l'interface (gui_app.py).
 
 Lancement : Emaki.lnk ou Emaki.bat  (ou .venv\\Scripts\\pythonw.exe gui.py)
+Storyboard seul : Storyboard.bat  (gui.py --storyboard)
 """
 
 import importlib
@@ -207,7 +208,12 @@ def main():
 
     import gui_app  # déjà importé par le thread : instantané
 
-    gui_app.App().mainloop()
+    app = gui_app.App()
+    if "--storyboard" in sys.argv:   # Storyboard.bat : seulement la fenêtre du storyboard
+        import storyboard_app
+
+        storyboard_app.run_standalone(app)
+    app.mainloop()
 
 
 if __name__ == "__main__":

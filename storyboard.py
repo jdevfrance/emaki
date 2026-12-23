@@ -1,0 +1,791 @@
+"""Storyboard → film (programme « Emaki Storyboard », storyboard_app.py) : une planche de storyboard (ou une image par
+plan) devient un film Wan 2.2, plan par plan, avec les coupes du storyboard.
+
+Chaque case est un plan. Un plan est soit une **coupe** (il repart de sa propre image : la case redessinée par Chroma,
+ou une photo choisie à sa place), soit une **suite** (il repart de la fin du plan précédent, même lieu, même caméra).
+Ollama (modèle avec vision de l'onglet ✍) regarde chaque case avec ses voisines et propose : titre, coupe ou suite,
+durée, prompt Chroma pour redessiner la case, prompt Wan du mouvement ; tout reste modifiable.
+
+La génération réutilise le moteur des séquences d'Emaki (sequence.py, onglet ⑦) : tous les plans forment une seule
+séquence où les coupes sont des plans à image de départ propre (Plan.cut). Enchaînement, raccords et recalage des
+couleurs, modèles Wan gardés d'un plan à l'autre, assemblage : comme dans ⑦.
+
+Un storyboard vit dans son dossier, sous storyboards/ :
+
+    storyboards/<nom>_<date>/
+        storyboard.json    plans, prompts, réglages
+        planche.png        la planche d'origine (si elle a été chargée)
+        cases/             une image par plan (case_01.png…) et la légende de chaque case (legende_01.png…)
+        photos/            photos choisies à la place d'une case
+        departs/           images de départ des coupes (cases redessinées par Chroma)
+        film/              la séquence d'Emaki (sequence.json, plan_01.mp4…, sequence.mp4)
+        <nom>.mp4          le film
+
+Ce module ne dépend ni de torch ni de Tk : Wan, Chroma et Ollama lui sont passés en paramètres (tests sans GPU).
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import shutil
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import prompt_parts
+import sequence
+
+ROOT = Path(__file__).resolve().parent
+STORYBOARDS_DIR = ROOT / "storyboards"
+FILE = "storyboard.json"
+BOARD = "planche.png"
+FILM = "film"
+FORMAT = 1
+FRAME_CHOICES = sequence.FRAME_CHOICES        # 33, 49, 65, 81 images : ≈ 2, 3, 4, 5 s à 16 FPS
+DEFAULT_FRAMES = 65
+DEFAULT_STRENGTH = 0.55     # force du redessin (denoise) : la composition de la case reste, les détails viennent
+REDRAW_SIZE = 1024          # côté de l'image redessinée (Chroma) ; Wan la réduit ensuite à la taille du film
+REDRAW_WEIGHT = 40          # un redessin compte comme ~40 images de Wan dans l'avancement global
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
+
+class Cancelled(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------- données
+@dataclass
+class Shot:
+    title: str = ""
+    panel: str = ""            # image de la case (cases/case_NN.png), carrée
+    caption: str = ""          # légende de la case sur la planche (cases/legende_NN.png), lue par Ollama
+    photo: str = ""            # photo qui remplace la case (photos/…) : départ tel quel, sans redessin
+    cut: bool = True           # coupe (repart de sa propre image) ; False : suite du plan précédent
+    prompt: str = ""           # prompt Wan du plan (forme étiquetée, catégories de prompt_parts « wan »)
+    redraw: str = ""           # prompt Chroma pour redessiner la case (forme étiquetée « chroma »)
+    frames: int = DEFAULT_FRAMES
+    start: str = ""            # image de départ préparée (departs/depart_NN.png) : case redessinée
+    start_sig: str = ""        # ce qui l'a produite (case, prompt, force) : à refaire si ça change
+    analyzed: bool = False     # proposé par Ollama (à vérifier)
+    note: str = ""             # remarque d'Ollama (raccord, doute…)
+
+
+@dataclass
+class Storyboard:
+    name: str = "storyboard"
+    folder: str = ""
+    style: str = ""            # style commun (ajouté aux prompts qui n'en parlent pas)
+    fps: int = 16
+    strength: float = DEFAULT_STRENGTH
+    color_fix: float = 1.0     # recalage des couleurs aux raccords (dans chaque bloc, sur l'image de sa coupe)
+    seed: int | None = None
+    shots: list = field(default_factory=list)
+    created: str = ""
+    output: str = ""           # le film (<nom>.mp4)
+    format: int = FORMAT
+
+    # ------------------------------------------------------------------ fichiers
+    @property
+    def path(self) -> Path:
+        return Path(self.folder)
+
+    def file(self, name: str) -> Path | None:
+        return self.path / name if name else None
+
+    def exists(self, name: str) -> bool:
+        path = self.file(name)
+        return bool(path is not None and path.is_file())
+
+    @property
+    def board(self) -> Path | None:
+        path = self.path / BOARD
+        return path if self.folder and path.is_file() else None
+
+    @property
+    def film_path(self) -> Path:
+        return self.path / FILM
+
+    def output_path(self) -> Path:
+        return self.path / f"{sequence.slug(self.name)}.mp4"
+
+    def image_of(self, index: int) -> Path | None:
+        """Image qui représente le plan : la photo choisie, sinon la case."""
+        shot = self.shots[index]
+        for name in (shot.photo, shot.panel):
+            if self.exists(name):
+                return self.file(name)
+        return None
+
+    # ------------------------------------------------------------------ coupes et départs
+    def is_cut(self, index: int) -> bool:
+        """Le 1er plan, un plan marqué coupe, ou un plan avec une photo repartent de leur propre image."""
+        shot = self.shots[index]
+        return index == 0 or bool(shot.cut) or bool(shot.photo)
+
+    def blocks(self) -> list[list[int]]:
+        """Plans regroupés en blocs continus : chaque bloc commence par une coupe."""
+        out = []
+        for i in range(len(self.shots)):
+            if self.is_cut(i) or not out:
+                out.append([i])
+            else:
+                out[-1].append(i)
+        return out
+
+    def start_signature(self, index: int) -> str:
+        """Entrées de l'image de départ d'une coupe : photo, ou case + prompt de redessin + force."""
+        shot = self.shots[index]
+        if shot.photo:
+            return "photo:" + sequence.file_signature(self.file(shot.photo))
+        return "|".join(("redraw", sequence.file_signature(self.file(shot.panel)),
+                         prompt_parts.canonical(self.redraw_prompt(index), "chroma"), f"{self.strength:.2f}"))
+
+    def start_for(self, index: int) -> Path | None:
+        """Image de départ prête d'une coupe (photo telle quelle, ou case redessinée à jour), sinon None."""
+        shot = self.shots[index]
+        if shot.photo:
+            return self.file(shot.photo) if self.exists(shot.photo) else None
+        if self.exists(shot.start) and shot.start_sig == self.start_signature(index):
+            return self.file(shot.start)
+        return None
+
+    def needs_redraw(self, index: int) -> bool:
+        return self.is_cut(index) and not self.shots[index].photo and self.start_for(index) is None
+
+    def redraw_prompt(self, index: int) -> str:
+        """Prompt Chroma du redessin, avec le style commun s'il ne dit rien du rendu."""
+        return with_style(self.shots[index].redraw, self.style, "chroma")
+
+    def wan_prompt(self, index: int) -> str:
+        """Prompt Wan du plan (étiqueté), avec le style commun s'il ne dit rien de l'ambiance."""
+        return with_style(self.shots[index].prompt, self.style, "wan")
+
+    def total_seconds(self) -> float:
+        joins = sum(1 for i in range(1, len(self.shots)) if not self.is_cut(i))
+        return max(sum(s.frames for s in self.shots) - joins, 0) / max(self.fps, 1)
+
+    # ------------------------------------------------------------------ sauvegarde
+    def to_dict(self) -> dict:
+        data = asdict(self)
+        data.pop("folder", None)
+        return data
+
+    def save(self) -> Path:
+        self.path.mkdir(parents=True, exist_ok=True)
+        target = self.path / FILE
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(target)
+        return target
+
+    @classmethod
+    def from_dict(cls, data: dict, folder) -> "Storyboard":
+        names = {f for f in cls.__dataclass_fields__ if f not in ("shots", "folder")}
+        shot_names = set(Shot.__dataclass_fields__)
+        shots = [Shot(**{k: v for k, v in s.items() if k in shot_names}) for s in data.get("shots") or []
+                 if isinstance(s, dict)]
+        sb = cls(folder=str(folder), shots=shots, **{k: v for k, v in data.items() if k in names})
+        for shot in sb.shots:
+            if shot.frames not in FRAME_CHOICES:
+                shot.frames = min(FRAME_CHOICES, key=lambda f: abs(f - int(shot.frames or DEFAULT_FRAMES)))
+            for attr in ("panel", "caption", "photo", "start"):
+                if getattr(shot, attr) and not sb.exists(getattr(shot, attr)):
+                    setattr(shot, attr, "")
+        try:
+            sb.strength = min(1.0, max(0.05, float(sb.strength)))
+        except (TypeError, ValueError):
+            sb.strength = DEFAULT_STRENGTH
+        if sb.output and not sb.exists(sb.output):
+            sb.output = ""
+        return sb
+
+    @classmethod
+    def load(cls, folder) -> "Storyboard":
+        folder = Path(folder)
+        if folder.is_file():   # storyboard.json choisi directement
+            folder = folder.parent
+        data = json.loads((folder / FILE).read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{FILE} : objet JSON attendu")
+        return cls.from_dict(data, folder)
+
+
+def with_style(prompt: str, style: str, scheme: str) -> str:
+    """Ajoute le style commun dans la case d'ambiance (Wan) ou de rendu (Chroma) si elle est vide."""
+    style = " ".join((style or "").split())
+    if not style:
+        return prompt or ""
+    parts = prompt_parts.parse(prompt or "", scheme)
+    tag = "MOOD" if scheme == "wan" else "RENDERING"
+    if not parts.values.get(tag, "").strip():
+        parts.values[tag] = style
+    return parts.labeled()
+
+
+def new_storyboard(name: str, root=None) -> Storyboard:
+    root = Path(root or STORYBOARDS_DIR)
+    base = root / f"{sequence.slug(name)}_{time.strftime('%Y%m%d-%H%M%S')}"
+    folder, n = base, 2
+    while folder.exists():
+        folder = base.with_name(f"{base.name}_{n}")
+        n += 1
+    folder.mkdir(parents=True)
+    sb = Storyboard(name=(name or "").strip() or "storyboard", folder=str(folder),
+                    created=time.strftime("%Y-%m-%d %H:%M"))
+    sb.save()
+    return sb
+
+
+def title_from_name(path) -> str:
+    """« 05_contrechamp.png » → « Contrechamp » ; « vers_les_etoiles » → « Vers les etoiles »."""
+    stem = re.sub(r"^[\s\d._\-]+", "", Path(path).stem)
+    stem = " ".join(stem.replace("_", " ").replace("-", " ").split())
+    return stem[:1].upper() + stem[1:] if stem else ""
+
+
+# ---------------------------------------------------------------------- cases
+def square(image, size=None):
+    """Carré centré (le film est carré, 512×512) ; size : côté final (LANCZOS)."""
+    from PIL import Image
+
+    w, h = image.size
+    s = min(w, h)
+    image = image.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))
+    return image.resize((size, size), Image.Resampling.LANCZOS) if size and size != s else image
+
+
+def detect_panels(image) -> list[tuple]:
+    """Cases d'une planche : [(boîte de la case, boîte de sa légende ou None)], dans l'ordre de lecture (rangées
+    de haut en bas, cases de gauche à droite). La couleur du fond est celle du bord de la planche ; les rangées de
+    cases sont les bandes horizontales surtout « pleines », et dans chaque rangée les cases sont séparées par des
+    colonnes de fond (gouttières). La légende est le texte entre la case et la rangée suivante."""
+    import numpy as np
+
+    rgb = np.asarray(image.convert("RGB")).astype(np.int16)
+    h, w, _ = rgb.shape
+    border = np.concatenate([rgb[:4].reshape(-1, 3), rgb[-4:].reshape(-1, 3),
+                             rgb[:, :4].reshape(-1, 3), rgb[:, -4:].reshape(-1, 3)])
+    background = np.median(border, axis=0)
+    content = np.abs(rgb - background).sum(axis=2) > 40
+
+    def runs(mask, minimum):
+        out, start = [], None
+        for i, v in enumerate(list(mask) + [False]):
+            if v and start is None:
+                start = i
+            elif not v and start is not None:
+                if i - start >= minimum:
+                    out.append((start, i))
+                start = None
+        return out
+
+    rows = runs(content.mean(axis=1) > 0.3, max(24, h // 12))
+    panels = []
+    for r, (y0, y1) in enumerate(rows):
+        band = content[y0:y1]
+        cols = runs(band.mean(axis=0) > 0.02, max(24, w // 12))
+        next_top = rows[r + 1][0] if r + 1 < len(rows) else h
+        for x0, x1 in cols:
+            cell = content[y0:y1, x0:x1]   # bords exacts : premières lignes / colonnes vraiment remplies
+            ys = np.where(cell.mean(axis=1) > 0.5)[0]
+            xs = np.where(cell.mean(axis=0) > 0.5)[0]
+            box = (x0 + (int(xs[0]) if len(xs) else 0), y0 + (int(ys[0]) if len(ys) else 0),
+                   x0 + (int(xs[-1]) + 1 if len(xs) else x1 - x0), y0 + (int(ys[-1]) + 1 if len(ys) else y1 - y0))
+            caption = None
+            below = content[box[3]:next_top, box[0]:box[2]]
+            text_rows = np.where(below.mean(axis=1) > 0.005)[0] if below.size else []
+            if len(text_rows):
+                caption = (box[0], box[3] + int(text_rows[0]), box[2], box[3] + int(text_rows[-1]) + 1)
+                caption = (caption[0], max(box[3], caption[1] - 4), caption[2], min(next_top, caption[3] + 4))
+            panels.append((box, caption))
+    return panels
+
+
+def _shot_file(sb: Storyboard, folder: str, stem: str) -> Path:
+    target = sb.path / folder
+    target.mkdir(parents=True, exist_ok=True)
+    return target / f"{stem}.png"
+
+
+def _next_number(sb: Storyboard) -> int:
+    used = [int(m.group(1)) for s in sb.shots for m in [re.search(r"case_(\d+)", s.panel or "")] if m]
+    return max(used + [len(sb.shots)]) + 1
+
+
+def import_board(sb: Storyboard, path, size=512) -> list[int]:
+    """Planche entière : copiée (planche.png), découpée en cases carrées ; un plan par case, ajouté à la fin.
+    Renvoie les plans ajoutés. ValueError si aucune case n'est trouvée."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as im:
+        image = ImageOps.exif_transpose(im).convert("RGB")
+    found = detect_panels(image)
+    if not found:
+        raise ValueError("Aucune case trouvée sur cette planche (cases sur fond uni attendues).")
+    sb.path.mkdir(parents=True, exist_ok=True)
+    image.save(sb.path / BOARD)
+    added, number = [], _next_number(sb)
+    for box, caption in found:
+        inset = 3   # bord de la case (filet) laissé dehors
+        cell = image.crop((box[0] + inset, box[1] + inset, box[2] - inset, box[3] - inset))
+        panel = _shot_file(sb, "cases", f"case_{number:02d}")
+        square(cell, size).save(panel)
+        shot = Shot(panel=panel.relative_to(sb.path).as_posix(), cut=not sb.shots)
+        if caption:
+            legend = _shot_file(sb, "cases", f"legende_{number:02d}")
+            image.crop(caption).save(legend)
+            shot.caption = legend.relative_to(sb.path).as_posix()
+        sb.shots.append(shot)
+        added.append(len(sb.shots) - 1)
+        number += 1
+    sb.save()
+    return added
+
+
+def add_images(sb: Storyboard, paths, size=512) -> list[int]:
+    """Une image par plan (dans l'ordre des noms) : case carrée, titre tiré du nom du fichier."""
+    from PIL import Image, ImageOps
+
+    added, number = [], _next_number(sb)
+    for path in sorted((Path(p) for p in paths), key=lambda p: p.name.lower()):
+        with Image.open(path) as im:
+            image = ImageOps.exif_transpose(im).convert("RGB")
+        panel = _shot_file(sb, "cases", f"case_{number:02d}")
+        square(image, size).save(panel)
+        sb.shots.append(Shot(title=title_from_name(path), panel=panel.relative_to(sb.path).as_posix(),
+                             cut=not sb.shots))
+        added.append(len(sb.shots) - 1)
+        number += 1
+    sb.save()
+    return added
+
+
+def set_photo(sb: Storyboard, index: int, path, size=512) -> Path:
+    """Photo à la place de la case : départ tel quel (carré), le plan devient une coupe."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as im:
+        image = ImageOps.exif_transpose(im).convert("RGB")
+    target = _shot_file(sb, "photos", f"photo_{index + 1:02d}_{int(time.time())}")
+    square(image, size).save(target)
+    shot = sb.shots[index]
+    old = sb.file(shot.photo) if shot.photo else None
+    shot.photo, shot.cut = target.relative_to(sb.path).as_posix(), True
+    if old is not None and old.is_file() and old != target:
+        old.unlink(missing_ok=True)
+    sb.save()
+    return target
+
+
+def clear_photo(sb: Storyboard, index: int):
+    shot = sb.shots[index]
+    if shot.photo:
+        path = sb.file(shot.photo)
+        shot.photo = ""
+        if path is not None:
+            path.unlink(missing_ok=True)
+        sb.save()
+
+
+def move_shot(sb: Storyboard, index: int, step: int) -> int:
+    target = index + step
+    if not (0 <= index < len(sb.shots) and 0 <= target < len(sb.shots)):
+        return index
+    sb.shots[index], sb.shots[target] = sb.shots[target], sb.shots[index]
+    sb.shots[0].cut = True
+    sb.save()
+    return target
+
+
+def remove_shot(sb: Storyboard, index: int):
+    if 0 <= index < len(sb.shots):
+        del sb.shots[index]
+        if sb.shots:
+            sb.shots[0].cut = True
+        sb.save()
+
+
+# ---------------------------------------------------------------------- Ollama : analyse des cases
+ANALYSIS_SYSTEM = """You turn the panels of a film storyboard into instructions for two local models: Chroma (text to \
+image, redraws a panel as a detailed still) and Wan 2.2 (image to video, animates a shot from its first image).
+
+For ONE shot you receive its panel and, when they exist, the previous and the next panels. Look at them carefully.
+
+Decide:
+- TITLE: the short title of the shot (read it on the caption image if there is one; otherwise invent 1 to 3 words, \
+in French).
+- CUT: "yes" if this shot starts from a new picture (new place, new camera angle, reverse shot, close-up of something \
+else, a jump in time); "no" only if it is the direct continuation of the previous shot (same place, same camera \
+axis, the previous movement simply goes on). The first shot is always "yes".
+- SECONDS: 2, 3, 4 or 5 (enough time for the action; slow contemplative shots 4 or 5).
+- REDRAW: a precise description of the panel as a still image, for Chroma, so that the panel can be redrawn with \
+much more detail while keeping exactly its composition: what is where in the frame, sizes, light, camera angle, \
+medium and rendering (keep black and white if the panel is black and white).
+- PROMPT: the motion of the shot for Wan 2.2, in English, in present tense: who or what moves, how, at what speed, \
+what the camera does. The shot starts on this panel; when the next shot is NOT a cut, this shot must end on what \
+the next panel shows (the movement leads there). Concrete visible motion only, no sound, no story text, no names.
+
+Answer EXACTLY in this form, nothing else:
+TITLE: ...
+CUT: yes or no
+SECONDS: ...
+REDRAW: [MEDIUM] ... [ARRANGEMENT] ... [OBJECTS] ... [SETTING] ... [LIGHTING] ... [CAMERA] ... [RENDERING] ...
+PROMPT: [SUBJECT] ... [ACTION] ... [OBJECTS] ... [CAMERA] ... [ENDING] ... [MOOD] ...
+NOTE: one short remark in French (doubt, continuity), or nothing
+
+Use only the category labels shown, each followed by its text; leave out a label that has nothing to say."""
+
+
+def image_b64(path, side=512) -> str:
+    """Image réduite (JPEG) pour le modèle de vision."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as im:
+        image = ImageOps.exif_transpose(im).convert("RGB")
+    image.thumbnail((side, side), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", quality=90)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
+    """Texte et images (base64) de la demande pour le plan `index` : la case, sa légende (si la planche en a
+    une et que le titre est vide), la case d'avant et celle d'après."""
+    shot = sb.shots[index]
+    images, lines = [], []
+    titles = [f"{i + 1}. {s.title or '?'}" for i, s in enumerate(sb.shots)]
+    lines.append(f"SHOT {index + 1} of {len(sb.shots)}.")
+    lines.append("All shots in order: " + " | ".join(titles))
+    if sb.style.strip():
+        lines.append("Common style of the film (keep it in REDRAW rendering and PROMPT mood): " + sb.style.strip())
+    current = sb.image_of(index)
+    if current is not None:
+        images.append(image_b64(current))
+        lines.append(f"Image {len(images)}: the panel of shot {index + 1}"
+                     + (" (a real photograph chosen for this shot: describe it as it is)" if shot.photo else "") + ".")
+    if shot.caption and not shot.title.strip() and sb.exists(shot.caption):
+        images.append(image_b64(sb.file(shot.caption), side=768))
+        lines.append(f"Image {len(images)}: the caption written under this panel (read the title on it).")
+    elif shot.title.strip():
+        lines.append(f"Title of this shot: {shot.title.strip()} (keep it as TITLE).")
+    if index > 0 and sb.image_of(index - 1) is not None:
+        images.append(image_b64(sb.image_of(index - 1)))
+        lines.append(f"Image {len(images)}: the PREVIOUS panel (shot {index}).")
+    else:
+        lines.append("This is the first shot: CUT is yes.")
+    if index + 1 < len(sb.shots) and sb.image_of(index + 1) is not None:
+        images.append(image_b64(sb.image_of(index + 1)))
+        lines.append(f"Image {len(images)}: the NEXT panel (shot {index + 2}).")
+    else:
+        lines.append("This is the last shot.")
+    if shot.prompt.strip():
+        lines.append("Current motion prompt (improve it, keep its intent): " + prompt_parts.plain(shot.prompt, "wan"))
+    return "\n".join(lines), images
+
+
+_FIELD = re.compile(r"^\s*[*#>\-\s]*(TITLE|CUT|SECONDS|REDRAW|PROMPT|NOTE)\s*[*]*\s*:\s*[*]*\s?(.*)$", re.IGNORECASE)
+
+
+def parse_analysis(text: str) -> dict:
+    """Réponse d'Ollama → dict(title, cut, frames, redraw, prompt, note) ; tolérant (markdown, lignes en plus,
+    étiquettes de catégories « MEDIUM: » au lieu de « [MEDIUM] »)."""
+    fields, current = {}, None
+    for raw in (text or "").replace("```", "").splitlines():
+        m = _FIELD.match(raw)
+        if m:
+            current = m.group(1).upper()
+            fields[current] = [m.group(2).strip()]
+        elif current is not None and raw.strip():
+            fields[current].append(raw.strip())
+    get = {k: " ".join(v).strip().strip("*").strip() for k, v in fields.items()}
+    out = {}
+    if get.get("TITLE"):
+        out["title"] = get["TITLE"].strip("\"'«» ")[:60]
+    if get.get("CUT"):
+        out["cut"] = get["CUT"].lower().startswith(("y", "o", "true", "1"))   # yes / oui
+    if get.get("SECONDS"):
+        m = re.search(r"\d+(?:[.,]\d+)?", get["SECONDS"])
+        if m:
+            seconds = float(m.group(0).replace(",", "."))
+            out["frames"] = min(FRAME_CHOICES, key=lambda f: abs(f - (seconds * 16 + 1)))
+    for key, scheme in (("REDRAW", "chroma"), ("PROMPT", "wan")):
+        value = get.get(key, "")
+        if value:
+            value = prompt_parts.normalize_labels(value)
+            out[key.lower()] = prompt_parts.labeled(value, scheme) if prompt_parts.has_labels(value) else \
+                prompt_parts.PromptParts(scheme, {prompt_parts.FREE: value}).labeled()
+    note = get.get("NOTE", "")
+    if note and note.lower() not in ("nothing", "none", "rien", "-"):
+        out["note"] = note
+    return out
+
+
+def analyze_shot(sb: Storyboard, index: int, model=None, think=False, keep_loaded=True, on_thinking=None,
+                 on_text=None, cancelled=lambda: False, timeout=900) -> dict:
+    """Demande à Ollama la proposition pour un plan (voir ANALYSIS_SYSTEM) ; renvoie parse_analysis. Lève
+    prompt_ia.PromptIAError (Ollama absent, modèle sans vision…) ou Cancelled."""
+    import urllib.error
+
+    import prompt_ia
+
+    text, images = analysis_request(sb, index)
+    options = {"temperature": 0.4, "num_ctx": 16384 if think else 12288, "num_predict": 8000 if think else 1500}
+    payload = {"model": (model or prompt_ia.DEFAULT_MODEL).strip(), "stream": True, "think": bool(think),
+               "keep_alive": "10m" if keep_loaded else 0, "options": options,
+               "messages": [{"role": "system", "content": ANALYSIS_SYSTEM},
+                            {"role": "user", "content": text, **({"images": images} if images else {})}]}
+    answer = []
+    try:
+        try:
+            response = prompt_ia._request("/api/chat", payload, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            detail = prompt_ia._error_text(e)   # lu une fois : le corps de la réponse est alors consommé
+            if "think" not in detail.lower():
+                raise urllib.error.HTTPError(e.url, e.code, e.msg, e.hdrs,
+                                             io.BytesIO(json.dumps({"error": detail}).encode("utf-8"))) from None
+            payload.pop("think")   # modèle sans réflexion : sans elle
+            response = prompt_ia._request("/api/chat", payload, timeout=timeout)
+        with response:
+            for raw in response:
+                if cancelled():
+                    raise Cancelled()
+                raw = raw.strip()
+                if not raw:
+                    continue
+                data = json.loads(raw.decode("utf-8"))
+                message = data.get("message") or {}
+                if message.get("thinking") and on_thinking:
+                    on_thinking(message["thinking"])
+                if message.get("content"):
+                    answer.append(message["content"])
+                    if on_text:
+                        on_text(message["content"])
+                if data.get("done"):
+                    break
+    except (Cancelled, prompt_ia.PromptIAError):
+        raise
+    except Exception as e:
+        if prompt_ia.no_vision_error(prompt_ia._error_text(e)):
+            raise prompt_ia.PromptIAError(
+                f"Le modèle {payload['model']} ne lit pas les images : choisissez un modèle avec vision dans "
+                "l'onglet ✍ (Préférences › Général › Modèle).") from None
+        raise prompt_ia._friendly(e, payload["model"]) from None
+    result = parse_analysis("".join(answer))
+    if "prompt" not in result:
+        raise prompt_ia.PromptIAError("Réponse d'Ollama incomplète (pas de PROMPT) ; rien n'a été changé.")
+    return result
+
+
+def apply_analysis(sb: Storyboard, index: int, result: dict, keep_title=True) -> list[str]:
+    """Range la proposition dans le plan ; renvoie ce qui a changé (pour le journal)."""
+    shot, changed = sb.shots[index], []
+    if result.get("title") and (not keep_title or not shot.title.strip()):
+        shot.title = result["title"]
+        changed.append("titre")
+    if "cut" in result and index > 0 and not shot.photo and bool(result["cut"]) != shot.cut:
+        shot.cut = bool(result["cut"])
+        changed.append("coupe" if shot.cut else "suite")
+    if result.get("frames") and result["frames"] != shot.frames:
+        shot.frames = result["frames"]
+        changed.append("durée")
+    for key in ("redraw", "prompt"):
+        if result.get(key) and result[key] != getattr(shot, key):
+            setattr(shot, key, result[key])
+            changed.append("redessin" if key == "redraw" else "prompt")
+    shot.note = result.get("note", "")
+    shot.analyzed = True
+    sb.save()
+    return changed
+
+
+# ---------------------------------------------------------------------- génération
+def sync_film(sb: Storyboard) -> sequence.Sequence:
+    """La séquence d'Emaki du film (dossier film/), à jour des plans du storyboard : un plan dont le prompt, la
+    durée, la coupe ou l'image de départ change est à refaire (avec les suivants de son bloc) ; les autres
+    restent faits. Les images de départ des coupes doivent être prêtes (start_for)."""
+    folder = sb.film_path
+    if (folder / sequence.FILE).is_file():
+        film = sequence.Sequence.load(folder)
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+        film = sequence.Sequence(name=sb.name, folder=str(folder), created=time.strftime("%Y-%m-%d %H:%M"))
+    film.name, film.fps, film.color_fix, film.start_mode = sb.name, sb.fps, sb.color_fix, "image"
+    if sb.seed is not None:
+        film.seed, film.seed_mode = sb.seed, "incremented"
+    elif film.seed is None:
+        import random
+
+        film.seed, film.seed_mode = random.randrange(2 ** 31), "incremented"
+    old = list(film.plans)
+    plans = []
+    for i, shot in enumerate(sb.shots):
+        prompt = sb.wan_prompt(i)
+        plan = old[i] if i < len(old) else sequence.Plan()
+        same = i < len(old) and prompt_parts.same(plan.prompt, prompt, "wan") and plan.frames == shot.frames
+        plan.prompt, plan.frames = prompt, shot.frames
+        if not same:
+            plan.status, plan.error = "todo", ""
+        plans.append(plan)
+    film.plans = plans or [sequence.Plan()]
+    # départ du film (plan 1) et coupes : image copiée si elle a changé (signature gardée dans storyboard)
+    for i in range(len(sb.shots)):
+        if not sb.is_cut(i):
+            if film.plans[i].cut:
+                film.set_cut(i, None)
+            continue
+        source = sb.start_for(i)
+        if source is None:
+            raise ValueError(f"Image de départ du plan {i + 1} pas prête.")
+        mark = f"{Path(source).name}:{sequence.file_signature(source)}"   # quelle image, dans quel état
+        if i == 0:
+            if not film.start_image or _cut_mark(film, 0) != mark:
+                film.set_start_image(source)
+                _set_cut_mark(film, 0, mark)
+        elif not film.plans[i].cut or _cut_mark(film, i) != mark:
+            film.set_cut(i, source)
+            _set_cut_mark(film, i, mark)
+    for i in range(len(film.plans)):   # plan à refaire : les suivants de son bloc aussi
+        if not film.plans[i].done and i + 1 < len(film.plans) and not film.is_cut(i + 1):
+            film.invalidate_from(i + 1)
+    film.output = film.output if film.first_todo() is None else ""
+    film.save()
+    return film
+
+
+def _marks_file(film) -> Path:
+    return film.path / "coupes.json"
+
+
+def _cut_mark(film, index) -> str:
+    try:
+        return json.loads(_marks_file(film).read_text(encoding="utf-8")).get(str(index), "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _set_cut_mark(film, index, mark):
+    try:
+        data = json.loads(_marks_file(film).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data[str(index)] = mark
+    _marks_file(film).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def plan_units(sb: Storyboard, film: sequence.Sequence | None = None) -> dict:
+    """Travail restant pour l'avancement global : redessins à faire et images Wan des plans à faire (estimés
+    avant la génération : plan pas fait, changé, ou dans un bloc dont la coupe est à redessiner)."""
+    redraws = [i for i in range(len(sb.shots)) if sb.needs_redraw(i)]
+    if film is None:
+        todo = set(range(len(sb.shots)))
+        if sb.film_path.joinpath(sequence.FILE).is_file():
+            try:
+                done = sequence.Sequence.load(sb.film_path)
+                todo = {i for i in range(len(sb.shots)) if i >= len(done.plans) or not done.plans[i].done
+                        or not prompt_parts.same(done.plans[i].prompt, sb.wan_prompt(i), "wan")
+                        or done.plans[i].frames != sb.shots[i].frames}
+            except Exception:
+                pass
+        blocks = sb.blocks()
+        for block in blocks:   # un plan à refaire : les suivants de son bloc aussi ; coupe redessinée : tout le bloc
+            first = next((n for n, i in enumerate(block) if i in todo or (n == 0 and i in redraws)), None)
+            if first is not None:
+                todo.update(block[first:])
+        todo = sorted(todo)
+    else:
+        todo = [i for i, p in enumerate(film.plans) if not p.done]
+    return dict(redraws=redraws, plans=todo, total=len(redraws) * REDRAW_WEIGHT +
+                sum(sb.shots[i].frames for i in todo if i < len(sb.shots)))
+
+
+def run(sb: Storyboard, base, generate, redraw=None, log=print, progress=lambda frac, text: None,
+        on_shot=lambda index, event, **info: None, cancel=None, status=lambda **event: None, session=None,
+        only=None, before_film=None):
+    """Tout le film : images de départ des coupes à redessiner (Chroma), puis plans à faire (Wan, moteur des
+    séquences), puis assemblage ; le film est copié en <nom>.mp4 dans le dossier du storyboard.
+
+    base : i2v.Settings de l'onglet ⑤ (taille : surface base.area, ex. 512×512). generate : i2v.generate.
+    redraw(source, prompt, strength, size) → chemin de l'image redessinée (Chroma image → image), appelé dans ce
+    fil. progress(frac, texte) : avancement GLOBAL (redessins et plans pondérés par leur nombre d'images).
+    on_shot(index, event, …) : « redraw_start », « redraw_done » (image), « start » (settings), « done » (frames,
+    video), « error ». only : un seul plan (ses images de départ d'abord). before_film() : appelé entre les
+    redessins et les plans (libérer Chroma). Renvoie le film (ou None si only)."""
+    is_cancelled = (lambda: cancel is not None and cancel.is_set())
+    if not sb.shots:
+        raise ValueError("Le storyboard n'a aucun plan.")
+    empty = [i + 1 for i, s in enumerate(sb.shots) if not prompt_parts.plain(s.prompt, "wan").strip()]
+    if empty:
+        raise ValueError("Prompt vide : plan " + ", ".join(map(str, empty))
+                         + ". Lancez « ✨ Analyser » ou écrivez le prompt.")
+    units = plan_units(sb)
+    redraws = units["redraws"] if only is None else [i for i in units["redraws"] if i == only or
+                                                       (i == 0 and sb.start_for(0) is None)]
+    plans_left = list(units["plans"])
+    total = max(len(redraws) * REDRAW_WEIGHT + sum(sb.shots[i].frames for i in plans_left), 1)
+    state = {"done": 0.0}
+
+    def report(extra, text):
+        progress(min(1.0, (state["done"] + extra) / total), text)
+
+    # 1) images de départ des coupes
+    for n, i in enumerate(redraws):
+        if is_cancelled():
+            raise Cancelled()
+        shot = sb.shots[i]
+        if redraw is None:
+            raise ValueError("Chroma indisponible : impossible de redessiner les cases.")
+        if not sb.exists(shot.panel):
+            raise ValueError(f"Plan {i + 1} : image de la case introuvable.")
+        log(f"— Plan {i + 1} : case redessinée par Chroma ({n + 1}/{len(redraws)}, force {sb.strength:.2f}) —")
+        report(0, f"Plan {i + 1} : redessin de la case (Chroma)")
+        on_shot(i, "redraw_start")
+        prompt = prompt_parts.plain(sb.redraw_prompt(i), "chroma")
+        if not prompt.strip():
+            raise ValueError(f"Plan {i + 1} : prompt de redessin vide (« ✨ Analyser » le propose).")
+        output = redraw(str(sb.file(shot.panel)), prompt, sb.strength, REDRAW_SIZE)
+        if is_cancelled():
+            raise Cancelled()
+        target = _shot_file(sb, "departs", "depart_" + Path(shot.panel).stem)   # propre à la case
+        from PIL import Image
+
+        with Image.open(output) as image:
+            image.convert("RGB").save(target)
+        shot.start, shot.start_sig = target.relative_to(sb.path).as_posix(), sb.start_signature(i)
+        sb.save()
+        state["done"] += REDRAW_WEIGHT
+        on_shot(i, "redraw_done", image=str(target))
+    if before_film is not None:   # ex. Chroma rendu : Wan a besoin de toute la mémoire
+        before_film()
+    # 2) plans (moteur des séquences) ; avancement recalé sur ce qu'il reste vraiment à faire
+    film = sync_film(sb)
+    remaining = [i for i, p in enumerate(film.plans) if not p.done and (only is None or i == only)]
+    total = max(state["done"] + sum(film.plans[i].frames for i in remaining), 1)
+    index_of = {str(film.plan_video(i)): i for i in range(len(film.plans))}
+
+    def plan_generate(settings, log=log, progress=None, status=status, cancel=cancel, **extra):
+        i = index_of.get(str(settings.output), 0)
+        frames = sb.shots[i].frames if i < len(sb.shots) else settings.num_frames
+
+        def inner(frac, text):
+            report(max(0.0, min(1.0, frac)) * frames, f"Plan {i + 1}/{len(sb.shots)} : {text}")
+
+        result = generate(settings, log=log, progress=inner, status=status, cancel=cancel, **extra)
+        state["done"] += frames
+        return result
+
+    def plan_event(index, event, **info):
+        on_shot(index, event, **info)
+
+    output = sequence.run(film, base, plan_generate, log=log, progress=lambda frac, text: None,
+                          on_plan=plan_event, cancel=cancel, only=only, status=status, session=session)
+    if output is None:
+        return None
+    final = sb.output_path()
+    shutil.copyfile(output, final)
+    sb.output = final.name
+    sb.save()
+    progress(1.0, "Film terminé")
+    log(f"Film : {final} ({film.total_seconds():.1f} s)")
+    return final
