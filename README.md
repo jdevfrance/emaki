@@ -318,6 +318,12 @@ modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrit
    - **Reprise** : un plan modifié (prompt, durée, coupe, image) n'est refait qu'avec la suite de son bloc ; les
      autres blocs restent faits. « ▶ Générer ce plan » refait un plan seul.
    - « Style commun » s'ajoute aux prompts qui ne parlent pas d'ambiance (Wan) ou de rendu (Chroma).
+4. **⚙ Réglages** (en haut) : steps, CFG, shift, sampler, scheduler et qualité vidéo de Wan, seed (plan 1, puis +1
+   par plan, ou aléatoire), Wan gardé en RAM entre les plans ; steps, CFG, shift, sampler et scheduler de Chroma
+   pour le redessin. Au départ ceux de ⑤ et ② ; seuls les réglages changés sont gardés avec le storyboard (les
+   autres suivent Emaki), « ↺ Reprendre ceux d'Emaki » les efface. Wan changé alors que des plans sont faits :
+   Emaki propose de les refaire ; Chroma changé : les cases de coupe sont redessinées à la génération suivante.
+   La taille du film est aussi gardée avec le storyboard.
 
 Un storyboard vit dans `storyboards/<nom>_<date>/` : `storyboard.json`, `planche.png`, `cases/`, `photos/`,
 `departs/` (cases redessinées), `film/` (la séquence d'Emaki : clips, raccords, `sequence.mp4`) et le film.

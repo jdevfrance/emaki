@@ -49,6 +49,11 @@ DEFAULT_STRENGTH = 0.55     # force du redessin (denoise) : la composition de la
 REDRAW_SIZE = 1024          # côté de l'image redessinée (Chroma) ; Wan la réduit ensuite à la taille du film
 REDRAW_WEIGHT = 40          # un redessin compte comme ~40 images de Wan dans l'avancement global
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+# Réglages propres au storyboard (« ⚙ Réglages ») : seuls ceux qui diffèrent d'Emaki (⑤ pour Wan, ② pour Chroma)
+# sont gardés ; les autres suivent Emaki. Noms des champs de i2v.Settings et chroma_t2i.T2ISettings.
+WAN_KEYS = {"steps": int, "guidance_scale": float, "shift": float, "sampler": str, "scheduler": str,
+            "video_quality": str}
+CHROMA_KEYS = {"steps": int, "guidance_scale": float, "shift": float, "sampler": str, "scheduler": str}
 
 
 class Cancelled(Exception):
@@ -80,7 +85,11 @@ class Storyboard:
     fps: int = 16
     strength: float = DEFAULT_STRENGTH
     color_fix: float = 1.0     # recalage des couleurs aux raccords (dans chaque bloc, sur l'image de sa coupe)
-    seed: int | None = None
+    seed: int | None = None    # seed de Wan (plan 1, puis +1 par plan) ; None : tiré au hasard une fois
+    resolution: str = ""       # taille du film (libellé des tailles d'Emaki) ; vide : 512×512
+    keep_wan: bool = True      # modèles Wan gardés en RAM d'un plan à l'autre
+    wan: dict = field(default_factory=dict)      # réglages de Wan qui diffèrent de ⑤
+    chroma: dict = field(default_factory=dict)   # réglages de Chroma (redessin) qui diffèrent de ②
     shots: list = field(default_factory=list)
     created: str = ""
     output: str = ""           # le film (<nom>.mp4)
@@ -139,8 +148,11 @@ class Storyboard:
         shot = self.shots[index]
         if shot.photo:
             return "photo:" + sequence.file_signature(self.file(shot.photo))
-        return "|".join(("redraw", sequence.file_signature(self.file(shot.panel)),
-                         prompt_parts.canonical(self.redraw_prompt(index), "chroma"), f"{self.strength:.2f}"))
+        parts = ["redraw", sequence.file_signature(self.file(shot.panel)),
+                 prompt_parts.canonical(self.redraw_prompt(index), "chroma"), f"{self.strength:.2f}"]
+        if self.chroma:   # réglages de Chroma propres au storyboard : les changer refait les redessins
+            parts.append(json.dumps(self.chroma, sort_keys=True))
+        return "|".join(parts)
 
     def start_for(self, index: int) -> Path | None:
         """Image de départ prête d'une coupe (photo telle quelle, ou case redessinée à jour), sinon None."""
@@ -197,6 +209,12 @@ class Storyboard:
             sb.strength = min(1.0, max(0.05, float(sb.strength)))
         except (TypeError, ValueError):
             sb.strength = DEFAULT_STRENGTH
+        sb.wan, sb.chroma = clean_settings(sb.wan, WAN_KEYS), clean_settings(sb.chroma, CHROMA_KEYS)
+        if sb.seed is not None:
+            try:
+                sb.seed = int(sb.seed) % (2 ** 32)
+            except (TypeError, ValueError):
+                sb.seed = None
         if sb.output and not sb.exists(sb.output):
             sb.output = ""
         return sb
@@ -210,6 +228,44 @@ class Storyboard:
         if not isinstance(data, dict):
             raise ValueError(f"{FILE} : objet JSON attendu")
         return cls.from_dict(data, folder)
+
+
+def clean_settings(values, keys: dict) -> dict:
+    """Réglages lus d'un fichier : seulement les champs connus, au bon type."""
+    out = {}
+    for key, kind in keys.items():
+        if isinstance(values, dict) and key in values:
+            try:
+                value = kind(values[key])
+            except (TypeError, ValueError):
+                continue
+            if kind is str and not value.strip():
+                continue
+            out[key] = value
+    return out
+
+
+def apply_settings(base, values: dict, keys: dict):
+    """base (i2v.Settings ou T2ISettings) avec les réglages propres au storyboard."""
+    import dataclasses
+
+    names = {f.name for f in dataclasses.fields(base)}
+    extra = {k: v for k, v in clean_settings(values, keys).items() if k in names}
+    return dataclasses.replace(base, **extra) if extra else base
+
+
+def redo_all(sb: Storyboard) -> list[int]:
+    """Tous les plans du film à refaire (réglages de Wan changés) ; renvoie ceux qui étaient faits."""
+    folder = sb.film_path
+    if not (folder / sequence.FILE).is_file():
+        return []
+    film = sequence.Sequence.load(folder)
+    done = [i for i, p in enumerate(film.plans) if p.done]
+    for plan in film.plans:
+        plan.status, plan.error = "todo", ""
+    film.output = ""
+    film.save()
+    return done
 
 
 def with_style(prompt: str, style: str, scheme: str) -> str:

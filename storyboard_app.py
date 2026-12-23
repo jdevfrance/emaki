@@ -102,6 +102,8 @@ class StoryboardWindow(tk.Toplevel):
                                                               "case, dans l'ordre de lecture."),
                 ("＋  Images…", self.add_images, "Une image par plan (dans l'ordre des noms de fichiers) ; le titre "
                                                 "vient du nom (« 05_contrechamp.png » → Contrechamp)."),
+                ("⚙  Réglages…", self.open_settings, "Réglages de Wan (steps, CFG, shift, sampler, scheduler, qualité, "
+                                                    "seed) et de Chroma pour ce storyboard. Au départ ceux de ⑤ et ②."),
                 ("📁  Dossier", self.open_folder, "Ouvrir le dossier du storyboard (cases, départs, clips, film).")):
             b = ttk.Button(top, text=text, command=cmd)
             b.pack(side="left", padx=(8, 0))
@@ -167,8 +169,9 @@ class StoryboardWindow(tk.Toplevel):
         self.resolution = tk.StringVar(value=RESOLUTION_DEFAULT)
         res = ttk.Combobox(grid, textvariable=self.resolution, values=list(g.RESOLUTIONS), state="readonly", width=22)
         res.grid(row=0, column=1, sticky="w", padx=(8, 0))
-        g.Tooltip(res, lambda: "Surface de chaque image du film (format de l'image du plan 1). Les autres réglages "
-                               "de Wan (modèle, steps, CFG…) sont ceux de l'onglet ⑤.")
+        res.bind("<<ComboboxSelected>>", lambda e: self._on_settings())
+        g.Tooltip(res, lambda: "Surface de chaque image du film (format de l'image du plan 1). Steps, CFG, sampler… : "
+                               "« ⚙ Réglages » en haut (au départ ceux de ⑤).")
         ttk.Label(grid, text="Force du redessin", style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.strength = tk.DoubleVar(value=sbm.DEFAULT_STRENGTH)
         scale = ttk.Scale(grid, from_=0.3, to=0.85, variable=self.strength, command=lambda v: self._on_strength())
@@ -383,6 +386,7 @@ class StoryboardWindow(tk.Toplevel):
             self.style_text.edit_modified(False)
             self.strength.set(sb.strength)
             self.color_fix.set(sb.color_fix > 0)
+            self.resolution.set(sb.resolution if sb.resolution in g.RESOLUTIONS else RESOLUTION_DEFAULT)
         finally:
             self._loading = False
         self._on_strength(save=False)
@@ -750,7 +754,64 @@ class StoryboardWindow(tk.Toplevel):
     def _on_settings(self):
         if not self._loading and self.sb is not None:
             self.sb.color_fix = 1.0 if self.color_fix.get() else 0.0
+            self.sb.resolution = self.resolution.get()
             self._schedule_save()
+
+    # ------------------------------------------------------------------ réglages de Wan et Chroma
+    def emaki_wan(self) -> dict:
+        """Réglages de Wan de l'onglet ⑤ (valeurs actuelles d'Emaki)."""
+        a = self.app
+        quality = next((k for k, (label, _, _) in g.VIDEO_QUALITY.items() if label == a.quality_var.get()), "balanced")
+        return {"steps": int(a.steps_var.get()), "guidance_scale": float(a.cfg_var.get()),
+                "shift": float(a.shift_var.get()), "sampler": a.sampler_var.get(), "scheduler": a.scheduler_var.get(),
+                "video_quality": quality}
+
+    def emaki_chroma(self) -> dict:
+        """Réglages de Chroma de l'onglet ② (valeurs actuelles d'Emaki)."""
+        t = self.app.t2i
+        return {"steps": int(t.steps_var.get()), "guidance_scale": float(t.cfg_var.get()),
+                "shift": float(t.shift_var.get()), "sampler": t.sampler_var.get(), "scheduler": t.scheduler_var.get()}
+
+    def wan_settings(self) -> dict:
+        return {**self.emaki_wan(), **self.sb.wan}
+
+    def chroma_settings(self) -> dict:
+        return {**self.emaki_chroma(), **self.sb.chroma}
+
+    def open_settings(self):
+        if self.sb is None or (self.worker and self.worker.is_alive()):
+            return None
+        return SettingsDialog(self)
+
+    def apply_settings(self, wan, chroma, seed, keep_wan):
+        """Réglages validés : seuls ceux qui diffèrent d'Emaki sont gardés. Wan ou seed changés alors que des
+        plans sont faits : proposer de les refaire ; Chroma changé : les cases redessinées le seront à nouveau."""
+        before_wan, before_chroma, before_seed = self.wan_settings(), self.chroma_settings(), self.sb.seed
+        base_wan, base_chroma = self.emaki_wan(), self.emaki_chroma()
+        self.sb.wan = {k: v for k, v in sbm.clean_settings(wan, sbm.WAN_KEYS).items() if base_wan.get(k) != v}
+        self.sb.chroma = {k: v for k, v in sbm.clean_settings(chroma, sbm.CHROMA_KEYS).items()
+                          if base_chroma.get(k) != v}
+        self.sb.seed, self.sb.keep_wan = seed, bool(keep_wan)
+        if self.sb.shots:
+            self._ensure_folder()
+        if self.sb.folder:
+            self.sb.save()
+        changed_wan = self.wan_settings() != before_wan or self.sb.seed != before_seed
+        film = self._film_plans()
+        done = [i for i, p in enumerate(film or []) if p.done]
+        if changed_wan and done and messagebox.askyesno(
+                "Réglages de Wan", f"{len(done)} plan(s) sont déjà faits avec les anciens réglages.\n\nLes refaire "
+                                   "tous avec les nouveaux à la prochaine génération ?\n(Non : ils sont gardés ; "
+                                   "seuls les plans à faire utiliseront les nouveaux réglages.)", parent=self):
+            sbm.redo_all(self.sb)
+            self.log(f"Réglages de Wan changés : {len(done)} plan(s) à refaire.")
+        if self.chroma_settings() != before_chroma:
+            self.log("Réglages de Chroma changés : les cases de coupe seront redessinées à la prochaine génération.")
+        self._film_cache = (None,)
+        self._refresh_tree()
+        if self.current is not None:
+            self.tree.selection_set(str(self.current))
+            self._show_images()
 
     def _schedule_save(self, flush=False):
         if self._save_job:
@@ -900,6 +961,7 @@ class StoryboardWindow(tk.Toplevel):
         try:
             base = self.app.sequence_tab._base_settings()
             base = dataclasses.replace(base, area=g.RESOLUTIONS.get(self.resolution.get(), 512 * 512))
+            base = sbm.apply_settings(base, self.sb.wan, sbm.WAN_KEYS)   # « ⚙ Réglages » du storyboard
             redraw = self._redraw_maker() if any(self.sb.needs_redraw(i) for i in range(len(self.sb.shots))) \
                 else None
         except (ValueError, tk.TclError) as e:
@@ -913,7 +975,7 @@ class StoryboardWindow(tk.Toplevel):
         self.panel.start(base)
         units = sbm.plan_units(self.sb)
         session = None
-        if len(units["plans"]) > 1 and only is None:
+        if len(units["plans"]) > 1 and only is None and self.sb.keep_wan:
             try:
                 from i2v import WanSession
 
@@ -934,6 +996,7 @@ class StoryboardWindow(tk.Toplevel):
         base = t2i._collect(prompt="-")
         base = dataclasses.replace(base, negative_prompt=t2i.generic_negative(), preview=False, preview_full=False,
                                    influence=False, mask=None, strength_map=None)
+        base = sbm.apply_settings(base, self.sb.chroma, sbm.CHROMA_KEYS)   # « ⚙ Réglages » du storyboard
         events, cancel = self.events, self.cancel_event
 
         def redraw(source, prompt, strength, size):
@@ -1156,6 +1219,161 @@ class StoryboardWindow(tk.Toplevel):
         self.destroy()
         if self.standalone:   # Emaki chargé seulement pour le storyboard : fermé sans réécrire ses réglages
             close_app_quietly(self.app)
+
+
+class SettingsDialog(tk.Toplevel):
+    """« ⚙ Réglages » du storyboard : Wan (plans) et Chroma (redessin des cases). Les valeurs affichées sont
+    celles du storyboard, ou d'Emaki (⑤, ②) quand il n'en a pas de propres ; « Reprendre ceux d'Emaki » efface
+    les siennes."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.title("Réglages du storyboard")
+        self.configure(bg=g.BG)
+        self.transient(win)
+        self.resizable(False, False)
+        body = ttk.Frame(self, style="Inner.TFrame", padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Réglages du storyboard", style="CardTitle.TLabel").grid(row=0, column=0, columnspan=4,
+                                                                                    sticky="w")
+        ttk.Label(body, text="Au départ ceux d'Emaki (⑤ pour Wan, ② pour Chroma). Un réglage changé ici ne vaut que "
+                             "pour ce storyboard ; les autres suivent Emaki.", style="Muted.TLabel",
+                  wraplength=560, justify="left").grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 12))
+        self.vars = {}
+        wan, chroma = win.wan_settings(), win.chroma_settings()
+        quality_labels = {k: label for k, (label, _, _) in g.VIDEO_QUALITY.items()}
+        row = self._section(body, 2, "🎬  Wan — animation des plans")
+        row = self._fields(body, row, "wan", wan, win.emaki_wan(), quality_labels)
+        ttk.Label(body, text="Seed", style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=3)
+        self.seed_var = tk.StringVar(value="" if win.sb.seed is None else str(win.sb.seed))
+        self.random_var = tk.BooleanVar(value=win.sb.seed is None)
+        seed = ttk.Entry(body, textvariable=self.seed_var, width=14)
+        seed.grid(row=row, column=1, sticky="w", pady=3)
+        rnd = ttk.Checkbutton(body, text="Aléatoire", variable=self.random_var, command=self._seed_state)
+        rnd.grid(row=row, column=2, sticky="w", padx=(8, 0))
+        self.seed_entry = seed
+        g.Tooltip(seed, lambda: "Seed du plan 1 ; +1 à chaque plan suivant. Aléatoire : tiré une fois à la création "
+                                "du film, puis gardé (reprise identique).")
+        row += 1
+        self.keep_var = tk.BooleanVar(value=win.sb.keep_wan)
+        keep = ttk.Checkbutton(body, text="Garder Wan chargé entre les plans (plus rapide, quelques Go de RAM)",
+                               variable=self.keep_var)
+        keep.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        row += 1
+        row = self._section(body, row, "🎨  Chroma — redessin des cases de coupe")
+        row = self._fields(body, row, "chroma", chroma, win.emaki_chroma(), {})
+        ttk.Label(body, text="La force du redessin et la taille du film se règlent dans la colonne de gauche.",
+                  style="Muted.TLabel").grid(row=row, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        row += 1
+        bar = ttk.Frame(body, style="Inner.TFrame")
+        bar.grid(row=row, column=0, columnspan=4, sticky="we", pady=(16, 0))
+        reset = ttk.Button(bar, text="↺  Reprendre ceux d'Emaki", command=self.reset)
+        reset.pack(side="left")
+        g.Tooltip(reset, lambda: "Remet ici les réglages actuels de ⑤ (Wan) et de ② (Chroma) ; le storyboard les "
+                                 "suivra ensuite.")
+        ttk.Button(bar, text="OK", style="Accent.TButton", command=self.ok).pack(side="right")
+        ttk.Button(bar, text="Annuler", command=self.destroy).pack(side="right", padx=(0, 8))
+        self.error = ttk.Label(body, text="", foreground=g.DANGER, background=g.CARD)
+        self.error.grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self._seed_state()
+        self.bind("<Escape>", lambda e: self.destroy())
+        g.center_window(self)
+        self.grab_set()
+
+    def _section(self, body, row, title):
+        ttk.Label(body, text=title, style="CardTitle.TLabel").grid(row=row, column=0, columnspan=4, sticky="w",
+                                                                   pady=(10, 4))
+        return row + 1
+
+    def _fields(self, body, row, group, values, emaki, quality_labels):
+        specs = [("steps", "Steps", lambda p, v: ttk.Spinbox(p, from_=1, to=60, increment=1, textvariable=v,
+                                                             width=8)),
+                 ("guidance_scale", "CFG", lambda p, v: ttk.Spinbox(p, from_=1.0, to=12.0, increment=0.1,
+                                                                    textvariable=v, width=8)),
+                 ("shift", "Shift", lambda p, v: ttk.Spinbox(p, from_=0.0, to=20.0, increment=0.5, textvariable=v,
+                                                             width=8)),
+                 ("sampler", "Sampler", lambda p, v: ttk.Combobox(p, textvariable=v, values=g.samplers.SAMPLERS,
+                                                                  state="readonly", width=16)),
+                 ("scheduler", "Scheduler", lambda p, v: ttk.Combobox(p, textvariable=v,
+                                                                      values=g.samplers.SCHEDULERS,
+                                                                      state="readonly", width=16))]
+        if group == "wan":
+            specs.append(("video_quality", "Qualité vidéo",
+                          lambda p, v: ttk.Combobox(p, textvariable=v, values=list(quality_labels.values()),
+                                                    state="readonly", width=20)))
+        for key, label, make in specs:
+            value = values.get(key)
+            shown = quality_labels.get(value, value) if key == "video_quality" else value
+            var = tk.StringVar(value=self._fmt(shown))
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=3)
+            make(body, var).grid(row=row, column=1, sticky="w", pady=3)
+            base = emaki.get(key)
+            base = quality_labels.get(base, base) if key == "video_quality" else base
+            hint = ttk.Label(body, text="", style="Muted.TLabel")
+            hint.grid(row=row, column=2, columnspan=2, sticky="w", padx=(8, 0))
+            var.trace_add("write", lambda *a, k=key, v=var, h=hint, b=base: self._hint(v, h, b))
+            self._hint(var, hint, base)
+            self.vars[(group, key)] = (var, base, quality_labels)
+            row += 1
+        return row
+
+    @staticmethod
+    def _fmt(value):
+        if isinstance(value, float):
+            return f"{value:g}"
+        return "" if value is None else str(value)
+
+    def _hint(self, var, hint, base):
+        same = var.get().strip() == self._fmt(base)
+        hint.configure(text="comme Emaki" if same else f"Emaki : {self._fmt(base)}")
+
+    def _seed_state(self):
+        self.seed_entry.configure(state="disabled" if self.random_var.get() else "normal")
+
+    def reset(self):
+        for (group, key), (var, base, _) in self.vars.items():
+            var.set(self._fmt(base))
+
+    def values(self):
+        """(wan, chroma, seed) lus ; ValueError avec un message clair si un champ est invalide."""
+        out = {"wan": {}, "chroma": {}}
+        names = {"steps": "Steps", "guidance_scale": "CFG", "shift": "Shift"}
+        for (group, key), (var, base, labels) in self.vars.items():
+            text = var.get().strip().replace(",", ".")
+            if key == "video_quality":
+                value = next((k for k, label in labels.items() if label == text), None)
+                if value is None:
+                    raise ValueError("Qualité vidéo inconnue.")
+            elif key in ("sampler", "scheduler"):
+                value = text
+            else:
+                try:
+                    value = int(float(text)) if key == "steps" else float(text)
+                except ValueError:
+                    raise ValueError(f"{names[key]} ({'Wan' if group == 'wan' else 'Chroma'}) : nombre attendu.") \
+                        from None
+                if key == "steps" and not 1 <= value <= 100 or key == "guidance_scale" and not 0 < value <= 30 \
+                        or key == "shift" and not 0 <= value <= 50:
+                    raise ValueError(f"{names[key]} ({'Wan' if group == 'wan' else 'Chroma'}) : valeur hors limites.")
+            out[group][key] = value
+        seed = None
+        if not self.random_var.get():
+            try:
+                seed = int(self.seed_var.get().strip()) % (2 ** 32)
+            except ValueError:
+                raise ValueError("Seed : nombre entier attendu (ou cochez « Aléatoire »).") from None
+        return out["wan"], out["chroma"], seed
+
+    def ok(self):
+        try:
+            wan, chroma, seed = self.values()
+        except ValueError as e:
+            self.error.configure(text=str(e))
+            return
+        self.grab_release()
+        self.destroy()
+        self.win.apply_settings(wan, chroma, seed, self.keep_var.get())
 
 
 def close_app_quietly(app):
