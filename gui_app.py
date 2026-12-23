@@ -1462,8 +1462,8 @@ class PromptPartsEditor(ttk.Frame):
         for text in parts.persons:
             self.add_person(text)
         self._regrid()
-        if write:
-            self._write()
+        if write:   # mode Texte : la zone affiche le texte lu, donc on y écrit le prompt reçu (pas les cases)
+            self._write(parts if self.text_mode else None)
 
     def labeled(self) -> str:
         return self.get_parts().labeled()
@@ -1484,20 +1484,28 @@ class PromptPartsEditor(ttk.Frame):
         for btn in (self.add_person_btn, self.split_btn, self.clear_btn):
             btn.configure(state=state)
 
-    def _write(self):
-        """Aperçu = les cases mises bout à bout (texte envoyé au modèle)."""
+    def _write(self, parts=None):
+        """Aperçu = les cases mises bout à bout (texte envoyé au modèle). parts : prompt reçu en mode Texte (écrit
+        dans la zone, un seul pas d'annulation)."""
         self._job = None
-        text = self.get_parts().join()
+        text = (parts if parts is not None else self.get_parts()).join()
         if text == self.text.get("1.0", "end-1c"):
             self._last = text
             return
         self.writing = True
         state = tk.Text.cget(self.text, "state")
+        undoable = self.text_mode and parts is not None
         try:
             tk.Text.configure(self.text, state="normal")
+            if undoable:   # Ctrl+Z dans la zone : l'ancien texte revient en une fois
+                tk.Text.edit_separator(self.text)
+                tk.Text.configure(self.text, autoseparators=False)
             self.text.delete("1.0", "end")
             self.text.insert("1.0", text)
         finally:
+            if undoable:
+                tk.Text.edit_separator(self.text)
+                tk.Text.configure(self.text, autoseparators=True)
             tk.Text.configure(self.text, state=state)
             self.writing = False
         self._last = text
