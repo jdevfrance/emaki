@@ -64,6 +64,7 @@ class Cancelled(Exception):
 @dataclass
 class Shot:
     title: str = ""
+    intent: str = ""           # ce que l'auteur veut voir dans ce plan (une phrase) : Ollama s'y tient
     panel: str = ""            # image de la case (cases/case_NN.png), carrée
     caption: str = ""          # légende de la case sur la planche (cases/legende_NN.png), lue par Ollama
     photo: str = ""            # photo qui remplace la case (photos/…) : départ tel quel, sans redessin
@@ -269,6 +270,10 @@ def redo_all(sb: Storyboard) -> list[int]:
     return done
 
 
+_MEDIUM_WORDS = re.compile(r"black\s*(and|&)\s*white|monochrome|\b\d+\s?mm\b|\bfilm\b|grain|contrast|vignette|"
+                           r"\bcolou?rs?\b|sepia", re.IGNORECASE)
+
+
 def with_style(prompt: str, style: str, scheme: str) -> str:
     """Ajoute le style commun à la case d'ambiance (Wan) ou de rendu (Chroma), sauf s'il y est déjà : sans lui, Wan
     revient vite à la couleur et à son propre style (le modèle d'analyse remplit toujours l'ambiance)."""
@@ -278,6 +283,10 @@ def with_style(prompt: str, style: str, scheme: str) -> str:
     parts = prompt_parts.parse(prompt or "", scheme)
     tag = "MOOD" if scheme == "wan" else "RENDERING"
     current = parts.values.get(tag, "").strip()
+    if scheme == "wan" and current:   # le style dit déjà le support : l'ambiance garde seulement le ton
+        clauses = [c.strip() for c in re.split(r"[.;]|,\s(?=black|monochrome|\d+\s?mm|film|heavy|high|deep|soft)",
+                                               current) if c.strip()]
+        current = ", ".join(c for c in clauses if not _MEDIUM_WORDS.search(c)).strip(" ,")
     if style.lower() not in current.lower():
         parts.values[tag] = (current.rstrip(". ") + ". " if current else "") + style[:1].upper() + style[1:] + "."
     return parts.labeled()
@@ -448,6 +457,39 @@ def clear_photo(sb: Storyboard, index: int):
         sb.save()
 
 
+_INTENT_LINE = re.compile(r"^\s*(?:plan\s*)?(\d{1,3})\s*[:.)\-–]\s*(.*)$", re.IGNORECASE)
+
+
+def read_intents(text: str) -> dict:
+    """Texte « 1 : … », « 2 : … » (une ligne sans numéro continue la précédente ; # : commentaire) →
+    {numéro de plan (1…): intention}."""
+    out, current = {}, None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            current = None if not line else current
+            continue
+        m = _INTENT_LINE.match(line)
+        if m:
+            current = int(m.group(1))
+            out[current] = m.group(2).strip()
+        elif current is not None:
+            out[current] = (out[current] + " " + line).strip()
+    return out
+
+
+def apply_intents(sb: Storyboard, intents: dict) -> list[int]:
+    """Range les intentions dans les plans (numéros 1…) ; renvoie les plans changés (index)."""
+    changed = []
+    for number, text in intents.items():
+        i = number - 1
+        if 0 <= i < len(sb.shots) and sb.shots[i].intent != text:
+            sb.shots[i].intent = text
+            changed.append(i)
+    sb.save()
+    return changed
+
+
 def move_shot(sb: Storyboard, index: int, step: int) -> int:
     target = index + step
     if not (0 <= index < len(sb.shots) and 0 <= target < len(sb.shots)):
@@ -486,24 +528,26 @@ much more detail while keeping exactly its composition: what is where in the fra
 medium and rendering (keep black and white if the panel is black and white).
 - PROMPT: the motion of the shot for Wan 2.2, in English, present tense, simple concrete sentences.
 
-Rules for PROMPT:
-1. [ACTION] first: what moves and how (direction relative to the frame: toward the camera, away from the camera, \
-to the left, upward…), at what speed. Describe only movements that can be seen in this panel.
-2. Name every person or thing exactly: never "figures", "people", "silhouettes" or "they" alone. Always say what \
-they are and what they wear; when RECURRING CHARACTERS are given, copy their description word for word each time \
-they appear, even as distant silhouettes.
-3. Nothing new appears in the shot, and nothing changes nature: no new people, no door opening, no room revealed, \
-unless the panel itself shows it. When the NEXT shot is a cut, this shot must NOT lead to what the next panel shows: \
-it stays in its own picture. Only when the next shot continues this one may the movement lead toward the next panel.
-4. [CAMERA]: exactly one explicit sentence, with these words: "The camera stays completely still (locked-off shot)", \
-"The camera slowly pushes in toward …", "The camera slowly pulls back", "The camera tracks backward in front of …", \
-"The camera pans slowly to the left/right", "The camera tilts up/down". A title such as "Zoom avant" means a slow \
-push in. Never move the camera into a face or a helmet; keep the subject at about the same size unless the panel \
-title asks for a zoom.
-5. [ENDING]: the last image, framed almost like the first (same subjects, same place, same size), never "becomes the \
-focus", "fills the frame", "close-up" or "approaches the viewer" unless the panel asks for it.
-6. [MOOD]: one short phrase; keep the medium (black and white, film grain…) if the panel has it; no colours if the \
-panel is black and white.
+Rules for PROMPT (Wan follows short, literal prompts best: 40 to 70 words in all):
+0. When a DIRECTOR'S INTENTION is given, it decides what happens in the shot: follow it exactly, never add, \
+remove or reverse anything from it; the panels only tell you what things look like and where they are.
+1. [ACTION] first: what moves and how, in the direction the panel shows (people seen from behind walk AWAY from the \
+camera; small distant lights move away and get smaller…), at what speed. Only movements that can be seen.
+2. Name every person or thing exactly: never "figures", "people", "silhouettes", "clusters" or "they" alone. Say \
+what they are and what they wear, as the panel shows it (dark suits stay dark); when RECURRING CHARACTERS are \
+given, copy their description word for word each time they appear, even as distant silhouettes.
+3. Nothing new appears, nothing changes nature, nothing comes close to the camera unless the intention says so: no \
+new people, no door opening, no room revealed, no explosion, no ship flying at the camera. When the NEXT shot is a \
+cut, this shot stays in its own picture and does not lead to the next panel.
+4. [CAMERA]: the camera stays completely still by DEFAULT: write "The camera stays completely still (locked-off \
+shot)." Move it ONLY if the intention or the title asks for it, with one of these sentences: "The camera slowly \
+pushes in toward …" (a title "Zoom avant" means this), "The camera slowly pulls back.", "The camera tracks backward \
+in front of …, keeping them the same size.", "The camera pans slowly to the left/right.", "The camera tilts up/down." \
+The camera is mentioned ONLY in [CAMERA], once.
+5. [ENDING]: one short sentence on the last image, framed like the first (same subjects, same size, same place) \
+unless the intention says otherwise; never "close-up", "fills the frame", "becomes the focus", "approaches".
+6. [MOOD]: only the emotional tone, 2 to 4 words (e.g. "Silent and solemn."); the medium, colours and grain are \
+added by the program, do not write them.
 
 Answer EXACTLY in this form, nothing else:
 TITLE: ...
@@ -554,6 +598,12 @@ def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
         lines.append(f"Image {len(images)}: the caption written under this panel (read the title on it).")
     elif shot.title.strip():
         lines.append(f"Title of this shot: {shot.title.strip()} (keep it as TITLE).")
+    if shot.intent.strip():
+        lines.append("DIRECTOR'S INTENTION for this shot (it may be in French; follow it exactly, it overrides your own "
+                     "reading of the panel): " + " ".join(shot.intent.split()))
+    else:
+        lines.append("No intention given: keep the shot simple; the camera stays still unless the title asks for a "
+                     "movement.")
     if index > 0 and sb.image_of(index - 1) is not None:
         images.append(image_b64(sb.image_of(index - 1)))
         lines.append(f"Image {len(images)}: the PREVIOUS panel (shot {index}).")
@@ -610,6 +660,12 @@ def parse_analysis(text: str) -> dict:
             main = "ACTION" if scheme == "wan" else "SETTING"
             if free and not parts.values.get(main, "").strip():
                 parts.values[main], parts.values[prompt_parts.FREE] = free, ""
+            if scheme == "wan" and parts.values.get("CAMERA", "").strip():   # la caméra : une fois, dans sa case
+                for tag in parts.values:
+                    if tag != "CAMERA" and parts.values[tag]:
+                        kept = [x for x in re.split(r"(?<=[.!?])\s+", parts.values[tag].strip())
+                                if x and not re.match(r"(the\s+)?camera\b", x.strip(), re.IGNORECASE)]
+                        parts.values[tag] = " ".join(kept)
             out[key.lower()] = parts.labeled()
     note = get.get("NOTE", "")
     if note and note.lower() not in ("nothing", "none", "rien", "-"):

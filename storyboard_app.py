@@ -102,6 +102,8 @@ class StoryboardWindow(tk.Toplevel):
                                                               "case, dans l'ordre de lecture."),
                 ("＋  Images…", self.add_images, "Une image par plan (dans l'ordre des noms de fichiers) ; le titre "
                                                 "vient du nom (« 05_contrechamp.png » → Contrechamp)."),
+                ("📄  Intentions…", self.load_intents, "Charger l'intention de chaque plan depuis un texte « 1 : … », "
+                                                      "« 2 : … » (une ligne par plan) : Ollama s'y tient à l'analyse."),
                 ("⚙  Réglages…", self.open_settings, "Réglages de Wan (steps, CFG, shift, sampler, scheduler, qualité, "
                                                     "seed) et de Chroma pour ce storyboard. Au départ ceux de ⑤ et ②."),
                 ("📁  Dossier", self.open_folder, "Ouvrir le dossier du storyboard (cases, départs, clips, film).")):
@@ -291,6 +293,19 @@ class StoryboardWindow(tk.Toplevel):
         duration.pack(side="left")
         duration.bind("<<ComboboxSelected>>", lambda e: self._on_field())
         self.lockable += [title, duration] + self.cut_btns
+        head = ttk.Frame(form, style="Inner.TFrame")
+        head.pack(fill="x", pady=(10, 0))
+        ttk.Label(head, text="Intention", style="CardTitle.TLabel").pack(side="left")
+        ttk.Label(head, text="ce que tu veux voir dans ce plan, en une ou deux phrases (français possible) : "
+                             "Ollama s'y tient", style="Muted.TLabel").pack(side="left", padx=(8, 0))
+        self.intent_text = g.text_area(form, 2)
+        self.intent_text.pack(fill="x", pady=(4, 0))
+        self.intent_text.bind("<<Modified>>", self._intent_modified)
+        g.Tooltip(self.intent_text, lambda: "Ex. : « Vus de dos, les astronautes montent chacun la rampe de leur "
+                                            "vaisseau et entrent dedans. Caméra fixe. » Sans intention, Ollama devine "
+                                            "à partir de la case et du titre (caméra fixe par défaut). Relancer "
+                                            "« ✨ Analyser ce plan » après l'avoir changée.")
+        self.lockable.append(self.intent_text)
 
         self.prompt_tabs = ttk.Notebook(form, style="Sub.TNotebook")
         self.prompt_tabs.pack(fill="both", expand=True, pady=(10, 0))
@@ -647,6 +662,7 @@ class StoryboardWindow(tk.Toplevel):
                 self.shot_label.configure(text="Aucun plan")
                 self.note_label.configure(text="")
                 self.title_var.set("")
+                self.intent_text.delete("1.0", "end")
                 self.prompt_editor.set_text("")
                 self.redraw_editor.set_text("")
                 self._image_label(self.panel_img, None, "Case")
@@ -658,6 +674,9 @@ class StoryboardWindow(tk.Toplevel):
             self.note_label.configure(text=("Ollama : " + shot.note) if shot.note else
                                       ("Proposé par Ollama : à vérifier" if shot.analyzed else ""))
             self.title_var.set(shot.title)
+            self.intent_text.delete("1.0", "end")
+            self.intent_text.insert("1.0", shot.intent)
+            self.intent_text.edit_modified(False)
             self.cut_var.set("cut" if sb.is_cut(index) else "follow")
             self.duration_var.set(_seconds(shot.frames, sb.fps))
             self.prompt_editor.set_text(shot.prompt)
@@ -749,6 +768,41 @@ class StoryboardWindow(tk.Toplevel):
         if not self._loading and self.sb is not None:
             self.sb.style = " ".join(self.style_text.get("1.0", "end").split())
             self._schedule_save()
+
+    def _intent_modified(self, _event=None):
+        self.intent_text.edit_modified(False)
+        if not self._loading and self.current is not None and self.sb is not None:
+            self.sb.shots[self.current].intent = " ".join(self.intent_text.get("1.0", "end").split())
+            self._schedule_save()
+
+    def load_intents(self, path=None):
+        """« 📄 Intentions… » : un texte « 1 : … », « 2 : … » → l'intention de chaque plan."""
+        if not self.sb or not self.sb.shots or self.busy():
+            return None
+        path = path or filedialog.askopenfilename(parent=self, title="Intentions des plans (texte « 1 : … »)",
+                                                  filetypes=[("Texte", "*.txt"), ("Tous", "*.*")])
+        if not path:
+            return None
+        try:
+            data = Path(path).read_bytes()
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError:   # Bloc-notes en ANSI
+                text = data.decode("cp1252", errors="replace")
+        except OSError as e:
+            messagebox.showerror("Intentions", f"Lecture impossible :\n{e}", parent=self)
+            return None
+        intents = sbm.read_intents(text)
+        if not intents:
+            messagebox.showinfo("Intentions", "Aucune ligne « 1 : … » dans ce fichier.", parent=self)
+            return None
+        changed = sbm.apply_intents(self.sb, intents)
+        ignored = sorted(n for n in intents if not 1 <= n <= len(self.sb.shots))
+        self.log(f"Intentions chargées : {len(changed)} plan(s)" + (f" ; numéros ignorés : {ignored}" if ignored else "")
+                 + ". Relance « ✨ Analyser tous les plans ».")
+        if self.current is not None:
+            self._show_shot(self.current)
+        return changed
 
     def _cast_modified(self, _event=None):
         self.cast_text.edit_modified(False)

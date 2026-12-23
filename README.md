@@ -304,11 +304,15 @@ modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrit
    l'ordre de lecture, cases carrées 512×512) ou « ＋ Images… » (une image par plan, dans l'ordre des noms ; le titre
    vient du nom : `05_contrechamp.png` → Contrechamp). « 📷 Photo à la place… » remplace une case par une vraie
    photo (ex. le plan 1 : la photo de la porte), qui sert de départ telle quelle.
-2. **Analyser** : « ✨ Analyser tous les plans » (ou un seul) : Ollama (modèle avec vision de ✍) regarde chaque case
+2. **Intention** (facultatif, conseillé) : pour chaque plan, en une ou deux phrases (en français), ce que tu veux
+   voir — « Vus de dos, ils montent les rampes. Caméra fixe. » Ollama s'y tient et ne fait plus que la traduire en
+   prompt Wan d'après la case ; sans intention, il devine (caméra fixe par défaut). « 📄 Intentions… » les charge
+   toutes depuis un texte « 1 : … », « 2 : … ».
+3. **Analyser** : « ✨ Analyser tous les plans » (ou un seul) : Ollama (modèle avec vision de ✍) regarde chaque case
    avec la précédente et la suivante, lit la légende, et propose le titre, **coupe** ou **suite**, la durée, le
    prompt Chroma qui redessine la case et le prompt Wan du mouvement (par catégories). Tout reste modifiable ; la
    remarque d'Ollama s'affiche en haut du plan.
-3. **Générer le film** : les cases de coupe sont redessinées par Chroma (image → image, réglages de ②, « Force du
+4. **Générer le film** : les cases de coupe sont redessinées par Chroma (image → image, réglages de ②, « Force du
    redessin » : faible = case nettoyée, fort = plus de détails), puis chaque plan est animé par Wan (réglages de ⑤,
    taille du film au choix, 512×512 par défaut), puis tout est assemblé dans `<nom>.mp4`.
    - **Coupe** : le plan repart de sa propre image (case redessinée ou photo). **Suite** : il repart de la fin du
@@ -322,7 +326,7 @@ modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrit
    - « Personnages et objets récurrents » : description fixe (en anglais) qu'Ollama recopie mot pour mot dans chaque
      plan où ils apparaissent, même en silhouette ; sans elle, Wan invente (des « figures » deviennent n'importe qui,
      dans n'importe quelle tenue).
-4. **⚙ Réglages** (en haut) : steps, CFG, shift, sampler, scheduler et qualité vidéo de Wan, seed (plan 1, puis +1
+5. **⚙ Réglages** (en haut) : steps, CFG, shift, sampler, scheduler et qualité vidéo de Wan, seed (plan 1, puis +1
    par plan, ou aléatoire), Wan gardé en RAM entre les plans ; steps, CFG, shift, sampler et scheduler de Chroma
    pour le redessin. Au départ ceux de ⑤ et ② ; seuls les réglages changés sont gardés avec le storyboard (les
    autres suivent Emaki), « ↺ Reprendre ceux d'Emaki » les efface. Wan changé alors que des plans sont faits :
