@@ -103,6 +103,11 @@ Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la mê
   sa version sans son. Les fichiers vont dans la Corbeille de Windows (récupérables). La confirmation prévient si
   le fichier n'est pas dans un dossier de sortie d'Emaki (une image à soi, ouverte dans l'onglet) ou s'il sert
   d'image de départ dans un autre onglet.
+- **←** et **→** sous le 🗑 (② à ⑥) : parcourent les essais du dossier de sortie de l'onglet. ← affiche le plus
+  récent (si rien n'est affiché), puis remonte vers les plus anciens ; → revient vers les plus récents. Chaque
+  onglet ne montre que ses propres essais (② sans les images de ④, ⑤ sans les vidéos de ⑥), une retouche ou une
+  version sans son ne compte pas à part. Le fichier chargé devient celui de l'aperçu : ✕ et 🗑 agissent sur lui.
+  L'infobulle donne le nom et la position (ex. 12 / 40) ; une flèche est grisée au bout de la liste.
 
 Sauf avec 🗑, aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
 et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.

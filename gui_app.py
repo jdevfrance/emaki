@@ -348,6 +348,127 @@ def preview_trash_button(area, command, what="l'image"):
     return button
 
 
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _file_key(path) -> str:
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except (OSError, ValueError):
+        return os.path.normcase(str(path))
+
+
+def list_outputs(folder, exts, keep=None, skip_variant=None):
+    """Fichiers générés d'un dossier (sans les sous-dossiers), du plus ancien au plus récent (date de modification,
+    puis nom). keep(nom) : garde le fichier ; skip_variant(chemin) : chemin de l'original si c'est une variante
+    (« _retouche », « _sans_son ») à cacher quand l'original existe."""
+    try:
+        entries = [e for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(exts)]
+    except OSError:
+        return []
+    files = []
+    names = {e.name for e in entries}
+    for e in entries:
+        if keep and not keep(e.name):
+            continue
+        original = skip_variant(Path(e.path)) if skip_variant else None
+        if original is not None and original.name in names:
+            continue
+        try:
+            files.append((e.stat().st_mtime, e.name, Path(e.path)))
+        except OSError:
+            continue
+    return [p for _, _, p in sorted(files)]
+
+
+def without_retouche(path):
+    """« x_retouche.png » → « x.png » (l'original), sinon None."""
+    path = Path(path)
+    return path.with_name(path.stem[:-len("_retouche")] + ".png") if path.stem.endswith("_retouche") else None
+
+
+def without_silent(path):
+    """« x_sans_son.mp4 » → « x.mp4 » (la vidéo avec le son), sinon None."""
+    path = Path(path)
+    return path.with_name(path.stem[:-len("_sans_son")] + path.suffix) if path.stem.endswith("_sans_son") else None
+
+
+class PreviewHistory:
+    """« ← » et « → » sous le « 🗑 » de l'aperçu : parcourir les essais du dossier de sortie de l'onglet.
+    ← : l'essai précédent (le plus récent si rien n'est affiché, puis de plus en plus ancien) ; → : l'inverse.
+    Le fichier chargé devient celui de l'aperçu : ✕ et 🗑 agissent sur lui.
+    files() : chemins du plus ancien au plus récent ; current() : chemin affiché ou None ; show(chemin) : l'affiche
+    (renvoie False en cas d'échec) ; canon(chemin) : entrée de la liste qui correspond (ex. original d'une retouche)."""
+
+    def __init__(self, area, tab, files, current, show, what="l'image", canon=None):
+        self.tab, self._files, self._current, self._show, self.what = tab, files, current, show, what
+        self._canon = canon or (lambda p: None)
+        self.noun = noun = what.split("'")[-1].split()[-1]   # « image » / « vidéo »
+        self.prev_btn = ttk.Button(area, text="←", width=2, style="Icon.TButton", command=lambda: self.go(-1))
+        self.prev_btn.place(relx=1.0, x=-6, y=82, anchor="ne")
+        self.next_btn = ttk.Button(area, text="→", width=2, style="Icon.TButton", command=lambda: self.go(1))
+        self.next_btn.place(relx=1.0, x=-6, y=120, anchor="ne")
+        Tooltip(self.prev_btn, lambda: self._tip(-1, f"{noun.capitalize()} précédente (plus ancienne)"))
+        Tooltip(self.next_btn, lambda: self._tip(1, f"{noun.capitalize()} suivante (plus récente)"))
+        for widget in (area, self.prev_btn, self.next_btn):
+            widget.bind("<Enter>", lambda e: self.refresh(), add="+")
+        area.after(1500, self.refresh)   # états de départ (l'aperçu rouvert au lancement est alors en place)
+
+    def files(self):
+        try:
+            return list(self._files())
+        except Exception:
+            return []
+
+    def index(self, files):
+        """Position de l'essai affiché dans la liste ; len(files) s'il n'y est pas (rien d'affiché, fichier d'ailleurs
+        ou supprimé) : ← donne alors le plus récent."""
+        current = self._current()
+        if current:
+            keys = [_file_key(f) for f in files]
+            for candidate in (current, self._canon(current)):
+                if candidate and _file_key(candidate) in keys:
+                    return keys.index(_file_key(candidate))
+        return len(files)
+
+    def target(self, step):
+        files = self.files()
+        i = self.index(files) + step
+        return (files[i], i, len(files)) if 0 <= i < len(files) else (None, i, len(files))
+
+    def _tip(self, step, label):
+        path, i, total = self.target(step)
+        noun = self.noun
+        if not total:
+            return f"{label}\n\nAucune {noun} générée dans le dossier de sortie pour l'instant."
+        if path is None:
+            return f"{label}\n\n" + (f"C'est déjà la plus ancienne ({total} au total)." if step < 0 else
+                                     f"C'est déjà la plus récente ({total} au total)." if self._current() else
+                                     f"Rien d'affiché : « ← » montre la plus récente ({total} au total).")
+        return f"{label} :\n{path.name}  ·  {i + 1} / {total}\n\n✕ et 🗑 agissent ensuite sur {self.what} chargée."
+
+    def refresh(self):
+        busy = tab_busy(self.tab, quiet=True)
+        for step, button in ((-1, self.prev_btn), (1, self.next_btn)):
+            try:
+                button.configure(state="disabled" if busy or self.target(step)[0] is None else "normal")
+            except tk.TclError:
+                pass
+
+    def go(self, step):
+        if tab_busy(self.tab, quiet=True):
+            messagebox.showinfo("Génération en cours", "Cet onglet génère : attendez la fin (ou arrêtez) pour "
+                                                       "parcourir les essais.", parent=self.tab.winfo_toplevel())
+            return False
+        path = self.target(step)[0]
+        if path is None:
+            self.refresh()
+            return False
+        shown = self._show(str(path)) is not False
+        self.refresh()
+        return shown
+
+
 def trash_available() -> bool:
     """Corbeille utilisable : Windows (Shell), ou le module send2trash ailleurs."""
     if os.name == "nt":
@@ -2215,6 +2336,8 @@ class ImageViewer(ttk.Frame):
 
     def show(self, image):
         self.image = image
+        if self._job:   # rendu en attente (redimensionnement) : remplacé par celui-ci
+            self.after_cancel(self._job)
         self._render()
 
     def image_xy(self, x, y):
@@ -2248,6 +2371,8 @@ class ImageViewer(ttk.Frame):
         self._job = None
         w, h = max(self.screen.winfo_width(), 64), max(self.screen.winfo_height(), 64)
         img = self.image
+        if img is None:   # aperçu vidé entre-temps
+            return
         scale = min(w / img.width, h / img.height)
         img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), Image.Resampling.LANCZOS)
         self._photo = ImageTk.PhotoImage(img)
@@ -3870,6 +3995,8 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         self.viewer.pack(fill="both", expand=True)
         preview_clear_button(self.viewer, self.clear_output)
         preview_trash_button(self.viewer, self.delete_output)
+        self.history = PreviewHistory(self.viewer, self, self._history_files, lambda: self.last_image,
+                                      self._history_show, canon=without_retouche)
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -4023,6 +4150,21 @@ class T2ITab(CorrectionMixin, ttk.Frame):
             self.step_images = []  # les steps revus étaient ceux de la génération précédente
             self.steps_box.pack_forget()
             self._show_image(path)
+
+    I2I_PREFIXES = ("chroma_i2i_", "sdxl_i2i_")
+
+    def _history_files(self):
+        """« ← → » : images générées par ② dans son dossier de sortie (sans celles de ④, ni les retouches dont
+        l'original existe)."""
+        return list_outputs(Path(self.output_dir.get().strip() or IMAGES_DIR), IMAGE_EXTS,
+                            keep=lambda name: not name.startswith(self.I2I_PREFIXES), skip_variant=without_retouche)
+
+    def _history_show(self, path):
+        """« ← → » : affiche l'essai comme « Ouvrir une image » ; False si l'image n'a pas pu être lue."""
+        self.step_images = []  # les steps revus étaient ceux de la génération précédente
+        self.steps_box.pack_forget()
+        self._show_image(path)
+        return self.last_image == str(path)
 
     def delete_output(self):
         """« 🗑 » : supprime du disque l'image affichée (et sa version retouchée), après confirmation."""
@@ -4552,6 +4694,11 @@ class I2ITab(T2ITab):
         self._view_before = None           # ce qui était affiché avant la génération (rétabli si annulée)
         self._tool_busy = False
         super().__init__(master, app)
+
+    def _history_files(self):
+        """« ← → » : images transformées par ④ (Chroma ou SDXL) dans son dossier de sortie."""
+        return list_outputs(Path(self.output_dir.get().strip() or IMAGES_DIR), IMAGE_EXTS,
+                            keep=lambda name: name.startswith(self.I2I_PREFIXES), skip_variant=without_retouche)
 
     # ------------------------------------------------------------------ UI
     def _build_sidebar(self, left):
@@ -5996,6 +6143,8 @@ class FaceSwapTab(ttk.Frame):
         self.viewer.pack(fill="both", expand=True)
         preview_clear_button(self.viewer, self.clear_output)
         preview_trash_button(self.viewer, self.delete_output)
+        self.history = PreviewHistory(self.viewer, self, self._history_files, lambda: self.last_image,
+                                      self._history_show)
         self.viewer.screen.bind("<Button-1>", self._click_face)
         self.viewer.screen.bind("<Motion>", self._hover_face)
         self.status = ttk.Label(body, text="", style="Muted.TLabel")
@@ -6449,6 +6598,20 @@ class FaceSwapTab(ttk.Frame):
         self.viewer.show(self.result_image)
         for button in (self.send_btn, self.to_i2i_btn):
             button.configure(state="normal")
+
+    def _history_files(self):
+        """« ← → » : résultats du face swap (dossier outputs/faceswap)."""
+        return list_outputs(face_swap_engine.OUTPUT_DIR, IMAGE_EXTS)
+
+    def _history_show(self, path):
+        """« ← → » : affiche le résultat chargé (la cible reste celle choisie) ; False si illisible."""
+        self._show_result(path)
+        if self.last_image != str(path):
+            messagebox.showerror("Image", f"Impossible d'ouvrir l'image :\n{Path(path).name}",
+                                 parent=self.winfo_toplevel())
+            return False
+        self.status.configure(text=Path(path).name, foreground=MUTED)
+        return True
 
     def _send_to_i2v(self):
         if self.last_image and Path(self.last_image).is_file():
@@ -7043,6 +7206,8 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         self.player.pack(fill="both", expand=True)
         preview_clear_button(self.player.screen.master, self.clear_output, "la vidéo")
         preview_trash_button(self.player.screen.master, self.delete_output, "la vidéo")
+        self.history = PreviewHistory(self.player.screen.master, self, self._history_files,
+                                      lambda: self.last_video, self._history_show, "la vidéo", canon=without_silent)
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -7300,6 +7465,15 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         self.video_name.configure(text=Path(path).name + ("  ·  aperçu : 10 premières secondes" if cut else ""))
         self.player.load(frames[:S2V_PREVIEW_FRAMES], fps)
         self.listen_btn.configure(state="normal")
+
+    def _history_files(self):
+        """« ← → » : vidéos générées par ⑥ (« _s2v_ » dans le nom) ; la version sans son est cachée si la vidéo
+        avec le son existe."""
+        return list_outputs(self._outputs(), (".mp4",), keep=lambda name: "_s2v_" in name, skip_variant=without_silent)
+
+    def _history_show(self, path):
+        self._load_video(path)
+        return self.last_video == str(path)
 
     def _play_with_sound(self):
         if self.last_video and Path(self.last_video).is_file():
@@ -8417,7 +8591,7 @@ class SequenceTab(ttk.Frame):
 
     # ------------------------------------------------------------------ barre d'étapes
     def _build_steps(self):
-        """« 1 Décrire › 2 Image de départ › 3 Adapter › 4 Générer › 5 Vérifier » + « Étape suivante » : guide
+        """« 1 Décrire → 2 Image de départ → 3 Adapter → 4 Générer → 5 Vérifier » + « Étape suivante » : guide
         sans rien imposer (un clic sur une étape montre son bouton ; tout reste faisable à la main)."""
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 14))
@@ -10649,7 +10823,7 @@ class PromptIATab(ttk.Frame):
         refresh.pack(side="left", padx=(6, 0))
         model_btn = ttk.Button(line, text="⚙", width=3, command=lambda: self.app.open_preferences("general"))
         model_btn.pack(side="left", padx=(6, 0))
-        Tooltip(model_btn, lambda: "Changer de modèle Ollama : Préférences › Général (commun à Prompt IA, "
+        Tooltip(model_btn, lambda: "Changer de modèle Ollama : Préférences → Général (commun à Prompt IA, "
                                    "✨ Corriger et 🔁 Améliorer).")
         Tooltip(refresh, lambda: "Vérifier qu'Ollama répond et que le modèle est installé.")
         self.ollama_status = ttk.Label(body, text="Vérification d'Ollama…", style="Muted.TLabel",
@@ -12326,6 +12500,8 @@ class App(CorrectionMixin, tk.Tk):
         self.player.pack(fill="both", expand=True)
         preview_clear_button(self.player.screen.master, self.clear_i2v_output, "la vidéo")
         preview_trash_button(self.player.screen.master, self.delete_i2v_output, "la vidéo")
+        self.history = PreviewHistory(self.player.screen.master, self, self._history_files,
+                                      lambda: self.last_video, self._history_show, "la vidéo")
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -13016,6 +13192,14 @@ class App(CorrectionMixin, tk.Tk):
         path = filedialog.askopenfilename(title="Ouvrir une vidéo", filetypes=VIDEO_TYPES, initialdir=self._outputs())
         if path:
             self._load_video(path)
+
+    def _history_files(self):
+        """« ← → » de ⑤ : vidéos du dossier de sortie, sans celles de ⑥ (« _s2v_ » dans le nom)."""
+        return list_outputs(self._outputs(), (".mp4",), keep=lambda name: "_s2v_" not in name)
+
+    def _history_show(self, path):
+        self._load_video(path)
+        return self.last_video == str(path)
 
     def _load_video(self, path, quiet=False):
         try:
