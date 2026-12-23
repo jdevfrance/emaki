@@ -81,7 +81,8 @@ class Shot:
 class Storyboard:
     name: str = "storyboard"
     folder: str = ""
-    style: str = ""            # style commun (ajouté aux prompts qui n'en parlent pas)
+    style: str = ""            # style commun (ajouté à l'ambiance de Wan et au rendu de Chroma de chaque plan)
+    cast: str = ""             # personnages et objets récurrents : description fixe donnée à Ollama pour chaque plan
     fps: int = 16
     strength: float = DEFAULT_STRENGTH
     color_fix: float = 1.0     # recalage des couleurs aux raccords (dans chaque bloc, sur l'image de sa coupe)
@@ -167,11 +168,11 @@ class Storyboard:
         return self.is_cut(index) and not self.shots[index].photo and self.start_for(index) is None
 
     def redraw_prompt(self, index: int) -> str:
-        """Prompt Chroma du redessin, avec le style commun s'il ne dit rien du rendu."""
+        """Prompt Chroma du redessin, avec le style commun (rendu)."""
         return with_style(self.shots[index].redraw, self.style, "chroma")
 
     def wan_prompt(self, index: int) -> str:
-        """Prompt Wan du plan (étiqueté), avec le style commun s'il ne dit rien de l'ambiance."""
+        """Prompt Wan du plan (étiqueté), avec le style commun (ambiance)."""
         return with_style(self.shots[index].prompt, self.style, "wan")
 
     def total_seconds(self) -> float:
@@ -269,14 +270,16 @@ def redo_all(sb: Storyboard) -> list[int]:
 
 
 def with_style(prompt: str, style: str, scheme: str) -> str:
-    """Ajoute le style commun dans la case d'ambiance (Wan) ou de rendu (Chroma) si elle est vide."""
-    style = " ".join((style or "").split())
+    """Ajoute le style commun à la case d'ambiance (Wan) ou de rendu (Chroma), sauf s'il y est déjà : sans lui, Wan
+    revient vite à la couleur et à son propre style (le modèle d'analyse remplit toujours l'ambiance)."""
+    style = " ".join((style or "").split()).rstrip(".")
     if not style:
         return prompt or ""
     parts = prompt_parts.parse(prompt or "", scheme)
     tag = "MOOD" if scheme == "wan" else "RENDERING"
-    if not parts.values.get(tag, "").strip():
-        parts.values[tag] = style
+    current = parts.values.get(tag, "").strip()
+    if style.lower() not in current.lower():
+        parts.values[tag] = (current.rstrip(". ") + ". " if current else "") + style[:1].upper() + style[1:] + "."
     return parts.labeled()
 
 
@@ -465,7 +468,9 @@ def remove_shot(sb: Storyboard, index: int):
 
 # ---------------------------------------------------------------------- Ollama : analyse des cases
 ANALYSIS_SYSTEM = """You turn the panels of a film storyboard into instructions for two local models: Chroma (text to \
-image, redraws a panel as a detailed still) and Wan 2.2 (image to video, animates a shot from its first image).
+image, redraws a panel as a detailed still) and Wan 2.2 (image to video, animates ONE shot from its first image). \
+Wan only knows the first image and your PROMPT: every word you write may appear on screen, and anything vague is \
+invented by Wan (unnamed "figures" become random people in random clothes, "the depth of the doorway" opens the door).
 
 For ONE shot you receive its panel and, when they exist, the previous and the next panels. Look at them carefully.
 
@@ -479,19 +484,37 @@ axis, the previous movement simply goes on). The first shot is always "yes".
 - REDRAW: a precise description of the panel as a still image, for Chroma, so that the panel can be redrawn with \
 much more detail while keeping exactly its composition: what is where in the frame, sizes, light, camera angle, \
 medium and rendering (keep black and white if the panel is black and white).
-- PROMPT: the motion of the shot for Wan 2.2, in English, in present tense: who or what moves, how, at what speed, \
-what the camera does. The shot starts on this panel; when the next shot is NOT a cut, this shot must end on what \
-the next panel shows (the movement leads there). Concrete visible motion only, no sound, no story text, no names.
+- PROMPT: the motion of the shot for Wan 2.2, in English, present tense, simple concrete sentences.
+
+Rules for PROMPT:
+1. [ACTION] first: what moves and how (direction relative to the frame: toward the camera, away from the camera, \
+to the left, upward…), at what speed. Describe only movements that can be seen in this panel.
+2. Name every person or thing exactly: never "figures", "people", "silhouettes" or "they" alone. Always say what \
+they are and what they wear; when RECURRING CHARACTERS are given, copy their description word for word each time \
+they appear, even as distant silhouettes.
+3. Nothing new appears in the shot, and nothing changes nature: no new people, no door opening, no room revealed, \
+unless the panel itself shows it. When the NEXT shot is a cut, this shot must NOT lead to what the next panel shows: \
+it stays in its own picture. Only when the next shot continues this one may the movement lead toward the next panel.
+4. [CAMERA]: exactly one explicit sentence, with these words: "The camera stays completely still (locked-off shot)", \
+"The camera slowly pushes in toward …", "The camera slowly pulls back", "The camera tracks backward in front of …", \
+"The camera pans slowly to the left/right", "The camera tilts up/down". A title such as "Zoom avant" means a slow \
+push in. Never move the camera into a face or a helmet; keep the subject at about the same size unless the panel \
+title asks for a zoom.
+5. [ENDING]: the last image, framed almost like the first (same subjects, same place, same size), never "becomes the \
+focus", "fills the frame", "close-up" or "approaches the viewer" unless the panel asks for it.
+6. [MOOD]: one short phrase; keep the medium (black and white, film grain…) if the panel has it; no colours if the \
+panel is black and white.
 
 Answer EXACTLY in this form, nothing else:
 TITLE: ...
 CUT: yes or no
 SECONDS: ...
 REDRAW: [MEDIUM] ... [ARRANGEMENT] ... [OBJECTS] ... [SETTING] ... [LIGHTING] ... [CAMERA] ... [RENDERING] ...
-PROMPT: [SUBJECT] ... [ACTION] ... [OBJECTS] ... [CAMERA] ... [ENDING] ... [MOOD] ...
+PROMPT: [ACTION] ... [SUBJECT] ... [OBJECTS] ... [CAMERA] ... [ENDING] ... [MOOD] ...
 NOTE: one short remark in French (doubt, continuity), or nothing
 
-Use only the category labels shown, each followed by its text; leave out a label that has nothing to say."""
+Use ONLY these category labels, each followed by its text; never invent other labels in brackets; leave out a \
+label that has nothing to say."""
 
 
 def image_b64(path, side=512) -> str:
@@ -516,6 +539,11 @@ def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
     lines.append("All shots in order: " + " | ".join(titles))
     if sb.style.strip():
         lines.append("Common style of the film (keep it in REDRAW rendering and PROMPT mood): " + sb.style.strip())
+    if sb.cast.strip():
+        lines.append("RECURRING CHARACTERS AND OBJECTS (copy these descriptions word for word whenever they appear): "
+                     + " ".join(sb.cast.split()))
+    if index > 0 and sb.is_cut(index) and (shot.photo or shot.cut):
+        lines.append("This shot is a CUT: it starts from its own picture (the panel).")
     current = sb.image_of(index)
     if current is not None:
         images.append(image_b64(current))
@@ -534,6 +562,10 @@ def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
     if index + 1 < len(sb.shots) and sb.image_of(index + 1) is not None:
         images.append(image_b64(sb.image_of(index + 1)))
         lines.append(f"Image {len(images)}: the NEXT panel (shot {index + 2}).")
+        nxt = sb.shots[index + 1]
+        if nxt.photo or (nxt.analyzed and nxt.cut):
+            lines.append("The NEXT shot is a CUT (it starts from its own picture): this shot must not show or lead "
+                         "to what the next panel shows.")
     else:
         lines.append("This is the last shot.")
     if shot.prompt.strip():
@@ -569,13 +601,35 @@ def parse_analysis(text: str) -> dict:
     for key, scheme in (("REDRAW", "chroma"), ("PROMPT", "wan")):
         value = get.get(key, "")
         if value:
-            value = prompt_parts.normalize_labels(value)
-            out[key.lower()] = prompt_parts.labeled(value, scheme) if prompt_parts.has_labels(value) else \
-                prompt_parts.PromptParts(scheme, {prompt_parts.FREE: value}).labeled()
+            value = _plain_invented_labels(prompt_parts.normalize_labels(value))
+            parts = prompt_parts.parse(value, scheme) if prompt_parts.has_labels(value) else \
+                prompt_parts.PromptParts(scheme, {prompt_parts.FREE: value})
+            free = parts.values.get(prompt_parts.FREE, "").strip()
+            # texte hors catégories : c'est le mouvement (Wan) ou la scène (Chroma), pas une fin de prompt après
+            # l'ambiance — sinon l'ambiance part en premier
+            main = "ACTION" if scheme == "wan" else "SETTING"
+            if free and not parts.values.get(main, "").strip():
+                parts.values[main], parts.values[prompt_parts.FREE] = free, ""
+            out[key.lower()] = parts.labeled()
     note = get.get("NOTE", "")
     if note and note.lower() not in ("nothing", "none", "rien", "-"):
         out["note"] = note
     return out
+
+
+_INVENTED = re.compile(r"\[\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 '’,&/-]{0,48}?)\s*\]\s*:?\s*(\S?)")
+
+
+def _plain_invented_labels(text: str) -> str:
+    """« [THE THREE SPACECRAFT] Hover steadily » (étiquette inventée par le modèle) → « The three spacecraft hover
+    steadily » ; les étiquettes connues ([ACTION]…) restent."""
+    def repl(m):
+        if prompt_parts._known(m.group(1)):
+            return m.group(0)
+        words = m.group(1).strip().lower()
+        nxt = m.group(2)
+        return words[:1].upper() + words[1:] + (" " + nxt.lower() if nxt else " ")
+    return _INVENTED.sub(repl, text or "")
 
 
 def analyze_shot(sb: Storyboard, index: int, model=None, think=False, keep_loaded=True, on_thinking=None,

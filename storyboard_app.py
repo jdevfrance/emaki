@@ -157,12 +157,23 @@ class StoryboardWindow(tk.Toplevel):
             self.lockable.append(b)
 
         ttk.Label(box, text="Style commun", style="CardTitle.TLabel").pack(anchor="w")
-        ttk.Label(box, text="Ajouté aux prompts qui n'en parlent pas (ambiance de Wan, rendu de Chroma).",
+        ttk.Label(box, text="Ajouté à chaque plan (ambiance de Wan, rendu de Chroma) : noir et blanc, grain…",
                   style="Muted.TLabel").pack(anchor="w")
         self.style_text = g.text_area(box, 2)
         self.style_text.pack(fill="x", pady=(4, 0))
         self.style_text.bind("<<Modified>>", self._style_modified)
-        self.lockable.append(self.style_text)
+        ttk.Label(box, text="Personnages et objets récurrents", style="CardTitle.TLabel").pack(anchor="w", pady=(8, 0))
+        ttk.Label(box, text="Description fixe (en anglais) qu'Ollama recopie dans chaque plan où ils apparaissent : "
+                            "sans elle, Wan invente.", style="Muted.TLabel", wraplength=520,
+                  justify="left").pack(anchor="w")
+        self.cast_text = g.text_area(box, 3)
+        self.cast_text.pack(fill="x", pady=(4, 0))
+        self.cast_text.bind("<<Modified>>", self._cast_modified)
+        g.Tooltip(self.cast_text, lambda: "Ex. : three astronauts in bulky dark padded spacesuits with thick trousers, "
+                                          "heavy boots and round helmets with dark visors; three spaceships: a boxy "
+                                          "transport ship, an arrow-shaped fighter, an egg-shaped rocket. Relancer "
+                                          "« ✨ Analyser » après l'avoir changée.")
+        self.lockable += [self.style_text, self.cast_text]
         grid = ttk.Frame(box, style="Inner.TFrame")
         grid.pack(fill="x", pady=(8, 0))
         ttk.Label(grid, text="Taille du film", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
@@ -369,9 +380,9 @@ class StoryboardWindow(tk.Toplevel):
         """Le storyboard a son dossier (créé au premier contenu)."""
         if not self.sb.folder:
             name = self.sb.name
-            fresh = sbm.new_storyboard(name)
-            fresh.style, fresh.strength, fresh.color_fix = self.sb.style, self.sb.strength, self.sb.color_fix
-            self.sb = fresh
+            fresh = sbm.new_storyboard(name)   # réglages déjà choisis (style, personnages, ⚙…) gardés
+            data = {**self.sb.to_dict(), "created": fresh.created, "shots": []}
+            self.sb = sbm.Storyboard.from_dict(data, fresh.folder)
             self.sb.save()
             self._remember()
             self._refresh_header()
@@ -384,6 +395,9 @@ class StoryboardWindow(tk.Toplevel):
             self.style_text.delete("1.0", "end")
             self.style_text.insert("1.0", sb.style)
             self.style_text.edit_modified(False)
+            self.cast_text.delete("1.0", "end")
+            self.cast_text.insert("1.0", sb.cast)
+            self.cast_text.edit_modified(False)
             self.strength.set(sb.strength)
             self.color_fix.set(sb.color_fix > 0)
             self.resolution.set(sb.resolution if sb.resolution in g.RESOLUTIONS else RESOLUTION_DEFAULT)
@@ -734,6 +748,12 @@ class StoryboardWindow(tk.Toplevel):
         self.style_text.edit_modified(False)
         if not self._loading and self.sb is not None:
             self.sb.style = " ".join(self.style_text.get("1.0", "end").split())
+            self._schedule_save()
+
+    def _cast_modified(self, _event=None):
+        self.cast_text.edit_modified(False)
+        if not self._loading and self.sb is not None:
+            self.sb.cast = " ".join(self.cast_text.get("1.0", "end").split())
             self._schedule_save()
 
     def _on_name(self):

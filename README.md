@@ -317,7 +317,11 @@ modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrit
      step de Wan, temps écoulé et temps restant estimé ; détail de Wan à côté, clip de chaque plan dans l'aperçu.
    - **Reprise** : un plan modifié (prompt, durée, coupe, image) n'est refait qu'avec la suite de son bloc ; les
      autres blocs restent faits. « ▶ Générer ce plan » refait un plan seul.
-   - « Style commun » s'ajoute aux prompts qui ne parlent pas d'ambiance (Wan) ou de rendu (Chroma).
+   - « Style commun » s'ajoute à chaque plan (ambiance de Wan, rendu de Chroma), sauf s'il y est déjà : sans lui,
+     Wan revient vite à la couleur.
+   - « Personnages et objets récurrents » : description fixe (en anglais) qu'Ollama recopie mot pour mot dans chaque
+     plan où ils apparaissent, même en silhouette ; sans elle, Wan invente (des « figures » deviennent n'importe qui,
+     dans n'importe quelle tenue).
 4. **⚙ Réglages** (en haut) : steps, CFG, shift, sampler, scheduler et qualité vidéo de Wan, seed (plan 1, puis +1
    par plan, ou aléatoire), Wan gardé en RAM entre les plans ; steps, CFG, shift, sampler et scheduler de Chroma
    pour le redessin. Au départ ceux de ⑤ et ② ; seuls les réglages changés sont gardés avec le storyboard (les
