@@ -548,6 +548,12 @@ The camera is mentioned ONLY in [CAMERA], once.
 unless the intention says otherwise; never "close-up", "fills the frame", "becomes the focus", "approaches".
 6. [MOOD]: only the emotional tone, 2 to 4 words (e.g. "Silent and solemn."); the medium, colours and grain are \
 added by the program, do not write them.
+7. NO NEGATIONS, ever: no "not", "never", "no", "without", "does not", "remains closed and does not open". Wan \
+reads the words, not the negation: "the door does not open" makes the door open. Describe only what is visible and \
+what moves. When the intention says something must NOT happen (a door must stay closed, nobody appears), do not \
+mention that thing or that action at all: describe instead what is there and how it moves ("A thin vertical line \
+of cold light glows in the darkness and flickers faintly"), and give the shot a small harmless motion (light \
+flickering, dust drifting, mist moving) so that Wan does not invent a bigger one.
 
 Answer EXACTLY in this form, nothing else:
 TITLE: ...
@@ -660,6 +666,16 @@ def parse_analysis(text: str) -> dict:
             main = "ACTION" if scheme == "wan" else "SETTING"
             if free and not parts.values.get(main, "").strip():
                 parts.values[main], parts.values[prompt_parts.FREE] = free, ""
+            if scheme == "wan":   # phrases négatives retirées : pour Wan, « does not open » veut dire « open »
+                dropped = 0
+                for tag in parts.values:
+                    if parts.values[tag]:
+                        sentences = re.split(r"(?<=[.!?;])\s+", parts.values[tag].strip())
+                        kept = [x for x in sentences if x and not _NEGATION.search(x)]
+                        dropped += len([x for x in sentences if x]) - len(kept)
+                        parts.values[tag] = " ".join(kept)
+                if dropped:
+                    out["negations"] = dropped
             if scheme == "wan" and parts.values.get("CAMERA", "").strip():   # la caméra : une fois, dans sa case
                 for tag in parts.values:
                     if tag != "CAMERA" and parts.values[tag]:
@@ -670,9 +686,13 @@ def parse_analysis(text: str) -> dict:
     note = get.get("NOTE", "")
     if note and note.lower() not in ("nothing", "none", "rien", "-"):
         out["note"] = note
+    if out.get("negations"):
+        out["note"] = (out.get("note", "") + " — " if out.get("note") else "") + \
+            f"{out['negations']} phrase(s) négative(s) retirée(s) du prompt Wan (Wan les comprend à l'envers)"
     return out
 
 
+_NEGATION = re.compile(r"\b(not|never|no|none|nothing|nobody|neither|nor|without|cannot)\b|n't\b", re.IGNORECASE)
 _INVENTED = re.compile(r"\[\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 '’,&/-]{0,48}?)\s*\]\s*:?\s*(\S?)")
 
 
@@ -688,13 +708,89 @@ def _plain_invented_labels(text: str) -> str:
     return _INVENTED.sub(repl, text or "")
 
 
+class Cutter:
+    """Coupe la demande en cours à Ollama depuis un autre fil (bouton « Annuler »), même pendant le chargement du
+    modèle ou la lecture des images, avant le premier mot : la connexion est fermée, la lecture en attente se
+    termine aussitôt et Ollama abandonne la demande."""
+
+    def __init__(self):
+        import threading
+
+        self.cancelled = threading.Event()
+        self.conn = None
+
+    def is_set(self) -> bool:
+        return self.cancelled.is_set()
+
+    def cancel(self):
+        import socket
+
+        self.cancelled.set()
+        conn = self.conn
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def post(self, path, payload, timeout):
+        """POST à Ollama sur une connexion que cancel() peut couper ; erreur HTTP → urllib.error.HTTPError."""
+        import urllib.error
+
+        import prompt_ia
+
+        if self.is_set():
+            raise Cancelled()
+        conn = prompt_ia._connection(prompt_ia.CONNECT_TIMEOUT)
+        self.conn = conn
+        try:
+            conn.connect()
+            conn.sock.settimeout(timeout)
+            if self.is_set():
+                raise Cancelled()
+            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
+                         headers={"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status >= 400:
+                body = response.read()
+                raise urllib.error.HTTPError(prompt_ia.ollama_host() + path, response.status, response.reason,
+                                             response.headers, io.BytesIO(body))
+            return response
+        except BaseException:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            if self.is_set():
+                raise Cancelled() from None
+            raise
+
+    def done(self):
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def analyze_shot(sb: Storyboard, index: int, model=None, think=False, keep_loaded=True, on_thinking=None,
-                 on_text=None, cancelled=lambda: False, timeout=900) -> dict:
+                 on_text=None, cancelled=lambda: False, timeout=900, cutter: Cutter | None = None) -> dict:
     """Demande à Ollama la proposition pour un plan (voir ANALYSIS_SYSTEM) ; renvoie parse_analysis. Lève
-    prompt_ia.PromptIAError (Ollama absent, modèle sans vision…) ou Cancelled."""
+    prompt_ia.PromptIAError (Ollama absent, modèle sans vision…) ou Cancelled. cutter : Cutter dont cancel()
+    arrête tout de suite (sinon l'arrêt attend le prochain mot d'Ollama)."""
     import urllib.error
 
     import prompt_ia
+
+    cutter = cutter or Cutter()
+    stop = (lambda: cutter.is_set() or cancelled())
 
     text, images = analysis_request(sb, index)
     options = {"temperature": 0.4, "num_ctx": 16384 if think else 12288, "num_predict": 8000 if think else 1500}
@@ -705,17 +801,17 @@ def analyze_shot(sb: Storyboard, index: int, model=None, think=False, keep_loade
     answer = []
     try:
         try:
-            response = prompt_ia._request("/api/chat", payload, timeout=timeout)
+            response = cutter.post("/api/chat", payload, timeout)
         except urllib.error.HTTPError as e:
             detail = prompt_ia._error_text(e)   # lu une fois : le corps de la réponse est alors consommé
             if "think" not in detail.lower():
                 raise urllib.error.HTTPError(e.url, e.code, e.msg, e.hdrs,
                                              io.BytesIO(json.dumps({"error": detail}).encode("utf-8"))) from None
             payload.pop("think")   # modèle sans réflexion : sans elle
-            response = prompt_ia._request("/api/chat", payload, timeout=timeout)
+            response = cutter.post("/api/chat", payload, timeout)
         with response:
             for raw in response:
-                if cancelled():
+                if stop():
                     raise Cancelled()
                 raw = raw.strip()
                 if not raw:
@@ -733,11 +829,17 @@ def analyze_shot(sb: Storyboard, index: int, model=None, think=False, keep_loade
     except (Cancelled, prompt_ia.PromptIAError):
         raise
     except Exception as e:
+        if stop():   # connexion coupée par « Annuler »
+            raise Cancelled() from None
         if prompt_ia.no_vision_error(prompt_ia._error_text(e)):
             raise prompt_ia.PromptIAError(
                 f"Le modèle {payload['model']} ne lit pas les images : choisissez un modèle avec vision dans "
                 "l'onglet ✍ (Préférences › Général › Modèle).") from None
         raise prompt_ia._friendly(e, payload["model"]) from None
+    finally:
+        cutter.done()
+    if stop():
+        raise Cancelled()
     result = parse_analysis("".join(answer))
     if "prompt" not in result:
         raise prompt_ia.PromptIAError("Réponse d'Ollama incomplète (pas de PROMPT) ; rien n'a été changé.")

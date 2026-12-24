@@ -307,7 +307,9 @@ modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrit
 2. **Intention** (facultatif, conseillé) : pour chaque plan, en une ou deux phrases (en français), ce que tu veux
    voir — « Vus de dos, ils montent les rampes. Caméra fixe. » Ollama s'y tient et ne fait plus que la traduire en
    prompt Wan d'après la case ; sans intention, il devine (caméra fixe par défaut). « 📄 Intentions… » les charge
-   toutes depuis un texte « 1 : … », « 2 : … ».
+   toutes depuis un texte « 1 : … », « 2 : … ». Pas de négation (« la porte ne s'ouvre pas ») : Wan lit les mots,
+   pas le « ne… pas », et ouvre la porte ; décrire seulement ce qu'on voit et ce qui bouge. Les phrases négatives
+   qu'Ollama écrirait quand même sont retirées du prompt Wan (signalé dans la remarque du plan).
 3. **Analyser** : « ✨ Analyser tous les plans » (ou un seul) : Ollama (modèle avec vision de ✍) regarde chaque case
    avec la précédente et la suivante, lit la légende, et propose le titre, **coupe** ou **suite**, la durée, le
    prompt Chroma qui redessine la case et le prompt Wan du mouvement (par catégories). Tout reste modifiable ; la

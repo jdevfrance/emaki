@@ -61,6 +61,7 @@ class StoryboardWindow(tk.Toplevel):
         self.events = queue.Queue()
         self.worker = None                  # vu par App.gpu_busy()
         self.cancel_event = threading.Event()
+        self.cutter = sbm.Cutter()           # demande en cours à Ollama (coupée par « Annuler »)
         self.sb = None
         self.current = None                 # plan affiché à droite
         self._thumbs, self._previews = {}, []
@@ -928,7 +929,10 @@ class StoryboardWindow(tk.Toplevel):
                 pass
         if running:
             target = self.analyze_btn if self.task == "analyse" else self.generate_btn
-            target.configure(state="normal", text="■  Annuler", style="Danger.TButton")
+            if self.cancel_event.is_set():
+                target.configure(state="disabled", text="⏳  Arrêt en cours…", style="Danger.TButton")
+            else:
+                target.configure(state="normal", text="■  Annuler", style="Danger.TButton")
             other = self.generate_btn if target is self.analyze_btn else self.analyze_btn
             other.configure(state="disabled")
         else:
@@ -956,9 +960,10 @@ class StoryboardWindow(tk.Toplevel):
     # ------------------------------------------------------------------ analyse (Ollama)
     def analyze(self, index=None):
         if self.worker and self.worker.is_alive():
-            if self.task == "analyse":
+            if self.task == "analyse":   # arrêt immédiat, même avant le premier mot d'Ollama
                 self.cancel_event.set()
-                self.progress_text.configure(text="Arrêt demandé…")
+                self.cutter.cancel()
+                self._cancelling(self.analyze_btn, "Arrêt de l'analyse…")
             return
         if not self.sb or not self.sb.shots or self.busy():
             return
@@ -974,6 +979,7 @@ class StoryboardWindow(tk.Toplevel):
         model = model.get().strip() if model is not None else prompt_ia.DEFAULT_MODEL
         self.task = "analyse"
         self.cancel_event.clear()
+        self.cutter = sbm.Cutter()
         self._start_progress()
         self.worker = threading.Thread(target=self._run_analysis, args=(indexes, model, self.think_var.get()),
                                        daemon=True)
@@ -992,7 +998,7 @@ class StoryboardWindow(tk.Toplevel):
                 put(("log", f"— Analyse du plan {i + 1} —"))
                 result = sbm.analyze_shot(self.sb, i, model=model, think=think, keep_loaded=True,
                                           on_thinking=lambda t: put(("thinking", t)),
-                                          cancelled=self.cancel_event.is_set)
+                                          cancelled=self.cancel_event.is_set, cutter=self.cutter)
                 put(("analysis", (i, result)))
             put(("progress", (1.0, "Analyse terminée", None)))
             put(("analysis_done", len(indexes)))
@@ -1015,7 +1021,9 @@ class StoryboardWindow(tk.Toplevel):
             if self.task == "génération":
                 self.cancel_event.set()
                 self.panel.show_cancelling()
-                self.progress_text.configure(text="Arrêt demandé : fin du bloc en cours…")
+                self._cancelling(self.generate_btn, "Arrêt demandé : Wan s'arrête au prochain bloc de calcul "
+                                                    "(quelques secondes ; plus si un modèle est en train de se "
+                                                    "charger ou si la vidéo est en cours de décodage)…")
             return
         if not self.sb or not self.sb.shots or self.busy():
             return
@@ -1059,6 +1067,15 @@ class StoryboardWindow(tk.Toplevel):
         self.worker = threading.Thread(target=self._run_generation, args=(base, redraw, session, only), daemon=True)
         self.worker.start()
         self._update_buttons()
+
+    def _cancelling(self, button, text):
+        """Annulation demandée : le bouton le montre tout de suite (il ne répond plus aux clics)."""
+        try:
+            button.configure(text="⏳  Arrêt en cours…", state="disabled")
+            self.progress_text.configure(text=text)
+            self.update_idletasks()
+        except tk.TclError:
+            pass
 
     def generate_shot(self):
         if self.current is not None:
@@ -1277,6 +1294,7 @@ class StoryboardWindow(tk.Toplevel):
             if not messagebox.askyesno("Fermer", "Une génération est en cours. L'arrêter et fermer ?", parent=self):
                 return
             self.cancel_event.set()
+            self.cutter.cancel()
         self._flush_fields()
         if self.sb is not None and self.sb.folder:
             try:
