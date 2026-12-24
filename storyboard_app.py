@@ -253,8 +253,10 @@ class StoryboardWindow(tk.Toplevel):
         buttons.pack(fill="x", pady=(6, 0))
         self.photo_btn = ttk.Button(buttons, text="📷  Photo à la place…", command=self.choose_photo)
         self.photo_btn.pack(fill="x")
-        g.Tooltip(self.photo_btn, lambda: "Une photo remplace la case : le plan part d'elle telle quelle (coupe, "
-                                          "sans redessin). Ex. ta photo de la porte pour le plan 1.")
+        g.Tooltip(self.photo_btn, lambda: "Une photo remplace la case. Plan en ✂ coupe : Wan part d'elle telle quelle "
+                                          "(sans redessin) — ex. ta photo de la porte pour le plan 1. Plan en → suite "
+                                          ": Wan part de la fin du plan précédent, la photo montre à Ollama à quoi le "
+                                          "plan doit ressembler.")
         self.clear_photo_btn = ttk.Button(buttons, text="✕  Retirer la photo", command=self.clear_photo)
         self.clear_photo_btn.pack(fill="x", pady=(4, 0))
         self.shot_btn = ttk.Button(buttons, text="▶  Générer ce plan", command=self.generate_shot)
@@ -564,10 +566,10 @@ class StoryboardWindow(tk.Toplevel):
         sb, shot = self.sb, self.sb.shots[i]
         cut = sb.is_cut(i)
         raccord = "début" if i == 0 else ("✂ coupe" if cut else "→ suite")
-        if shot.photo:
+        if not cut:
+            depart = f"fin du {i}" + (" · 📷" if shot.photo else "")
+        elif shot.photo:
             depart = "📷 photo"
-        elif not cut:
-            depart = f"fin du {i}"
         elif sb.start_for(i) is not None:
             depart = "✓ redessinée"
         else:
@@ -696,7 +698,7 @@ class StoryboardWindow(tk.Toplevel):
         if i is None:
             return
         sb, shot = self.sb, self.sb.shots[i]
-        if shot.photo:
+        if shot.photo and sb.is_cut(i):
             hint = "Ce plan part de ta photo telle quelle : pas de redessin."
         elif not sb.is_cut(i):
             hint = "Ce plan est la suite du précédent : sa case n'est pas redessinée (Wan part de la fin du plan d'avant)."
@@ -704,9 +706,13 @@ class StoryboardWindow(tk.Toplevel):
             hint = ("Chroma (réglages de ②) redessine la case avec ce prompt (force du redessin à gauche) : la "
                     "composition reste, les détails viennent.")
         self.redraw_hint.configure(text=hint)
-        self._image_label(self.panel_img, sb.file(shot.panel) if shot.panel else None, "Pas de case")
-        self.panel_caption.configure(text="Case du storyboard" if shot.panel else "")
-        if shot.photo:
+        if shot.photo:   # la photo prend la place de la case
+            self._image_label(self.panel_img, sb.file(shot.photo), "Photo")
+            self.panel_caption.configure(text="Ta photo (à la place de la case)")
+        else:
+            self._image_label(self.panel_img, sb.file(shot.panel) if shot.panel else None, "Pas de case")
+            self.panel_caption.configure(text="Case du storyboard" if shot.panel else "")
+        if shot.photo and sb.is_cut(i):
             self._image_label(self.start_img, sb.file(shot.photo), "Photo")
             self.start_caption.configure(text="Départ : ta photo, telle quelle")
         elif not sb.is_cut(i):
@@ -715,7 +721,8 @@ class StoryboardWindow(tk.Toplevel):
             if film is not None and i - 1 < len(film) and film[i - 1].done:
                 last = sb.film_path / (film[i - 1].link_frame or film[i - 1].last_frame)
             self._image_label(self.start_img, last, f"Fin du plan {i}")
-            self.start_caption.configure(text=f"Départ : la fin du plan {i}")
+            self.start_caption.configure(text=f"Départ : la fin du plan {i}" + (
+                " (ta photo sert de référence à Ollama)" if shot.photo else ""))
         else:
             start = sb.start_for(i)
             self._image_label(self.start_img, start, "Case à redessiner")
@@ -744,9 +751,7 @@ class StoryboardWindow(tk.Toplevel):
         i, shot = self.current, self.sb.shots[self.current]
         shot.title = self.title_var.get().strip()
         if i > 0:
-            shot.cut = self.cut_var.get() == "cut" or bool(shot.photo)
-            if shot.photo and self.cut_var.get() != "cut":
-                self.cut_var.set("cut")
+            shot.cut = self.cut_var.get() == "cut"
         else:
             self.cut_var.set("cut")
         shot.frames = DURATIONS.get(self.duration_var.get(), shot.frames)
@@ -947,7 +952,7 @@ class StoryboardWindow(tk.Toplevel):
                 shot = self.sb.shots[self.current]
                 self.clear_photo_btn.configure(state="normal" if shot.photo else "disabled")
                 for b in self.cut_btns:
-                    b.configure(state="disabled" if self.current == 0 or shot.photo else "normal")
+                    b.configure(state="disabled" if self.current == 0 else "normal")
         self.film_btn.configure(state="normal" if self.sb and self.sb.output and self.sb.exists(self.sb.output)
                                 else "disabled")
 

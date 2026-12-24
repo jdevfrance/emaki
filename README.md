@@ -303,7 +303,8 @@ modèles et ses réglages ; à la fermeture, ses réglages ne sont pas réécrit
 1. **Charger** : « 🖼 Charger une planche… » (cases sur fond uni, légende sous chaque case : découpée en plans dans
    l'ordre de lecture, cases carrées 512×512) ou « ＋ Images… » (une image par plan, dans l'ordre des noms ; le titre
    vient du nom : `05_contrechamp.png` → Contrechamp). « 📷 Photo à la place… » remplace une case par une vraie
-   photo (ex. le plan 1 : la photo de la porte), qui sert de départ telle quelle.
+   photo (ex. le plan 1 : la photo de la porte) : en coupe, Wan part d'elle telle quelle ; en suite, Wan part de la
+   fin du plan précédent et la photo montre à Ollama à quoi le plan doit ressembler.
 2. **Intention** (facultatif, conseillé) : pour chaque plan, en une ou deux phrases (en français), ce que tu veux
    voir — « Vus de dos, ils montent les rampes. Caméra fixe. » Ollama s'y tient et ne fait plus que la traduire en
    prompt Wan d'après la case ; sans intention, il devine (caméra fixe par défaut). « 📄 Intentions… » les charge

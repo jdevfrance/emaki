@@ -67,7 +67,8 @@ class Shot:
     intent: str = ""           # ce que l'auteur veut voir dans ce plan (une phrase) : Ollama s'y tient
     panel: str = ""            # image de la case (cases/case_NN.png), carrée
     caption: str = ""          # légende de la case sur la planche (cases/legende_NN.png), lue par Ollama
-    photo: str = ""            # photo qui remplace la case (photos/…) : départ tel quel, sans redessin
+    photo: str = ""            # photo qui remplace la case (photos/…) : départ tel quel d'une coupe, sans redessin ;
+                               # pour une suite, seulement la référence donnée à Ollama
     cut: bool = True           # coupe (repart de sa propre image) ; False : suite du plan précédent
     prompt: str = ""           # prompt Wan du plan (forme étiquetée, catégories de prompt_parts « wan »)
     redraw: str = ""           # prompt Chroma pour redessiner la case (forme étiquetée « chroma »)
@@ -131,9 +132,9 @@ class Storyboard:
 
     # ------------------------------------------------------------------ coupes et départs
     def is_cut(self, index: int) -> bool:
-        """Le 1er plan, un plan marqué coupe, ou un plan avec une photo repartent de leur propre image."""
-        shot = self.shots[index]
-        return index == 0 or bool(shot.cut) or bool(shot.photo)
+        """Le 1er plan et un plan marqué coupe repartent de leur propre image (photo, ou case redessinée) ; une suite
+        repart de la fin du plan précédent, même avec une photo (elle sert alors de référence à Ollama)."""
+        return index == 0 or bool(self.shots[index].cut)
 
     def blocks(self) -> list[list[int]]:
         """Plans regroupés en blocs continus : chaque bloc commence par une coupe."""
@@ -431,7 +432,8 @@ def add_images(sb: Storyboard, paths, size=512) -> list[int]:
 
 
 def set_photo(sb: Storyboard, index: int, path, size=512) -> Path:
-    """Photo à la place de la case : départ tel quel (carré), le plan devient une coupe."""
+    """Photo à la place de la case (carrée) : départ tel quel si le plan est une coupe, référence pour Ollama si
+    c'est une suite ; le raccord ne change pas."""
     from PIL import Image, ImageOps
 
     with Image.open(path) as im:
@@ -440,7 +442,7 @@ def set_photo(sb: Storyboard, index: int, path, size=512) -> Path:
     square(image, size).save(target)
     shot = sb.shots[index]
     old = sb.file(shot.photo) if shot.photo else None
-    shot.photo, shot.cut = target.relative_to(sb.path).as_posix(), True
+    shot.photo = target.relative_to(sb.path).as_posix()
     if old is not None and old.is_file() and old != target:
         old.unlink(missing_ok=True)
     sb.save()
@@ -592,13 +594,19 @@ def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
     if sb.cast.strip():
         lines.append("RECURRING CHARACTERS AND OBJECTS (copy these descriptions word for word whenever they appear): "
                      + " ".join(sb.cast.split()))
-    if index > 0 and sb.is_cut(index) and (shot.photo or shot.cut):
+    if index > 0 and sb.is_cut(index) and (shot.photo or shot.analyzed):
         lines.append("This shot is a CUT: it starts from its own picture (the panel).")
     current = sb.image_of(index)
     if current is not None:
         images.append(image_b64(current))
-        lines.append(f"Image {len(images)}: the panel of shot {index + 1}"
-                     + (" (a real photograph chosen for this shot: describe it as it is)" if shot.photo else "") + ".")
+        if shot.photo and sb.is_cut(index):
+            note = " (a real photograph chosen for this shot; the shot starts from it: describe it as it is)"
+        elif shot.photo:
+            note = (" (a real photograph showing what this shot should look like; the shot itself starts from the end "
+                    "of the previous shot)")
+        else:
+            note = ""
+        lines.append(f"Image {len(images)}: the panel of shot {index + 1}{note}.")
     if shot.caption and not shot.title.strip() and sb.exists(shot.caption):
         images.append(image_b64(sb.file(shot.caption), side=768))
         lines.append(f"Image {len(images)}: the caption written under this panel (read the title on it).")
@@ -619,7 +627,7 @@ def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
         images.append(image_b64(sb.image_of(index + 1)))
         lines.append(f"Image {len(images)}: the NEXT panel (shot {index + 2}).")
         nxt = sb.shots[index + 1]
-        if nxt.photo or (nxt.analyzed and nxt.cut):
+        if nxt.cut and (nxt.photo or nxt.analyzed):
             lines.append("The NEXT shot is a CUT (it starts from its own picture): this shot must not show or lead "
                          "to what the next panel shows.")
     else:
@@ -852,7 +860,7 @@ def apply_analysis(sb: Storyboard, index: int, result: dict, keep_title=True) ->
     if result.get("title") and (not keep_title or not shot.title.strip()):
         shot.title = result["title"]
         changed.append("titre")
-    if "cut" in result and index > 0 and not shot.photo and bool(result["cut"]) != shot.cut:
+    if "cut" in result and index > 0 and bool(result["cut"]) != shot.cut:
         shot.cut = bool(result["cut"])
         changed.append("coupe" if shot.cut else "suite")
     if result.get("frames") and result["frames"] != shot.frames:
