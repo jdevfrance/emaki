@@ -251,6 +251,9 @@ def setup_style(root):
               foreground=[("selected", ACCENT)], lightcolor=[("selected", CARD)], bordercolor=[("selected", CARD)],
               expand=[("selected", (0, 0, 0, 0))])
     style.configure("Icon.TButton", padding=(8, 5))
+    # ← → de l'aperçu : flèches grandes et grasses, couleur d'accent, pour se voir sur l'image
+    style.configure("Arrow.TButton", padding=(6, 0), font=("Segoe UI Semibold", 15), foreground=ACCENT)
+    style.map("Arrow.TButton", foreground=[("disabled", BORDER), ("active", ACCENT)])
     style.configure("Toolbutton", background=CARD, foreground=TEXT, padding=(10, 5), relief="flat")
     style.map("Toolbutton", background=[("selected", ACCENT), ("active", HOVER)],
               foreground=[("selected", "white")])
@@ -405,9 +408,9 @@ class PreviewHistory:
         self.browsing, self.direction = None, -1   # fichier chargé par les flèches et sens du dernier clic
         self._canon = canon or (lambda p: None)
         self.noun = noun = what.split("'")[-1].split()[-1]   # « image » / « vidéo »
-        self.prev_btn = ttk.Button(area, text="←", width=2, style="Icon.TButton", command=lambda: self.go(-1))
+        self.prev_btn = ttk.Button(area, text="←", width=2, style="Arrow.TButton", command=lambda: self.go(-1))
         self.prev_btn.place(relx=1.0, x=-6, y=82, anchor="ne")
-        self.next_btn = ttk.Button(area, text="→", width=2, style="Icon.TButton", command=lambda: self.go(1))
+        self.next_btn = ttk.Button(area, text="→", width=2, style="Arrow.TButton", command=lambda: self.go(1))
         self.next_btn.place(relx=1.0, x=-6, y=120, anchor="ne")
         Tooltip(self.prev_btn, lambda: self._tip(-1, f"{noun.capitalize()} précédente (plus ancienne)"))
         Tooltip(self.next_btn, lambda: self._tip(1, f"{noun.capitalize()} suivante (plus récente)"))
@@ -472,18 +475,30 @@ class PreviewHistory:
         return shown
 
     def following(self):
-        """Avant un 🗑 sur un fichier chargé par les flèches : les essais à afficher ensuite, dans l'ordre essayé
-        (d'abord dans le sens du dernier clic : ← le précédent plus ancien, → le suivant plus récent ; sinon
-        l'autre). [] si le fichier affiché ne vient pas des flèches (nouvelle génération, image ouverte…)."""
+        """Avant un 🗑 : les essais à afficher ensuite, dans l'ordre essayé — d'abord le précédent par date (le plus
+        récent des plus anciens), puis, s'il n'y en a pas, celui dont la date est la plus proche (le plus ancien des
+        plus récents). Vaut pour tout fichier affiché (généré, chargé par ← →, ouvert d'ailleurs : placé d'après
+        sa date)."""
         current = self._current()
-        if not current or self.browsing not in (_file_key(current), _file_key(self._canon(current) or current)):
+        if not current:
             return []
         files = self.files()
         i = self.index(files)
-        if i >= len(files):
-            return []
-        older, newer = files[:i][::-1], files[i + 1:]
-        return older + newer if self.direction < 0 else newer + older
+        if i < len(files):   # essai de l'onglet : ses voisins dans la liste (triée par date)
+            return files[:i][::-1] + files[i + 1:]
+        try:
+            stamp = os.path.getmtime(current)
+        except OSError:
+            stamp = float("inf")   # fichier déjà parti : le plus récent des essais d'abord
+        dates = []
+        for f in files:
+            try:
+                dates.append((os.path.getmtime(f), f))
+            except OSError:
+                continue
+        older = [f for t, f in dates if t <= stamp][::-1]
+        newer = [f for t, f in dates if t > stamp]
+        return older + newer
 
     def show_after_delete(self, candidates):
         """Après le 🗑 : affiche le premier essai encore présent (et lisible) ; rien sinon."""
@@ -569,7 +584,7 @@ def _inside(path, folders) -> bool:
 
 def delete_generated(tab, files, what, clear, output_dirs=(), uses=()):
     """« 🗑 » sous l'aperçu : supprime du disque le fichier généré affiché (et ses fichiers liés), après
-    confirmation ; l'aperçu est vidé, ou montre l'essai voisin si le fichier avait été chargé par ← →. files : chemins (le premier est celui affiché) ; what : « l'image » ou
+    confirmation ; l'aperçu montre ensuite l'essai précédent par date (sinon le plus proche ; vide s'il n'en reste aucun). files : chemins (le premier est celui affiché) ; what : « l'image » ou
     « la vidéo » ; clear : fonction qui vide l'aperçu (renvoie False si l'onglet génère) ; output_dirs : dossiers
     de sortie (un fichier ailleurs est peut-être une image à soi : avertissement) ; uses : [(chemin, où)] des autres
     onglets qui s'en servent. Renvoie True si le fichier a été supprimé."""
@@ -598,7 +613,7 @@ def delete_generated(tab, files, what, clear, output_dirs=(), uses=()):
                                                              "plus.")
     if not messagebox.askyesno(title, "\n\n".join(lines), icon="warning", default="no", parent=parent):
         return False
-    history = getattr(tab, "history", None)   # chargé par ← → : on affichera ensuite le voisin encore présent
+    history = getattr(tab, "history", None)   # ensuite : l'essai précédent par date (sinon le plus proche)
     following = [f for f in history.following() if not any(_same_file(f, g) for g in files)] if history else []
     if not clear(quiet=True):
         return False

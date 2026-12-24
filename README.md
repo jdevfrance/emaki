@@ -108,8 +108,8 @@ Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la mê
   onglet ne montre que ses propres essais (② sans les images de ④, ⑤ sans les vidéos de ⑥), une retouche ou une
   version sans son ne compte pas à part. Le fichier chargé devient celui de l'aperçu : ✕ et 🗑 agissent sur lui.
   L'infobulle donne le nom et la position (ex. 12 / 40) ; une flèche est grisée au bout de la liste.
-  Après un 🗑 sur un essai chargé par les flèches, le voisin encore présent s'affiche (dans le sens du dernier
-  clic : ← le précédent, → le suivant ; au bout, celui de l'autre côté).
+  Après un 🗑, l'essai précédent par date s'affiche (sinon celui dont la date est la plus proche) : l'aperçu ne
+  reste vide que s'il n'y a plus aucun essai dans le dossier.
 
 Sauf avec 🗑, aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
 et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.
