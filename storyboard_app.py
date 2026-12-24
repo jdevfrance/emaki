@@ -993,6 +993,7 @@ class StoryboardWindow(tk.Toplevel):
 
     def _run_analysis(self, indexes, model, think):
         put = self.events.put
+        final = ("error", "Arrêt inattendu.")   # envoyé seulement après le déchargement du modèle
         try:
             prompt_ia.ensure_running(lambda msg: put(("log", msg)), cancelled=self.cancel_event.is_set)
             for n, i in enumerate(indexes):
@@ -1006,19 +1007,21 @@ class StoryboardWindow(tk.Toplevel):
                                           cancelled=self.cancel_event.is_set, cutter=self.cutter)
                 put(("analysis", (i, result)))
             put(("progress", (1.0, "Analyse terminée", None)))
-            put(("analysis_done", len(indexes)))
+            final = ("analysis_done", len(indexes))
         except sbm.Cancelled:
-            put(("cancelled", None))
+            final = ("cancelled", None)
         except prompt_ia.PromptIAError as e:
-            put(("error", str(e)))
+            final = ("error", str(e))
         except Exception as e:
             put(("log", traceback.format_exc()))
-            put(("error", str(e)))
+            final = ("error", str(e))
         finally:
+            put(("cleanup", "Déchargement du modèle d'Ollama…"))
             try:
                 prompt_ia.unload(model)   # la VRAM est rendue pour Chroma et Wan
             except Exception:
                 pass
+            put(final)
 
     # ------------------------------------------------------------------ génération
     def generate(self, only=None):
@@ -1106,6 +1109,7 @@ class StoryboardWindow(tk.Toplevel):
 
     def _run_generation(self, base, redraw, session, only):
         put = self.events.put
+        final = ("error", "Arrêt inattendu.")   # envoyé seulement après le nettoyage (boutons rendus ensuite)
         g.face_swap_engine.release()
         g.release_ollama(lambda msg: put(("log", msg)))   # VRAM rendue avant Chroma et Wan
         try:
@@ -1124,13 +1128,14 @@ class StoryboardWindow(tk.Toplevel):
                              progress=lambda frac, text: put(("progress", (frac, text, self.running_shot))),
                              status=lambda **event: put(("status", event)),
                              on_shot=lambda index, event, **info: put(("shot", (index, event, info))))
-            put(("done", str(output) if output else None))
+            final = ("done", str(output) if output else None)
         except (sbm.Cancelled, sequence.Cancelled, g.Cancelled):
-            put(("cancelled", None))
+            final = ("cancelled", None)
         except Exception as e:
             put(("log", traceback.format_exc()))
-            put(("error", str(e)))
+            final = ("error", str(e))
         finally:
+            put(("cleanup", "Libération de la mémoire (modèles de Wan et Chroma)…"))
             if session is not None:
                 try:
                     session.clear()
@@ -1143,6 +1148,7 @@ class StoryboardWindow(tk.Toplevel):
             except Exception:
                 pass
             g.free_memory()
+            put(final)
 
     # ------------------------------------------------------------------ avancement
     def _start_progress(self):
@@ -1179,13 +1185,19 @@ class StoryboardWindow(tk.Toplevel):
             pass
         except tk.TclError:
             return
-        if self.worker and self.worker.is_alive():
+        alive = bool(self.worker and self.worker.is_alive())
+        if alive:
             self._update_eta()
+        elif getattr(self, "_was_alive", False):   # le travail vient de finir : boutons rendus, quoi qu'il arrive
+            self._update_buttons()
+        self._was_alive = alive
         self._poll_job = self.after(100, self._poll)
 
     def _handle(self, kind, payload):
         if kind == "log":
             self.log(payload)
+        elif kind == "cleanup":
+            self.progress_text.configure(text=payload)
         elif kind == "thinking":
             pass
         elif kind == "progress":
