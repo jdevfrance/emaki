@@ -124,6 +124,7 @@ class PromptParts:
         self.values = {t: "" for t in tags(self.scheme) if t != PERSON}
         self.values.update({k: v for k, v in (values or {}).items() if k in self.values})
         self.persons = list(persons or [])
+        self.negative = ""   # bloc négatif trouvé dans le texte relu (jamais envoyé avec le prompt)
 
     def copy(self):
         return PromptParts(self.scheme, dict(self.values), list(self.persons))
@@ -261,7 +262,8 @@ def normalize_labels(text: str) -> str:
 def parse(text: str, scheme="chroma") -> PromptParts:
     """Relit un prompt étiqueté ; sans étiquette, tout va dans « Texte libre »."""
     parts = PromptParts(scheme)
-    text = normalize_labels((text or "").strip())
+    text, parts.negative = split_negative((text or "").strip())   # « [NEGATIVE] … » : hors des cases
+    text = normalize_labels(text)
     if not text:
         return parts
     matches = [m for m in LABEL_RE.finditer(text) if _known(m.group(1))]
@@ -332,3 +334,91 @@ def format_help(scheme="chroma", several=False) -> str:
     return ("Write the prompt as labeled lines, one line per category, in this order: " + ", ".join(rows)
             + ". Each line starts with its label in square brackets, then full English sentences. Leave out a "
               "category with nothing to say. Write nothing else in the prompt.")
+
+
+# --- prompt négatif glissé dans le prompt positif ----------------------------------------------------------
+# Un modèle d'Ollama, un copier-coller (« NEGATIVE: … ») ou un texte de plans peut laisser un bloc négatif dans le
+# prompt : le modèle lirait alors ces mots comme ce qu'il faut montrer. split_negative le sépare ; guard s'en sert
+# juste avant l'appel au modèle (Chroma, SDXL, Wan, S2V).
+_NEG_WORDS = (r"negative[_ ]?prompts?|neg(?:ative)?[_ ]prompt|prompts?\s+n[ée]gatifs?|n[ée]gatifs?|negatives?"
+              r"|undesired|unwanted|to\s+avoid|avoid")
+# En début de ligne (titre markdown, gras, étiquette entre crochets…), suivi de « : », « - » ou seul sur sa ligne
+_NEG_LINE = re.compile(r"^[ \t>#*_`\-•]*\[?\s*(?:" + _NEG_WORDS + r")\s*\]?(?:\s*\([^)\n]{0,40}\))?[ \t*_`]*"
+                       r"(?:[:：\-–—]|(?=\n)|$)", re.IGNORECASE | re.MULTILINE)
+# Dans une ligne : seulement avec « : » (« … sofa. Negative prompt: blurry »), ou l'étiquette « [NEGATIVE] »
+_NEG_INLINE = re.compile(r"(?:(?<=\s)|(?<=^)|(?<=[.;,]))[*_`]*(?:(?i:negative[_ ]?prompts?|neg(?:ative)?[_ ]prompt"
+                         r"|prompts?\s+n[ée]gatifs?|n[ée]gatifs?)|NEGATIVES?)(?:\s*\([^)\n]{0,40}\))?[*_`]*\s*[:：]"
+                         r"|\[\s*(?i:negative(?:\s+prompt)?|n[ée]gatif)\s*\]", re.MULTILINE)
+# Ce qui suit le négatif et n'en fait plus partie : un autre bloc de la réponse d'Ollama
+# (ou une ligne de catégorie : « [CAMERA] … », « LIGHTING: … ») ; un négatif est une liste de termes, sans étiquette
+_NEG_END = re.compile(r"^[ \t>#*_`]*\[?(?:PROMPT|FORMAT|SETTINGS|NOTES?|ISSUES|ADVICE|TITLE|CUT|SECONDS|REDRAW)\]?"
+                      r"[ \t*_`]*(?::|$)|^[ \t*]*\[\s*[A-Za-zÀ-ÿ]|^[ \t*]*[A-Z][A-Z_]{2,}(?:[ \t]+\d+)?[ \t*]*[:：]",
+                      re.IGNORECASE | re.MULTILINE)
+
+
+def split_negative(text: str) -> tuple[str, str]:
+    """(prompt sans bloc négatif, termes négatifs trouvés sur une ligne) ; texte rendu tel quel s'il n'y en a pas.
+    « colour negative film », « a negative space » restent dans le prompt (ni « : » ni début de ligne)."""
+    text = text or ""
+    found = []
+    while True:
+        m = _NEG_LINE.search(text)
+        inline = _NEG_INLINE.search(text)
+        if inline and (not m or inline.start() < m.start()):
+            m = inline
+        if not m:
+            break
+        end = _NEG_END.search(text, m.end())
+        stop = end.start() if end else len(text)
+        block = text[m.end():stop].strip(" \t\r\n*_`")
+        if block:
+            lines = (" ".join(line.split()).strip(" ,-•*") for line in block.splitlines())
+            found.append(", ".join(line for line in lines if line))
+        text = text[:m.start()].rstrip(" \t\r\n") + ("\n" + text[stop:] if stop < len(text) else "")
+    if not found:
+        return text, ""
+    return text.strip(), ", ".join(f for f in found if f)
+
+
+def _terms(text):
+    return [" ".join(t.split()).strip(" .;:") for t in re.split(r"[,\n]", text or "") if t.strip(" \t\r.;:")]
+
+
+def merge_terms(first: str, second: str) -> str:
+    """first puis les termes de second qu'il n'a pas déjà (casse ignorée)."""
+    seen = {t.lower() for t in _terms(first)}
+    extra = [t for t in _terms(second) if t.lower() not in seen and not seen.add(t.lower())]
+    first = ", ".join(line.strip(" \t\r,") for line in (first or "").splitlines() if line.strip(" \t\r,"))
+    return ", ".join(x for x in [first] + extra if x)
+
+
+def shared_terms(prompt: str, negative: str, limit=8) -> list:
+    """Termes du négatif qui sont aussi écrits dans le prompt (mots entiers, casse ignorée) : le modèle reçoit les
+    deux consignes à la fois (et à CFG 1, seule celle du prompt compte)."""
+    low = " " + " ".join(re.sub(r"[^\w'-]+", " ", plain(prompt or "").lower()).split()) + " "
+    out = []
+    for term in _terms(negative):
+        term = re.sub(r"^\(+|(:[\d.]+)?\)+$", "", term).strip()   # « (blurry:1.2) » → blurry
+        key = " ".join(re.sub(r"[^\w'-]+", " ", term.lower()).split())
+        if len(key) > 2 and f" {key} " in low and term not in out:
+            out.append(term)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def guard(settings, log=print):
+    """Juste avant l'appel au modèle : bloc négatif retiré du prompt (et ajouté au négatif) ; avertit des termes
+    du négatif écrits aussi dans le prompt. Renvoie les réglages (copiés si changés)."""
+    import dataclasses
+    prompt, extra = split_negative(getattr(settings, "prompt", "") or "")
+    if extra:
+        negative = merge_terms(getattr(settings, "negative_prompt", "") or "", extra)
+        log(f"Bloc négatif trouvé dans le prompt (« {extra[:80]}{'…' if len(extra) > 80 else ''} ») : retiré du "
+            "prompt et mis dans le négatif.")
+        settings = dataclasses.replace(settings, prompt=prompt, negative_prompt=negative)
+    shared = shared_terms(settings.prompt, getattr(settings, "negative_prompt", "") or "")
+    if shared:
+        log("Attention : " + ", ".join(f"« {s} »" for s in shared) + " à la fois dans le prompt et dans le négatif "
+            "(le prompt l'emporte : le modèle les montrera plutôt).")
+    return settings

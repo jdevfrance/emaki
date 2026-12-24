@@ -1769,8 +1769,14 @@ class Job:
 
 
 # --- lecture de la réponse -------------------------------------------------------------------------------
-_HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES|ISSUES|ADVICE)[ \t*_`]*:[ \t*_`]*",
-                     re.IGNORECASE | re.MULTILINE)
+# « PROMPT: », « **Negative prompt:** », ou un titre seul sur sa ligne (« ### Prompt »)
+_HEADER = re.compile(r"^[ \t>#*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES|ISSUES|ADVICE)[ \t*_`]*:[ \t*_`]*"
+                     r"|^[ \t>]*#{1,6}[ \t*_`]*(PROMPT|NEGATIVE(?:\s+PROMPT)?|FORMAT|SETTINGS|NOTES|ISSUES|ADVICE)"
+                     r"[ \t*_`]*$\n?", re.IGNORECASE | re.MULTILINE)
+
+
+def _header_name(m):
+    return (m.group(1) or m.group(2)).split()[0].upper()
 
 
 SPLIT_SYSTEM = ("You sort the sentences of an image or video prompt into categories. Keep the author's words "
@@ -1840,15 +1846,20 @@ def parse(text: str) -> dict:
     blocks = {}
     matches = list(_HEADER.finditer(text or ""))
     for i, m in enumerate(matches):
-        key = m.group(1).split()[0].upper()
+        key = _header_name(m)
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         blocks.setdefault(key, _clean(text[m.end():end]))
     prompt = blocks.get("PROMPT")
     if not prompt:  # pas d'en-tête : tout ce qui précède le premier autre bloc
         prompt = _clean(text[:matches[0].start()] if matches else (text or ""))
-    import prompt_parts   # étiquettes « MEDIUM: … », « ### MEDIUM » mises en « [MEDIUM] » avant de tout mettre sur une ligne
+    import prompt_parts
+    # négatif écrit autrement (« Negative prompt (Chroma): », « Négatif : », « Avoid: », « [NEGATIVE] », dans la
+    # ligne du prompt…) : retiré du prompt, sinon le modèle montrerait justement ces mots
+    prompt, stray = prompt_parts.split_negative(prompt)
+    # étiquettes « MEDIUM: … », « ### MEDIUM » mises en « [MEDIUM] » avant de tout mettre sur une ligne
     prompt = prompt_parts.normalize_labels(prompt)
-    negative = " ".join((blocks.get("NEGATIVE") or "").split())
+    block, more = prompt_parts.split_negative(blocks.get("NEGATIVE") or "")   # « Avoid: … » dans le bloc
+    negative = prompt_parts.merge_terms(prompt_parts.merge_terms(block, more), stray)
     fmt_text = (blocks.get("FORMAT") or blocks.get("SETTINGS") or "").lower()
     fmt = next((k for k in FORMAT_KEYS if re.search(rf"\b{k}\b", fmt_text)), None)
     if fmt is None:  # ancienne forme « 832x1216 »
@@ -1862,7 +1873,7 @@ def parse(text: str) -> dict:
 
 def _list_block(text, name):
     """Lignes d'un bloc « NAME: » (puces retirées), [] s'il manque."""
-    m = next((m for m in _HEADER.finditer(text or "") if m.group(1).upper() == name), None)
+    m = next((m for m in _HEADER.finditer(text or "") if _header_name(m) == name), None)
     if not m:
         return []
     following = [n.start() for n in _HEADER.finditer(text) if n.start() > m.start()]
@@ -1883,7 +1894,7 @@ def parse_correction(text: str) -> dict:
     """Réponse d'une correction : dict(prompt, negative, notes) ; notes = liste de lignes (en français)."""
     result = parse(text)
     notes = []
-    m = next((m for m in _HEADER.finditer(text or "") if m.group(1).upper() == "NOTES"), None)
+    m = next((m for m in _HEADER.finditer(text or "") if _header_name(m) == "NOTES"), None)
     if m:
         following = [n.start() for n in _HEADER.finditer(text) if n.start() > m.start()]
         block = text[m.end():following[0] if following else len(text)]

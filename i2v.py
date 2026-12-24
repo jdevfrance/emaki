@@ -22,6 +22,7 @@ import torch
 from PIL import Image, ImageOps
 
 import samplers
+import prompt_parts
 import wan_aio
 
 ROOT = Path(__file__).resolve().parent
@@ -249,6 +250,7 @@ def generate(s: Settings, log=print, progress=None, status=None, cancel=None, se
         raise RuntimeError("CUDA indisponible : un GPU NVIDIA est nécessaire.")
     if (s.num_frames - 1) % 4:
         raise ValueError("Le nombre de frames doit être de la forme 4k+1 (ex. 33, 49, 81).")
+    s = prompt_parts.guard(s, log)   # bloc négatif glissé dans le prompt : retiré, mis dans le négatif
     device = "cuda"
     progress = progress or (lambda frac, text: None)
     status = status or (lambda **event: None)

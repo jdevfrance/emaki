@@ -761,7 +761,8 @@ class Builder:
                 core = core.replace(", natural relaxed hands and realistic fabric", " and natural relaxed hands")
             add(" ".join(p for p in (skin[1], core, render[1]) if p))
 
-        # Tournures négatives, contrôlées avant l'ancrage du médium (qui contient « not an illustration »).
+        # Tournures négatives (l'ancrage du médium n'en a plus : « not an illustration » faisait lire « illustration »,
+        # un mot du négatif, comme une consigne).
         for block in blocks:
             if NEG_RE.search(block):
                 notes.append(f"Tournure négative : « {shorten(block)} ». À CFG 1 le conditionnement négatif n'est "

@@ -47,6 +47,7 @@ from PIL import Image, ImageFilter, ImageOps, PngImagePlugin
 from transformers import T5Config, T5EncoderModel, T5TokenizerFast
 
 import samplers
+import prompt_parts
 import wan_aio
 
 ROOT = Path(__file__).resolve().parent
@@ -634,6 +635,7 @@ def generate_t2i(s: T2ISettings, log=print, progress=None, status=None, cancel=N
     missing = check_t2i_models(s)
     if missing:
         raise FileNotFoundError("Modèle indisponible :\n  " + "\n  ".join(missing))
+    s = prompt_parts.guard(s, log)   # bloc négatif glissé dans le prompt : retiré, mis dans le négatif
     try:
         return _generate(s, log, progress or (lambda frac, text: None), status or (lambda **event: None), cancel)
     except torch.cuda.OutOfMemoryError:

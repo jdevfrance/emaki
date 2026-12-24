@@ -639,7 +639,8 @@ def analysis_request(sb: Storyboard, index: int) -> tuple[str, list[str]]:
     return "\n".join(lines), images
 
 
-_FIELD = re.compile(r"^\s*[*#>\-\s]*(TITLE|CUT|SECONDS|REDRAW|PROMPT|NOTE)\s*[*]*\s*:\s*[*]*\s?(.*)$", re.IGNORECASE)
+_FIELD = re.compile(r"^\s*[*#>\-\s]*(TITLE|CUT|SECONDS|REDRAW|PROMPT|NOTE|NEGATIVE(?:\s+PROMPT)?|NEGATIVES"
+                    r"|N[ÉE]GATIF)\s*[*]*\s*:\s*[*]*\s?(.*)$", re.IGNORECASE)
 
 
 def parse_analysis(text: str) -> dict:
@@ -650,6 +651,8 @@ def parse_analysis(text: str) -> dict:
         m = _FIELD.match(raw)
         if m:
             current = m.group(1).upper()
+            if current.startswith(("NEG", "NÉG")):   # bloc négatif : jamais dans un prompt (Wan à CFG 1 n'en a pas)
+                current = "NEGATIVE"
             fields[current] = [m.group(2).strip()]
         elif current is not None and raw.strip():
             fields[current].append(raw.strip())
@@ -667,6 +670,9 @@ def parse_analysis(text: str) -> dict:
     for key, scheme in (("REDRAW", "chroma"), ("PROMPT", "wan")):
         value = get.get(key, "")
         if value:
+            value, stray = prompt_parts.split_negative(value)   # « Negative prompt: … » écrit dans le prompt
+            if stray:
+                out["negative"] = prompt_parts.merge_terms(out.get("negative", ""), stray)
             value = _plain_invented_labels(prompt_parts.normalize_labels(value))
             parts = prompt_parts.parse(value, scheme) if prompt_parts.has_labels(value) else \
                 prompt_parts.PromptParts(scheme, {prompt_parts.FREE: value})
@@ -693,12 +699,17 @@ def parse_analysis(text: str) -> dict:
                                 if x and not re.match(r"(the\s+)?camera\b", x.strip(), re.IGNORECASE)]
                         parts.values[tag] = " ".join(kept)
             out[key.lower()] = parts.labeled()
+    if get.get("NEGATIVE"):
+        out["negative"] = prompt_parts.merge_terms(get["NEGATIVE"], out.get("negative", ""))
     note = get.get("NOTE", "")
     if note and note.lower() not in ("nothing", "none", "rien", "-"):
         out["note"] = note
     if out.get("negations"):
         out["note"] = (out.get("note", "") + " — " if out.get("note") else "") + \
             f"{out['negations']} phrase(s) négative(s) retirée(s) du prompt Wan (Wan les comprend à l'envers)"
+    if out.get("negative"):   # pas gardé : Wan à CFG 1 n'utilise pas de négatif, et ces mots montreraient l'inverse
+        out["note"] = (out.get("note", "") + " — " if out.get("note") else "") + \
+            f"négatif proposé ignoré, gardé hors du prompt : {out.pop('negative')}"
     return out
 
 

@@ -28,6 +28,7 @@ import torch
 from PIL import Image, ImageOps
 
 import chroma_t2i
+import prompt_parts
 import wan_aio
 
 ROOT = Path(__file__).resolve().parent
@@ -178,6 +179,7 @@ def generate(s: chroma_t2i.T2ISettings, log=print, progress=None, status=None, c
     if s.mask:
         raise ValueError("La retouche par zone n'est pas encore disponible avec SDXL : retirez le masque, ou "
                          "choisissez un modèle Chroma pour retoucher une zone.")
+    s = prompt_parts.guard(s, log)   # bloc négatif glissé dans le prompt : retiré, mis dans le négatif
     progress = progress or (lambda frac, text: None)
     status = status or (lambda **event: None)
     try:

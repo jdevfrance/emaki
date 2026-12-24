@@ -31,6 +31,7 @@ import torch
 from PIL import Image, ImageOps
 
 import samplers
+import prompt_parts
 import wan_aio
 import wan_s2v
 from i2v import BASE_DIR, OUTPUTS_DIR, VIDEO_QUALITY, encode_video
@@ -279,6 +280,7 @@ def generate(s: S2VSettings, log=print, progress=None, status=None, cancel=None)
     problems = check_models(s)
     if problems:
         raise FileNotFoundError("Modèle indisponible :\n  " + "\n  ".join(problems))
+    s = prompt_parts.guard(s, log)   # bloc négatif glissé dans le prompt : retiré, mis dans le négatif
     device = DEVICE
     progress = progress or (lambda frac, text: None)
     status = status or (lambda **event: None)

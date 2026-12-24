@@ -53,6 +53,11 @@ champ rend l'ancien) ; le négatif générique ne change jamais. Sans effet à C
 `negatif_specifique.json` (règles, nombre de termes, `enabled` à false pour ne proposer un négatif que si le champ
 est vide, comme avant). Bouton grisé pendant une génération ; Ollama arrêté : lancé tout seul (voir Prompt IA).
 Consigne et réglages : `correction.json` (dossier des consignes, voir Prompt IA).
+**Le négatif ne passe jamais dans le prompt** : un bloc négatif écrit autrement par Ollama (« Negative prompt: » dans
+la ligne, « Négatif : », « ### Negative prompt », « Avoid: », case « [NEGATIVE] »…) est rangé dans le négatif, aussi
+dans le Storyboard et les textes de plans de ⑦ (Wan, sans négatif à CFG 1 : ignoré, signalé dans la note) ; juste
+avant l'appel à Chroma, SDXL, Wan ou S2V, un bloc négatif resté dans le prompt (copier-coller « NEGATIVE: … ») est
+retiré et mis dans le négatif, et le journal signale un terme écrit à la fois dans le prompt et dans le négatif.
 Essai en console : `python prompt_ia.py --corriger "homme nu, plage, (masterpiece:1.2)"`.
 
 Améliorer d'après l'image (② et ④) : **🔁 Améliorer d'après l'image…** sous le prompt ouvre une fenêtre avec la

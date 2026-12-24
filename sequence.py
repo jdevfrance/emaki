@@ -561,9 +561,11 @@ def read_plans_text(text: str, fps: int = 16) -> dict:
             prompts.append([line])   # texte sans numéros : un plan par paragraphe
             durations.append(None)
             current = prompts[-1]
-    joined = [" ".join(p for p in parts if p).strip() for parts in prompts]
-    return dict(start=" ".join(p for p in start if p).strip(), thread=" ".join(p for p in thread if p).strip(),
-                plans=list(zip(joined, durations)))
+    def text_of(parts):   # bloc « Negative prompt: … » laissé par Ollama ou un copier-coller : hors du prompt
+        kept, negative = prompt_parts.split_negative("\n".join(p for p in parts if p))
+        return " ".join(p for p in parts if p).strip() if not negative else " ".join(kept.split())
+    joined = [text_of(parts) for parts in prompts]
+    return dict(start=text_of(start), thread=text_of(thread), plans=list(zip(joined, durations)))
 
 
 _CAMERA = re.compile(r"(?:^|[\s.;,])cam[ée]ra\s*:\s*", re.IGNORECASE)
