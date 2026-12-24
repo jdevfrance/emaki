@@ -27,3 +27,5 @@ Emaki.exe
 Emaki.exe.tmp
 dist/
 emaki_exe_erreur.log
+tests/rotation.json
+tests/__pycache__/

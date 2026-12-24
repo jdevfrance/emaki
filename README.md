@@ -732,6 +732,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `sequence.py` | séquences de ⑦ : plans enchaînés sur la dernière image, coupes (plan à image de départ propre), sauvegarde `sequence.json`, reprise, assemblage ffmpeg sans image en double (sans torch ni Tk) |
 | `storyboard.py` | storyboard → film : découpe d'une planche, analyse des cases par Ollama, redessin des coupes, film par le moteur des séquences, avancement global (sans torch ni Tk) |
 | `storyboard_app.py` | fenêtre « Emaki Storyboard » (depuis ⑦ ou `Storyboard.bat`) |
+| `tests/` | tous les tests (rapides et d'interface), le faux Ollama, l'outil de rotation et le garde-fou Windows (voir `tests/LISEZMOI.md`) |
 | `construire_exe.py` | construit `Emaki.exe` (lanceur `lanceur/` + modules du projet compilés) et `dist\Emaki\` sans sources (`Construire_exe.bat`) |
 | `samplers.py` | samplers et schedulers |
 | `downloads.py` | téléchargement des modèles manquants (catalogue, espace disque, reprise) |
