@@ -31,6 +31,8 @@ import chroma_t2i
 import wan_aio
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 SDXL_BASE = ROOT / "models" / "sdxl-base"
 REQUIRED_BASE_FILES = ["model_index.json", "scheduler/scheduler_config.json", "text_encoder/config.json",
                        "text_encoder_2/config.json", "tokenizer/vocab.json", "tokenizer_2/vocab.json",

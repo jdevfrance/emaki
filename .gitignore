@@ -23,3 +23,7 @@ prompts/
 # Dossier face swap de l'utilisateur (modèles InsightFace / GFPGAN, son propre script)
 face_swap/
 storyboards/
+Emaki.exe
+Emaki.exe.tmp
+dist/
+emaki_exe_erreur.log

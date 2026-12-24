@@ -47,6 +47,8 @@ from pathlib import Path
 import prompt_parts   # prompts par catégories : étiquetés ici, texte suivi pour Wan et Chroma
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 SEQUENCES_DIR = ROOT / "sequences"
 FILE = "sequence.json"
 START = "depart.png"

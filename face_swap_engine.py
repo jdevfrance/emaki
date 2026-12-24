@@ -15,6 +15,8 @@ import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 FACE_SWAP_DIR = ROOT / "face_swap"
 DEFAULT_DETECTOR_DIR = Path(os.path.expanduser("~")) / ".insightface" / "models" / "buffalo_l"
 DEFAULT_SWAPPER = FACE_SWAP_DIR / "inswapper_128.onnx"

@@ -38,6 +38,8 @@ import prompt_parts
 import sequence
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 STORYBOARDS_DIR = ROOT / "storyboards"
 FILE = "storyboard.json"
 BOARD = "planche.png"

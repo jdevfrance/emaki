@@ -564,6 +564,23 @@ Double-cliquer sur `Emaki.bat`, qui ouvre un splash screen pendant le chargement
 
 `Storyboard.bat` ouvre seulement la fenêtre « Storyboard → film » (`gui.py --storyboard`).
 
+### Emaki.exe
+
+`Construire_exe.bat` (ou `.venv\Scripts\python.exe construire_exe.py`) construit un **Emaki.exe** d'environ 1 Mo :
+un petit lanceur Windows (`lanceur/lanceur_w64.exe`, source C à côté) suivi d'une archive avec tous les modules
+du projet compilés en `.pyc` — rien du venv. Au lancement, l'exe démarre `.venv\Scripts\pythonw.exe` (cherché
+dans son dossier puis dans les dossiers parents, ou la variable `EMAKI_PYTHON`), qui exécute l'archive : torch,
+diffusers… viennent toujours du venv. `Emaki.exe --storyboard` ouvre seulement le Storyboard.
+
+- `--projet` : `Emaki.exe` à la racine du projet ;
+- `--dist` : `dist\Emaki\` sans aucun `.py` (l'exe + templates, profils, listes, `LISEZMOI.txt`) ; le venv et les
+  modèles sont cherchés à côté ou dans un dossier parent ;
+- sans option : les deux.
+
+Les `.pyc` sont ceux de la version du Python qui construit : après une mise à jour d'Emaki ou du Python du venv,
+relancer `Construire_exe.bat` (l'exe le signale si les versions ne correspondent plus). Une erreur au démarrage est
+écrite dans `emaki_exe_erreur.log` à côté de l'exe.
+
 L'image → vidéo est aussi utilisable en ligne de commande :
 
 ```bat
@@ -705,6 +722,7 @@ Sans LoRA : `--steps 20 --cfg 6`. Liste complète : `python s2v.py -h`.
 | `sequence.py` | séquences de ⑦ : plans enchaînés sur la dernière image, coupes (plan à image de départ propre), sauvegarde `sequence.json`, reprise, assemblage ffmpeg sans image en double (sans torch ni Tk) |
 | `storyboard.py` | storyboard → film : découpe d'une planche, analyse des cases par Ollama, redessin des coupes, film par le moteur des séquences, avancement global (sans torch ni Tk) |
 | `storyboard_app.py` | fenêtre « Emaki Storyboard » (depuis ⑦ ou `Storyboard.bat`) |
+| `construire_exe.py` | construit `Emaki.exe` (lanceur `lanceur/` + modules du projet compilés) et `dist\Emaki\` sans sources (`Construire_exe.bat`) |
 | `samplers.py` | samplers et schedulers |
 | `downloads.py` | téléchargement des modèles manquants (catalogue, espace disque, reprise) |
 | `face_swap_engine.py`, `gfpgan_arch.py` | face swap et réseau GFPGAN |

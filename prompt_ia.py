@@ -846,7 +846,9 @@ def _user_data_dir() -> Path:
 DATA_DIR = Path(os.environ.get("EMAKI_PROMPT_IA_DATA") or _user_data_dir() / "prompt_ia")
 # Modèles livrés avec Emaki (versionnés) : à copier dans DATA_DIR puis modifier. Générés depuis le code par
 # « python prompt_ia.py --templates » ; un test vérifie qu'ils restent identiques aux valeurs du code.
-TEMPLATES_DIR = Path(__file__).resolve().parent / "templates" / "prompt_ia"
+_HERE = Path(__file__).resolve().parent
+_HERE = _HERE if _HERE.is_dir() else _HERE.parent   # Emaki.exe : données à côté de l'exe
+TEMPLATES_DIR = _HERE / "templates" / "prompt_ia"
 DATA_FILES = ("system.json", "styles.json", "options.json", "cadrage.json", "brut.json", "correction.json",
               "negatif_specifique.json", "correction_wan.json", "amelioration.json", "sequence.json",
               "decoupage.json", "adaptation.json")

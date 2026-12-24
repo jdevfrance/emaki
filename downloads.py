@@ -23,6 +23,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 MODELS_DIR = ROOT / "models"
 CHUNK = 4 * 2**20
 USER_AGENT = "Emaki/1.0 (+https://github.com/jdevfrance/emaki)"

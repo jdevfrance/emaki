@@ -12,6 +12,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 DATA_FILE = ROOT / "prompt_builder_data.json"
 import user_data  # noqa: E402  données personnelles : %USERPROFILE%\emaki.data
 

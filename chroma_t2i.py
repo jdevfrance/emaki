@@ -50,6 +50,8 @@ import samplers
 import wan_aio
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 CHROMA_BASE = ROOT / "models" / "chroma-base"
 IMAGES_DIR = ROOT / "outputs" / "images"
 DTYPE = torch.bfloat16

@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 DATA_DIR = Path(os.environ.get("EMAKI_DATA") or (Path.home() / "emaki.data")).expanduser()
 IGNORE_FILE = DATA_DIR / ".export_ignore.json"   # éléments pour lesquels on a répondu « Ne plus demander »
 

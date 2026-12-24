@@ -91,6 +91,8 @@ from chroma_t2i import (
 )
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 CONFIG_FILE = user_data.SETTINGS_FILE  # réglages entre deux sessions : %USERPROFILE%\emaki.data (user_data.py)
 IMAGE_TYPES = [("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("Tous les fichiers", "*.*")]
 VIDEO_TYPES = [("Vidéos", "*.mp4 *.webm *.mov *.avi *.gif"), ("Tous les fichiers", "*.*")]

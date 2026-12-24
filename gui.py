@@ -17,6 +17,8 @@ from pathlib import Path
 from tkinter import messagebox
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 
 SPLASH_THEMES = {  # mêmes teintes que les palettes de gui_app.py
     "dark": dict(BG="#2b2d31", BORDER="#3c3f45", TEXT="#e8e8e8", MUTED="#9a9ca0", ACCENT="#3b82f6",

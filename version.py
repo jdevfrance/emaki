@@ -6,12 +6,13 @@ même jour). Dans un dossier cloné avec git, le commit est ajouté automatiquem
 
 from pathlib import Path
 
-VERSION = "2026.12.24-4"
+VERSION = "2026.12.24-5"
 
 
 def _git_commit():
     """Commit court du dossier s'il a été cloné avec git (lecture directe de .git, sans lancer git)."""
-    git = Path(__file__).resolve().parent / ".git"
+    here = Path(__file__).resolve().parent
+    git = (here if here.is_dir() else here.parent) / ".git"   # Emaki.exe : à côté de l'exe
     try:
         head = (git / "HEAD").read_text(encoding="utf-8").strip()
         if head.startswith("ref: "):

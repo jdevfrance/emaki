@@ -25,6 +25,8 @@ import samplers
 import wan_aio
 
 ROOT = Path(__file__).resolve().parent
+if not ROOT.is_dir():   # Emaki.exe : modules dans l'archive de l'exe, données à côté de l'exe
+    ROOT = ROOT.parent
 MODELS_DIR = ROOT / "models"
 BASE_DIR = MODELS_DIR / "wan21-i2v-base"
 OUTPUTS_DIR = ROOT / "outputs"
