@@ -577,6 +577,16 @@ diffusers… viennent toujours du venv. `Emaki.exe --storyboard` ouvre seulement
   modèles sont cherchés à côté ou dans un dossier parent ;
 - sans option : les deux.
 
+**Donner Emaki à quelqu'un qui a déjà Emaki (même une ancienne version)** : zipper `dist\Emaki\` et lui envoyer ;
+il le dézippe où il veut et double-clique **`Migrer_Emaki.bat`**. Le script trouve son installation (le dossier qui
+contient `.venv`, cherché autour du dossier dézippé, dans son profil et à la racine des disques, sinon il la
+demande), vérifie que son venv est de la bonne version de Python, sauvegarde ce qu'il remplace
+(`sauvegarde_avant_migration_<date>\`), copie Emaki.exe et les données (son `.venv`, ses modèles et ses sorties
+restent), met le venv à jour (`pip install -r requirements.txt`, option `-Proxy`), vérifie torch et CUDA, propose de
+télécharger les modèles manquants, crée le raccourci « Emaki » sur le Bureau et propose de lancer Emaki. Au premier
+démarrage, Emaki propose de reprendre ses anciennes données (réglages, prompts) dans `emaki.data` : « Copier ».
+Journal : `migration.log`.
+
 Les `.pyc` sont ceux de la version du Python qui construit : après une mise à jour d'Emaki ou du Python du venv,
 relancer `Construire_exe.bat` (l'exe le signale si les versions ne correspondent plus). Une erreur au démarrage est
 écrite dans `emaki_exe_erreur.log` à côté de l'exe.

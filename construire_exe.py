@@ -31,7 +31,8 @@ LAUNCHER = ROOT / "lanceur" / "lanceur_w64.exe"
 EXE_NAME = "Emaki.exe"
 SKIP = {"construire_exe.py"}                      # le builder lui-même n'est pas dans l'exe
 DATA = ["templates", "profils", "prompt_builder_data.json", "telecharger_modeles.ps1", "requirements.txt",
-        "README.md", "HISTORIQUE.md"]             # données lues par Emaki, copiées dans dist\Emaki\
+        "README.md", "HISTORIQUE.md",             # données lues par Emaki, copiées dans dist\Emaki\
+        "Migrer_Emaki.bat", "migrer_emaki.ps1"]   # migration en un clic vers une installation existante
 
 MAIN = '''"""Démarrage d'Emaki depuis Emaki.exe (archive des modules compilés)."""
 import os
@@ -79,6 +80,12 @@ def modules(root: Path = ROOT) -> list[Path]:
     return sorted(p for p in root.glob("*.py") if p.name not in SKIP)
 
 
+def build_info(archive: bytes) -> dict:
+    """construction.json de l'archive (version de Python, d'Emaki, date, modules)."""
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        return json.loads(zf.read("construction.json"))
+
+
 def build_archive(root: Path = ROOT, log=print) -> bytes:
     """Zip en mémoire : chaque module compilé (.pyc, version du Python qui construit) + __main__.py."""
     import version
@@ -120,7 +127,7 @@ def write_exe(target: Path, archive: bytes, launcher: Path = LAUNCHER):
 def build_dist(target_dir: Path, archive: bytes, root: Path = ROOT, log=print) -> Path:
     """dist\\Emaki\\ : Emaki.exe + données, aucun .py."""
     if target_dir.exists():
-        for name in [EXE_NAME] + DATA:   # seulement ce que le builder y met : le reste (venv, modèles…) reste
+        for name in [EXE_NAME, "construction.json"] + DATA:   # seulement ce que le builder y met : le reste reste
             path = target_dir / name
             if path.is_dir():
                 shutil.rmtree(path)
@@ -134,9 +141,14 @@ def build_dist(target_dir: Path, archive: bytes, root: Path = ROOT, log=print) -
             shutil.copytree(src, target_dir / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         elif src.is_file():
             shutil.copy2(src, target_dir / name)
+    (target_dir / "construction.json").write_text(json.dumps(build_info(archive), ensure_ascii=False, indent=2),
+                                                  encoding="utf-8")   # lu par la migration (version de Python)
     (target_dir / "LISEZMOI.txt").write_text(
         "Emaki sans les sources\r\n"
         "======================\r\n\r\n"
+        "Déjà une installation d'Emaki (même ancienne) ? Double-cliquer Migrer_Emaki.bat : il installe cette "
+        "version dans le dossier existant (son .venv et ses modèles sont gardés), sauvegarde ce qu'il remplace, met "
+        "le venv à jour et crée le raccourci Emaki sur le Bureau.\r\n\r\n"
         "Emaki.exe contient tous les modules d'Emaki compilés ; les données (templates, profils, listes) sont à "
         "côté.\r\n\r\n"
         "Il lui faut le Python d'Emaki : un dossier .venv (avec torch, diffusers… : voir requirements.txt et le "
