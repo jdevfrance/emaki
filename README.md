@@ -115,6 +115,11 @@ Sans « Enchaîner », « ↳ Continuer sur le résultat affiché » fait la mê
   L'infobulle donne le nom et la position (ex. 12 / 40) ; une flèche est grisée au bout de la liste.
   Après un 🗑, l'essai précédent par date s'affiche (sinon celui dont la date est la plus proche) : l'aperçu ne
   reste vide que s'il n'y a plus aucun essai dans le dossier.
+- **Au clavier** (② à ⑥, onglet affiché) : **flèche droite** = →, **flèche gauche** = ←, **Suppr** = 🗑 (avec la
+  même confirmation). Pas quand le curseur est dans un champ de texte, une liste ou une autre fenêtre : les touches
+  y gardent leur rôle (un clic sur l'image ou la vidéo y ramène les touches). Juste après un clic sur un onglet, les
+  flèches parcourent aussi les essais (au lieu de changer d'onglet) ; au bout de la liste ou pendant une génération :
+  un bip.
 
 Sauf avec 🗑, aucun fichier n'est supprimé du disque : ce qui est vidé n'est simplement plus rouvert au lancement suivant. Prompts
 et réglages ne changent pas ; un onglet en pleine génération n'est pas vidé.

@@ -349,7 +349,8 @@ def preview_trash_button(area, command, what="l'image"):
     button = ttk.Button(area, text="🗑", width=2, style="Icon.TButton", command=command)
     button.place(relx=1.0, x=-6, y=44, anchor="ne")
     Tooltip(button, lambda: f"Supprimer du disque {what} générée affichée (après confirmation) : pratique pour "
-                            "ne pas garder les essais.\nElle va dans la Corbeille de Windows : récupérable.")
+                            "ne pas garder les essais.\nElle va dans la Corbeille de Windows : récupérable.\n\n"
+                            "Touche Suppr : pareil (hors des champs de texte).")
     return button
 
 
@@ -401,12 +402,17 @@ def without_silent(path):
 class PreviewHistory:
     """« ← » et « → » sous le « 🗑 » de l'aperçu : parcourir les essais du dossier de sortie de l'onglet.
     ← : l'essai précédent (le plus récent si rien n'est affiché, puis de plus en plus ancien) ; → : l'inverse.
-    Le fichier chargé devient celui de l'aperçu : ✕ et 🗑 agissent sur lui.
+    Le fichier chargé devient celui de l'aperçu : ✕ et 🗑 agissent sur lui. Au clavier (install_preview_keys) :
+    flèche gauche = ←, flèche droite = →, Suppr = 🗑 (trash), sur l'onglet affiché.
     files() : chemins du plus ancien au plus récent ; current() : chemin affiché ou None ; show(chemin) : l'affiche
     (renvoie False en cas d'échec) ; canon(chemin) : entrée de la liste qui correspond (ex. original d'une retouche)."""
 
-    def __init__(self, area, tab, files, current, show, what="l'image", canon=None):
+    instances = []   # tous les aperçus avec ← → (touches du clavier : celui de l'onglet affiché)
+
+    def __init__(self, area, tab, files, current, show, what="l'image", canon=None, trash=None):
         self.tab, self._files, self._current, self._show, self.what = tab, files, current, show, what
+        self.area, self.trash = area, trash   # trash : commande du 🗑 (touche Suppr)
+        PreviewHistory.instances.append(self)
         self.browsing, self.direction = None, -1   # fichier chargé par les flèches et sens du dernier clic
         self._canon = canon or (lambda p: None)
         self.noun = noun = what.split("'")[-1].split()[-1]   # « image » / « vidéo »
@@ -418,7 +424,26 @@ class PreviewHistory:
         Tooltip(self.next_btn, lambda: self._tip(1, f"{noun.capitalize()} suivante (plus récente)"))
         for widget in (area, self.prev_btn, self.next_btn):
             widget.bind("<Enter>", lambda e: self.refresh(), add="+")
+        # clic sur l'aperçu (image, vidéo, boutons) : le curseur quitte le champ de texte, les touches vont à
+        # l'aperçu ; étiquette de liaison à part, pour ne pas être remplacée par un bind() de l'onglet
+        for widget in (area, *area.winfo_children()):
+            tags = widget.bindtags()
+            if "PreviewFocus" not in tags:
+                widget.bindtags((tags[0], "PreviewFocus") + tuple(tags[1:]))
+        area.bind_class("PreviewFocus", "<Button-1>", PreviewHistory._clicked, add="")
         area.after(1500, self.refresh)   # états de départ (l'aperçu rouvert au lancement est alors en place)
+
+    @staticmethod
+    def _clicked(event):
+        for history in PreviewHistory.instances:
+            try:
+                if str(event.widget) == str(history.area) or str(event.widget).startswith(str(history.area) + "."):
+                    focus = history.area.focus_get()
+                    if focus is None or focus.winfo_class() in TYPING_CLASSES:   # sortir d'un champ de texte
+                        history.area.focus_set()
+                    return
+            except (tk.TclError, KeyError):
+                return
 
     def files(self):
         try:
@@ -451,7 +476,8 @@ class PreviewHistory:
             return f"{label}\n\n" + (f"C'est déjà la plus ancienne ({total} au total)." if step < 0 else
                                      f"C'est déjà la plus récente ({total} au total)." if self._current() else
                                      f"Rien d'affiché : « ← » montre la plus récente ({total} au total).")
-        return f"{label} :\n{path.name}  ·  {i + 1} / {total}\n\n✕ et 🗑 agissent ensuite sur {self.what} chargée."
+        return (f"{label} :\n{path.name}  ·  {i + 1} / {total}\n\n✕ et 🗑 agissent ensuite sur {self.what} chargée."
+                f"\nAu clavier : flèche {'gauche' if step < 0 else 'droite'} (hors des champs de texte).")
 
     def refresh(self):
         busy = tab_busy(self.tab, quiet=True)
@@ -461,14 +487,20 @@ class PreviewHistory:
             except tk.TclError:
                 pass
 
-    def go(self, step):
+    def go(self, step, quiet=False):
+        """quiet : appel du clavier (touche maintenue) — un bip au lieu des fenêtres quand rien ne peut se faire."""
         if tab_busy(self.tab, quiet=True):
+            if quiet:
+                self.tab.bell()
+                return False
             messagebox.showinfo("Génération en cours", "Cet onglet génère : attendez la fin (ou arrêtez) pour "
                                                        "parcourir les essais.", parent=self.tab.winfo_toplevel())
             return False
         path = self.target(step)[0]
         if path is None:
             self.refresh()
+            if quiet:
+                self.tab.bell()   # déjà au bout de la liste
             return False
         shown = self._show(str(path)) is not False
         if shown:
@@ -509,6 +541,58 @@ class PreviewHistory:
                 self.browsing = _file_key(path)
                 break
         self.refresh()
+
+
+# Widgets où les flèches et Suppr servent au texte ou à la liste : les touches de l'aperçu n'y agissent pas
+TYPING_CLASSES = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Listbox", "Treeview", "Scale",
+                  "TScale", "TNotebook"}
+
+
+def preview_for_tab(app):
+    """L'aperçu avec ← → de l'onglet affiché de la fenêtre principale, ou None."""
+    try:
+        page = str(app.notebook.select())
+    except (tk.TclError, AttributeError):
+        return None
+    for history in PreviewHistory.instances:
+        try:
+            area = str(history.area)
+            if (area == page or area.startswith(page + ".")) and history.area.winfo_exists():
+                return history
+        except tk.TclError:
+            continue
+    return None
+
+
+def preview_key(app, event, action):
+    """Flèche gauche / droite = ← / → de l'aperçu, Suppr = 🗑 — sur l'onglet affiché, quand le curseur n'est pas
+    dans un champ de texte, une liste ou une autre fenêtre. Renvoie "break" si la touche a servi."""
+    try:
+        focus = app.focus_get()
+    except (tk.TclError, KeyError):   # ex. liste déroulante ouverte
+        return None
+    if focus is None or focus.winfo_toplevel() is not app:
+        return None
+    if focus.winfo_class() in TYPING_CLASSES and focus is not app.notebook:
+        return None
+    history = preview_for_tab(app)
+    if history is None:
+        return None
+    if action == "delete":
+        if history.trash is None:
+            return None
+        history.trash()
+    else:
+        history.go(-1 if action == "prev" else 1, quiet=True)
+    return "break"
+
+
+def install_preview_keys(app):
+    """Touches des aperçus ② à ⑥. Sur la barre des onglets (qui a le curseur après un clic sur un onglet), les
+    flèches parcourent aussi les essais au lieu de changer d'onglet, sur les onglets qui ont un aperçu."""
+    for key, action in (("<Left>", "prev"), ("<Right>", "next"), ("<Delete>", "delete")):
+        app.bind_all(key, lambda e, a=action: preview_key(app, e, a), add="+")
+        app.notebook.bind(key, lambda e, a=action: preview_key(app, e, a))
 
 
 def trash_available() -> bool:
@@ -4050,7 +4134,7 @@ class T2ITab(CorrectionMixin, ttk.Frame):
         preview_clear_button(self.viewer, self.clear_output)
         preview_trash_button(self.viewer, self.delete_output)
         self.history = PreviewHistory(self.viewer, self, self._history_files, lambda: self.last_image,
-                                      self._history_show, canon=without_retouche)
+                                      self._history_show, canon=without_retouche, trash=self.delete_output)
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -6198,7 +6282,7 @@ class FaceSwapTab(ttk.Frame):
         preview_clear_button(self.viewer, self.clear_output)
         preview_trash_button(self.viewer, self.delete_output)
         self.history = PreviewHistory(self.viewer, self, self._history_files, lambda: self.last_image,
-                                      self._history_show)
+                                      self._history_show, trash=self.delete_output)
         self.viewer.screen.bind("<Button-1>", self._click_face)
         self.viewer.screen.bind("<Motion>", self._hover_face)
         self.status = ttk.Label(body, text="", style="Muted.TLabel")
@@ -7261,7 +7345,8 @@ class S2VTab(CorrectionMixin, ttk.Frame):
         preview_clear_button(self.player.screen.master, self.clear_output, "la vidéo")
         preview_trash_button(self.player.screen.master, self.delete_output, "la vidéo")
         self.history = PreviewHistory(self.player.screen.master, self, self._history_files,
-                                      lambda: self.last_video, self._history_show, "la vidéo", canon=without_silent)
+                                      lambda: self.last_video, self._history_show, "la vidéo", canon=without_silent,
+                                      trash=self.delete_output)
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
@@ -12324,6 +12409,7 @@ class App(CorrectionMixin, tk.Tk):
         self._pref_defaults = preferences_window.collect_defaults(self._prefs)
         self._add_gears()
         self.bind_all("<Control-comma>", lambda e: self.open_preferences())
+        install_preview_keys(self)   # flèches ← → et Suppr sur l'aperçu de l'onglet affiché
         self._restore_state()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         add_combo_tooltips(self)  # valeur complète au survol des listes déroulantes
@@ -12567,7 +12653,8 @@ class App(CorrectionMixin, tk.Tk):
         preview_clear_button(self.player.screen.master, self.clear_i2v_output, "la vidéo")
         preview_trash_button(self.player.screen.master, self.delete_i2v_output, "la vidéo")
         self.history = PreviewHistory(self.player.screen.master, self, self._history_files,
-                                      lambda: self.last_video, self._history_show, "la vidéo")
+                                      lambda: self.last_video, self._history_show, "la vidéo",
+                                      trash=self.delete_i2v_output)
 
         outer, body = card(right)
         outer.grid(row=1, column=0, sticky="ew", pady=(20, 0))
